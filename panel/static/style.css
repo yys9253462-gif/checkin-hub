@@ -982,6 +982,20 @@ h1, h2, h3, p {
   box-shadow: none;
 }
 
+.tl-pin.is-intl {
+  background: var(--sky);
+  box-shadow: 0 0 0 2px var(--sky-soft);
+}
+
+.tl-pin.is-intl .tl-pin-tag {
+  border-color: rgba(56, 189, 248, 0.36);
+}
+
+.tl-pin.is-intl.disabled {
+  background: var(--text-muted);
+  box-shadow: none;
+}
+
 .tl-pin-tag {
   position: absolute;
   top: -25px;
@@ -2552,16 +2566,261 @@ textarea {
   font-size: 12.5px;
 }
 
-/* 定时计划行 */
+/* 定时计划行（含双区版区选择器） */
 .schedule-row {
   display: grid;
-  grid-template-columns: 1.2fr 125px 155px auto auto;
+  grid-template-columns: 1.15fr 104px 118px 148px auto auto;
   gap: 10px;
   align-items: center;
   background: var(--surface-2);
   border: 1px solid var(--hairline);
   border-radius: var(--r-sm);
   padding: 10px 12px;
+}
+
+.schedule-row.is-intl-row {
+  border-color: rgba(56, 189, 248, 0.28);
+}
+
+/* ---------------- 双区切换、国际版主题色与网页授权弹窗 ---------------- */
+.edition-mini-seg {
+  flex-shrink: 0;
+}
+
+.edition-mini-seg .seg-cnt {
+  display: inline-block;
+  margin-left: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.edition-mini-seg .seg-btn.is-intl-seg.active {
+  background: var(--sky-soft);
+  color: var(--sky);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.edition-switch-bar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.edition-tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--hairline);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-align: left;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.edition-tab:hover {
+  border-color: var(--hairline-strong);
+  background: var(--surface-3);
+  color: var(--text-primary);
+}
+
+.edition-tab.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+.edition-tab.is-intl.active {
+  background: var(--sky-soft);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: var(--text-primary);
+}
+
+.edition-tab-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.edition-tab-dot.is-cn {
+  background: var(--accent);
+}
+
+.edition-tab-dot.is-intl {
+  background: var(--sky);
+}
+
+.edition-tab-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.edition-tab-host {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edition-tab-cnt {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--surface-1);
+  border: 1px solid var(--hairline);
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.edition-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  vertical-align: middle;
+  margin-right: 5px;
+  white-space: nowrap;
+}
+
+.edition-badge-cn {
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+  border: 1px solid var(--accent-border);
+}
+
+.edition-badge-intl {
+  background: var(--sky-soft);
+  color: var(--sky);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+}
+
+.btn-intl-primary {
+  background: linear-gradient(180deg, #0ea5e9 0%, #0284c7 100%);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #ffffff;
+}
+
+.btn-intl-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #38bdf8 0%, #0ea5e9 100%);
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #ffffff;
+}
+
+.btn-intl-outline {
+  border-color: rgba(56, 189, 248, 0.38);
+  color: var(--sky);
+}
+
+.btn-intl-outline:hover:not(:disabled) {
+  background: var(--sky-soft);
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.runs-edition-bar {
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+.runs-edition-bar .seg-btn {
+  flex: 1;
+  text-align: center;
+}
+
+.intl-clear-proxy-row {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.intl-oauth-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--hairline);
+}
+
+.intl-oauth-panel p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.intl-oauth-panel code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--sky);
+}
+
+.intl-oauth-steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.intl-oauth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.intl-oauth-actions a.btn {
+  text-decoration: none;
+}
+
+.intl-poll-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--r-sm);
+  background: var(--sky-soft);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  font-size: 12.5px;
+  color: var(--sky);
+}
+
+.intl-poll-timer {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.account-card.is-intl-card {
+  border-top: 2px solid rgba(56, 189, 248, 0.45);
+}
+
+.account-avatar.is-intl-avatar {
+  background: var(--sky-soft);
+  color: var(--sky);
+  border-color: rgba(56, 189, 248, 0.4);
 }
 
 /* ---------------- 终端级日志查看器 ---------------- */
@@ -3946,6 +4205,9 @@ textarea {
   .schedule-row .sch-name {
     grid-column: 1 / -1;
   }
+  .edition-switch-bar {
+    grid-template-columns: 1fr;
+  }
   .accounts-search-wrap {
     max-width: none;
   }
@@ -4029,6 +4291,8 @@ textarea {
   .account-manage-row { padding: 14px; gap: 12px; }
   .account-actions-group { width: 100%; margin-left: 0; }
   .action-divider { display: none; }
+  .edition-tab-host { display: none; }
+  .intl-oauth-actions .btn { flex: 1 1 auto; justify-content: center; }
   .account-remark { max-width: 150px; }
   .remark-chip { max-width: 180px; }
 }

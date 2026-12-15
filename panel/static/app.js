@@ -3,21 +3,42 @@
   "use strict";
 
   const PAGE_META = {
-    overview: ["总览仪表盘", "多账号资产全景、北京时间调度轨道与最新执行流水"],
-    accounts: ["账号与凭据", "在线短信验证码接入、单账号续期、多格式导入导出与批量管理"],
-    schedule: ["定时与策略", "可视化 24 小时北京时间节点编排与任务策略调优"],
-    logs: ["执行日志", "语法高亮脱敏日志终端、关键字高亮筛选与运行中实时追踪"],
-    system: ["推送与系统", "多通道故障通知、上游国内版引擎更新与访问安全"],
+    overview: ["总览仪表盘", "国内版与国际版双区资产全景、北京时间调度轨道与最新执行流水"],
+    accounts: ["账号与凭据", "国内版短信登录与国际版网页授权接入、多格式导入导出与批量管理"],
+    schedule: ["定时与策略", "可视化 24 小时双区节点编排、国内任务与国际版代理策略调优"],
+    logs: ["执行日志", "语法高亮脱敏日志终端、双区历史筛选与运行中实时追踪"],
+    system: ["推送与系统", "7 通道多端通知推送、上游双引擎原子更新与访问安全"],
   };
 
   const TAB_ORDER = ["overview", "accounts", "schedule", "logs", "system"];
   const MAX_SCHEDULES = 24;
+
+  const EDITION_LABEL = {
+    cn: "国内版",
+    intl: "国际版",
+  };
 
   const MODE_LABEL = {
     full: "全流程签到",
     query: "仅查询资产",
     refresh: "刷新令牌",
     sign_retry: "补签重试",
+    report_only: "仅活跃上报",
+  };
+
+  const EDITION_MODE_OPTIONS = {
+    cn: [
+      ["full", "全流程签到"],
+      ["query", "仅查询资产"],
+      ["refresh", "刷新全部令牌"],
+      ["sign_retry", "仅补签重试"],
+    ],
+    intl: [
+      ["full", "活跃与签到"],
+      ["query", "仅查询资产"],
+      ["refresh", "刷新全部令牌"],
+      ["report_only", "仅活跃上报"],
+    ],
   };
 
   const TRIGGER_LABEL = {
@@ -349,6 +370,46 @@
     },
   ];
 
+  // 国际版导出格式定义（与后端 storage.INTL_EXPORT_FORMATS 严格对齐）
+  const INTL_EXPORT_FORMAT_DEFS = [
+    {
+      id: "intl_lines",
+      name: "国际版竖线行",
+      ext: ".txt",
+      desc: "备注|AT|uid|RT，上游国际版原生推荐格式",
+    },
+    {
+      id: "intl_env",
+      name: "国际版环境变量",
+      ext: ".env",
+      desc: "WORKBUDDY_INTL_TOKENS=& 拼接，直填青龙",
+    },
+    {
+      id: "json",
+      name: "完整备份 JSON",
+      ext: ".json",
+      desc: "含昵称、备注与启停状态，跨机迁移首选",
+    },
+    {
+      id: "intl_vault",
+      name: "上游国际版字典",
+      ext: ".json",
+      desc: "兼容 wb_intl_tokens.json 令牌池结构",
+    },
+    {
+      id: "csv",
+      name: "表格 CSV",
+      ext: ".csv",
+      desc: "带 UTF-8 签名，Excel / WPS 打开不乱码",
+    },
+    {
+      id: "yaml",
+      name: "结构化 YAML",
+      ext: ".yaml",
+      desc: "易读易审阅的国际版账号清单",
+    },
+  ];
+
   const MAX_IMPORT_FILE_BYTES = Math.floor(1.8 * 1024 * 1024);
 
   const state = {
@@ -356,6 +417,10 @@
     overview: null,
     config: null,
     runs: [],
+    cmdEdition: "cn",
+    overviewEdition: "cn",
+    accountEdition: "cn",
+    runsEdition: "all",
     selectedRunId: null,
     selectedRunWasRunning: false,
     liveOffset: 0,
@@ -374,22 +439,31 @@
     accountSearch: "",
     accountSort: "priority",
     selectedAccountIds: new Set(),
+    selectedIntlIds: new Set(),
     batchBusy: false,
     importFilename: "",
     exportScope: "all",
     exportFormat: "lines",
+    exportIntlFormat: "intl_lines",
     trendItems: [],
     liveTimer: null,
     overviewTimer: null,
     clockTimer: null,
     smsCountdown: 0,
     smsTimer: null,
+    intlOauthState: "",
+    intlOauthUrl: "",
+    intlOauthTimer: null,
+    intlOauthTickTimer: null,
+    intlOauthDeadline: 0,
+    intlOauthPolling: false,
     lastTimelineMinute: -1,
     activeModalId: null,
     modalBusy: false,
     modalTriggerEl: null,
     confirmCallback: null,
     remarkTargetId: null,
+    remarkTargetEdition: "cn",
     notifyBusy: false,
   };
 
@@ -617,6 +691,9 @@
       state.confirmCallback = null;
     } else if (targetId === "modal-remark") {
       state.remarkTargetId = null;
+      state.remarkTargetEdition = "cn";
+    } else if (targetId === "modal-intl-oauth") {
+      stopIntlOauthPolling();
     }
     if (state.activeModalId === targetId) {
       state.activeModalId = null;
@@ -643,6 +720,8 @@
     state.activeModalId = null;
     state.confirmCallback = null;
     state.remarkTargetId = null;
+    state.remarkTargetEdition = "cn";
+    stopIntlOauthPolling();
     document.body.classList.remove("modal-open");
     const restore = state.modalTriggerEl;
     state.modalTriggerEl = null;
@@ -710,10 +789,12 @@
     }
   }
 
-  function openRemarkModal(accountId, maskedPhone, currentRemark) {
+  function openRemarkModal(accountId, maskedPhone, currentRemark, edition) {
     if (state.modalBusy) return;
     state.remarkTargetId = accountId;
-    $("remark-account-label").textContent = "目标账号：" + (maskedPhone || "未知账号") + "（留空保存将清除备注）";
+    state.remarkTargetEdition = edition === "intl" ? "intl" : "cn";
+    const edPrefix = state.remarkTargetEdition === "intl" ? "[国际版] " : "";
+    $("remark-account-label").textContent = "目标账号：" + edPrefix + (maskedPhone || "未知账号") + "（留空保存将清除备注）";
     const inp = $("remark-input");
     inp.value = currentRemark || "";
     updateRemarkCounter();
@@ -868,12 +949,45 @@
     }
   }
 
+  function stopIntlOauthPolling() {
+    if (state.intlOauthTimer) {
+      clearInterval(state.intlOauthTimer);
+      state.intlOauthTimer = null;
+    }
+    if (state.intlOauthTickTimer) {
+      clearInterval(state.intlOauthTickTimer);
+      state.intlOauthTickTimer = null;
+    }
+    state.intlOauthPolling = false;
+    state.intlOauthState = "";
+    state.intlOauthUrl = "";
+    state.intlOauthDeadline = 0;
+  }
+
+  function getEditionAccounts(edition) {
+    if (!state.overview) return [];
+    return edition === "intl"
+      ? (Array.isArray(state.overview.intl_accounts) ? state.overview.intl_accounts : [])
+      : (Array.isArray(state.overview.accounts) ? state.overview.accounts : []);
+  }
+
+  function getSelectedSetForEdition(edition) {
+    return edition === "intl" ? state.selectedIntlIds : state.selectedAccountIds;
+  }
+
+  function renderEditionBadge(edition) {
+    return edition === "intl"
+      ? '<span class="edition-badge edition-badge-intl">国际</span>'
+      : '<span class="edition-badge edition-badge-cn">国内</span>';
+  }
+
   function stopTimers() {
     stopLiveTimer();
     if (state.overviewTimer) { clearInterval(state.overviewTimer); state.overviewTimer = null; }
     if (state.clockTimer) { clearInterval(state.clockTimer); state.clockTimer = null; }
     if (state.logSearchDebounce) { clearTimeout(state.logSearchDebounce); state.logSearchDebounce = null; }
     resetSmsTimer();
+    stopIntlOauthPolling();
   }
 
   function startClock() {
@@ -905,7 +1019,8 @@
     if (state.activeModalId) return true;
     // 在账号页勾选批量操作、执行批量请求或搜索输入时跳过静默刷新，避免重建列表打断交互
     if (state.tab === "accounts") {
-      if (state.selectedAccountIds.size > 0 || state.batchBusy) return true;
+      const selSet = getSelectedSetForEdition(state.accountEdition);
+      if (selSet.size > 0 || state.batchBusy) return true;
       const activeEl = document.activeElement;
       if (activeEl === $("account-search-input") || activeEl === $("account-sort-select")) return true;
     }
@@ -1012,11 +1127,13 @@
         if (chosenLane > maxLaneUsed) maxLaneUsed = chosenLane;
 
         const disCls = s.enabled === false ? " disabled" : "";
+        const intlCls = s.edition === "intl" ? " is-intl" : "";
         const lanePinCls = chosenLane === 1 ? " lane-1 is-staggered" : (chosenLane >= 2 ? " lane-2" : "");
         const laneTagCls = chosenLane === 1 ? " lane-1 is-staggered" : (chosenLane >= 2 ? " lane-2" : "");
-        const title = escapeHtml((s.name || "定时") + " " + s.time + "（" + (MODE_LABEL[s.mode] || s.mode) + "）");
+        const edPrefix = s.edition === "intl" ? "[国际版] " : "[国内版] ";
+        const title = escapeHtml(edPrefix + (s.name || "定时") + " " + s.time + "（" + (MODE_LABEL[s.mode] || s.mode) + "）");
         return (
-          '<div class="tl-pin' + disCls + lanePinCls + '" style="left:' + pct.toFixed(2) + '%" title="' + title + '">' +
+          '<div class="tl-pin' + disCls + intlCls + lanePinCls + '" style="left:' + pct.toFixed(2) + '%" title="' + title + '">' +
           '  <span class="tl-pin-tag' + alignCls + laneTagCls + '">' + escapeHtml(s.time) + "</span>" +
           "</div>"
         );
@@ -1169,35 +1286,119 @@
     return "存储 " + Math.round(n) + " 千字节";
   }
 
+  function setCmdEdition(edition) {
+    state.cmdEdition = edition === "intl" ? "intl" : "cn";
+    document.querySelectorAll("#cmd-edition-switch [data-cmd-edition]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.cmdEdition === state.cmdEdition);
+    });
+    const isIntl = state.cmdEdition === "intl";
+    const descEl = $("command-edition-desc");
+    if (descEl) {
+      descEl.textContent = isIntl
+        ? "国际版单实例互斥执行，每日活跃上报、积分查询与长效令牌自动写回国际版保险库。"
+        : "单实例互斥执行，轮换后的刷新令牌自动原子写回本地保险库。";
+    }
+    const fullLbl = $("quick-full-label");
+    const queryLbl = $("quick-query-label");
+    const refreshLbl = $("quick-refresh-label");
+    const extraBtn = $("btn-quick-extra");
+    const extraLbl = $("quick-extra-label");
+    if (fullLbl) fullLbl.textContent = isIntl ? "国际版活跃与签到" : "立即全流程签到";
+    if (queryLbl) queryLbl.textContent = isIntl ? "国际版仅查资产" : "仅查询资产";
+    if (refreshLbl) refreshLbl.textContent = isIntl ? "国际版刷新令牌" : "刷新全部令牌";
+    if (extraBtn) extraBtn.dataset.quickRun = isIntl ? "report_only" : "sign_retry";
+    if (extraLbl) extraLbl.textContent = isIntl ? "仅活跃上报" : "补签重试";
+  }
+
+  function setOverviewEdition(edition) {
+    state.overviewEdition = edition === "intl" ? "intl" : "cn";
+    document.querySelectorAll("#overview-edition-switch [data-ov-edition]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.ovEdition === state.overviewEdition);
+    });
+    const addTxt = $("btn-goto-add-account-text");
+    if (addTxt) {
+      addTxt.textContent = state.overviewEdition === "intl" ? "网页授权 / 添加国际版" : "短信登录 / 添加账号";
+    }
+    renderOverviewAccounts(getEditionAccounts(state.overviewEdition), state.overviewEdition);
+  }
+
+  function setAccountEdition(edition) {
+    state.accountEdition = edition === "intl" ? "intl" : "cn";
+    const isIntl = state.accountEdition === "intl";
+    document.querySelectorAll("#accounts-edition-switch [data-acc-edition]").forEach((btn) => {
+      const act = btn.dataset.accEdition === state.accountEdition;
+      btn.classList.toggle("active", act);
+      btn.setAttribute("aria-selected", act ? "true" : "false");
+    });
+    const titleEl = $("accounts-vault-title");
+    const descEl = $("accounts-vault-desc");
+    if (titleEl) titleEl.textContent = isIntl ? "国际版账号保险库（workbuddy.ai）" : "国内版账号保险库";
+    if (descEl) {
+      descEl.textContent = isIntl
+        ? "独立物理隔离存储（intl_accounts_vault.json，权限 0600），与国内版完全隔离防串区，支持约 1 年长效刷新令牌自动轮换。"
+        : "凭据仅落盘于服务器受限目录（权限 0600），日常列表全程脱敏展示，仅在主动导出时按需生成。";
+    }
+    const smsBtn = $("btn-open-sms-modal");
+    const oauthBtn = $("btn-open-intl-oauth-modal");
+    if (smsBtn) smsBtn.classList.toggle("hidden", isIntl);
+    if (oauthBtn) oauthBtn.classList.toggle("hidden", !isIntl);
+    const impLbl = $("btn-import-label");
+    const expLbl = $("btn-export-label");
+    if (impLbl) impLbl.textContent = isIntl ? "导入国际版凭据" : "导入凭据";
+    if (expLbl) expLbl.textContent = isIntl ? "导出国际版凭据" : "导出凭据";
+    const searchInp = $("account-search-input");
+    if (searchInp) {
+      searchInp.placeholder = isIntl
+        ? "搜索国际版昵称、脱敏标识、备注或状态..."
+        : "搜索脱敏手机号、备注、签发域或状态...";
+    }
+    const list = getEditionAccounts(state.accountEdition);
+    updateAccountFilterPills(list);
+    renderAccountsManage(list, state.accountEdition);
+  }
+
   async function loadOverview(silent) {
     const seq = ++state.overviewReqSeq;
     const data = await api("/api/overview");
     if (seq !== state.overviewReqSeq) return;
     state.overview = data;
+    const cnAccounts = Array.isArray(data.accounts) ? data.accounts : [];
+    const intlAccounts = Array.isArray(data.intl_accounts) ? data.intl_accounts : [];
     // 清理批量勾选中已不存在的账号标识
-    const validIds = new Set((data.accounts || []).map((a) => String(a.id)));
+    const validCnIds = new Set(cnAccounts.map((a) => String(a.id)));
     state.selectedAccountIds.forEach((id) => {
-      if (!validIds.has(id)) state.selectedAccountIds.delete(id);
+      if (!validCnIds.has(id)) state.selectedAccountIds.delete(id);
     });
+    const validIntlIds = new Set(intlAccounts.map((a) => String(a.id)));
+    state.selectedIntlIds.forEach((id) => {
+      if (!validIntlIds.has(id)) state.selectedIntlIds.delete(id);
+    });
+    if ($("ov-cnt-cn")) $("ov-cnt-cn").textContent = String(cnAccounts.length);
+    if ($("ov-cnt-intl")) $("ov-cnt-intl").textContent = String(intlAccounts.length);
+    if ($("acc-tab-cnt-cn")) $("acc-tab-cnt-cn").textContent = String(cnAccounts.length);
+    if ($("acc-tab-cnt-intl")) $("acc-tab-cnt-intl").textContent = String(intlAccounts.length);
+
     renderTopActiveBanner(data.active_run);
     renderSidebarInfo(data);
-    renderExpiryAlertBanner(data.accounts || []);
+    renderExpiryAlertBanner(cnAccounts, intlAccounts);
     renderOverviewStats(data);
     renderDayTimeline("overview-timeline", (data.scheduler && data.scheduler.schedules) || []);
     renderOverviewTrend(data);
-    renderOverviewAccounts(data.accounts || []);
+    renderOverviewAccounts(getEditionAccounts(state.overviewEdition), state.overviewEdition);
     renderOverviewRuns(data.recent_runs || []);
-    renderAccountsManage(data.accounts || []);
+    const activeManageList = getEditionAccounts(state.accountEdition);
+    renderAccountsManage(activeManageList, state.accountEdition);
     renderEngineInfo(data.engine || {});
-    updateAccountFilterPills(data.accounts || []);
+    updateAccountFilterPills(activeManageList);
   }
 
   function renderTopActiveBanner(active) {
     const banner = $("active-run-banner");
     if (active && active.running) {
       banner.classList.remove("hidden");
+      const edTag = active.edition === "intl" ? "国际版 · " : "";
       $("active-run-text").textContent =
-        "任务 #" + active.run_id + "（" + (MODE_LABEL[active.mode] || active.mode) + "）运行中";
+        "任务 #" + active.run_id + "（" + edTag + (MODE_LABEL[active.mode] || active.mode) + "）运行中";
       $("btn-banner-log").onclick = () => openRunLog(active.run_id, false);
     } else {
       banner.classList.add("hidden");
@@ -1209,10 +1410,13 @@
     const engVer = (data.engine && data.engine.script_version) || "未知";
     $("sidebar-version").textContent = "面板 v" + data.version + " · 引擎 " + engVer;
     const navCnt = $("nav-badge-accounts");
-    const totalAcc = (data.stats && data.stats.total_accounts != null)
+    const cnCnt = (data.stats && data.stats.total_accounts != null)
       ? data.stats.total_accounts
       : ((Array.isArray(data.accounts) && data.accounts.length) || 0);
-    if (navCnt) navCnt.textContent = String(totalAcc);
+    const intlCnt = (data.intl_stats && data.intl_stats.total_accounts != null)
+      ? data.intl_stats.total_accounts
+      : ((Array.isArray(data.intl_accounts) && data.intl_accounts.length) || 0);
+    if (navCnt) navCnt.textContent = String(cnCnt + intlCnt);
 
     const sch = data.scheduler || {};
     const dot = $("sidebar-next-badge");
@@ -1220,7 +1424,8 @@
       $("sidebar-next-run").textContent = "已暂停调度";
       if (dot) dot.className = "dot-status dot-muted";
     } else if (sch.next_run) {
-      $("sidebar-next-run").textContent = sch.next_run.time + " · " + formatCountdown(sch.next_run.in_seconds);
+      const edPre = sch.next_run.edition === "intl" ? "[国际] " : "";
+      $("sidebar-next-run").textContent = edPre + sch.next_run.time + " · " + formatCountdown(sch.next_run.in_seconds);
       if (dot) dot.className = "dot-status dot-ok";
     } else {
       $("sidebar-next-run").textContent = "未启用任何节点";
@@ -1228,11 +1433,13 @@
     }
   }
 
-  function renderExpiryAlertBanner(accounts) {
+  function renderExpiryAlertBanner(cnAccounts, intlAccounts) {
     const banner = $("expiry-alert-banner");
     if (!banner) return;
-    const expiredList = accounts.filter((a) => a.health === "expired");
-    const expiringList = accounts.filter((a) => a.health === "expiring");
+    const allTagged = (Array.isArray(cnAccounts) ? cnAccounts : []).map((a) => Object.assign({ _ed: "cn" }, a))
+      .concat((Array.isArray(intlAccounts) ? intlAccounts : []).map((a) => Object.assign({ _ed: "intl" }, a)));
+    const expiredList = allTagged.filter((a) => a.health === "expired");
+    const expiringList = allTagged.filter((a) => a.health === "expiring");
     if (!expiredList.length && !expiringList.length) {
       banner.classList.add("hidden");
       return;
@@ -1246,40 +1453,64 @@
     $("expiry-banner-title").textContent = "凭据健康预警：" + titleParts.join("，");
 
     const sampleNames = expiredList.concat(expiringList).slice(0, 4).map((a) => {
-      const label = a.remark ? (a.masked_phone + "（" + a.remark + "）") : a.masked_phone;
+      const edPrefix = a._ed === "intl" ? "[国际] " : "";
+      const baseName = a._ed === "intl" ? (a.display_name || a.masked_uid) : (a.remark ? (a.masked_phone + "（" + a.remark + "）") : a.masked_phone);
+      const label = edPrefix + baseName;
       if (a.health === "expired") return label + "已失效";
       const rtDays = a.rt_meta && a.rt_meta.days_left != null ? Number(a.rt_meta.days_left) : null;
       const atDays = a.at_meta && a.at_meta.days_left != null ? Number(a.at_meta.days_left) : null;
-      if (rtDays != null && rtDays <= 7) return label + "刷新令牌剩 " + Math.max(0, rtDays) + " 天";
+      const rtLimit = a._ed === "intl" ? 14 : 7;
+      if (rtDays != null && rtDays <= rtLimit) return label + "刷新令牌剩 " + Math.max(0, rtDays) + " 天";
       if (atDays != null && atDays <= 5) return label + "访问令牌剩 " + Math.max(0, atDays) + " 天";
       return label + "待续期";
     });
     const more = expiredList.length + expiringList.length > 4 ? " 等" : "";
+    const firstAlert = expiredList[0] || expiringList[0];
+    const targetEdition = firstAlert ? firstAlert._ed : "cn";
     const tip = isDanger
-      ? "失效账号请通过「短信验证码登录」重新覆盖接入；即将到期账号可一键刷新续期。"
+      ? (targetEdition === "intl"
+        ? "国际版失效账号请通过「网页一键授权登录」重新接入；临期账号可一键续期。"
+        : "失效账号请通过「短信验证码登录」或「网页授权登录」重新覆盖接入；临期账号可一键刷新续期。")
       : "建议点击右侧「刷新全部令牌」提前轮换刷新令牌，避免签到中断。";
     $("expiry-banner-desc").textContent = "涉及账号：" + sampleNames.join("、") + more + "。" + tip;
 
+    const refreshBtn = $("btn-expiry-refresh-all");
+    if (refreshBtn) {
+      refreshBtn.dataset.targetEdition = targetEdition;
+    }
     const inspectBtn = $("btn-expiry-inspect");
     if (inspectBtn) {
       inspectBtn.dataset.targetFilter = isDanger ? "expired" : "expiring";
+      inspectBtn.dataset.targetEdition = targetEdition;
     }
   }
 
   function renderOverviewStats(data) {
     const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+    const intlAccounts = Array.isArray(data.intl_accounts) ? data.intl_accounts : [];
     const st = data.stats || {};
-    const total = st.total_accounts != null ? st.total_accounts : accounts.length;
-    const enabled = st.enabled_accounts != null ? st.enabled_accounts : accounts.filter((a) => a.enabled).length;
-    const healthy = st.healthy_accounts != null ? st.healthy_accounts : accounts.filter((a) => a.health === "healthy").length;
-    const expired = st.expired_accounts != null ? st.expired_accounts : accounts.filter((a) => a.health === "expired").length;
-    const expiring = st.expiring_accounts != null ? st.expiring_accounts : accounts.filter((a) => a.health === "expiring").length;
-    const paused = st.paused_accounts != null ? st.paused_accounts : accounts.filter((a) => a.health === "paused").length;
+    const ist = data.intl_stats || {};
+    const cnTotal = st.total_accounts != null ? st.total_accounts : accounts.length;
+    const intlTotal = ist.total_accounts != null ? ist.total_accounts : intlAccounts.length;
+    const total = cnTotal + intlTotal;
+    const enabled = (st.enabled_accounts != null ? st.enabled_accounts : accounts.filter((a) => a.enabled).length)
+      + (ist.enabled_accounts != null ? ist.enabled_accounts : intlAccounts.filter((a) => a.enabled).length);
+    const healthy = (st.healthy_accounts != null ? st.healthy_accounts : accounts.filter((a) => a.health === "healthy").length)
+      + (ist.healthy_accounts != null ? ist.healthy_accounts : intlAccounts.filter((a) => a.health === "healthy").length);
+    const expired = (st.expired_accounts != null ? st.expired_accounts : accounts.filter((a) => a.health === "expired").length)
+      + (ist.expired_accounts != null ? ist.expired_accounts : intlAccounts.filter((a) => a.health === "expired").length);
+    const expiring = (st.expiring_accounts != null ? st.expiring_accounts : accounts.filter((a) => a.health === "expiring").length)
+      + (ist.expiring_accounts != null ? ist.expiring_accounts : intlAccounts.filter((a) => a.health === "expiring").length);
+    const paused = (st.paused_accounts != null ? st.paused_accounts : accounts.filter((a) => a.health === "paused").length)
+      + (ist.paused_accounts != null ? ist.paused_accounts : intlAccounts.filter((a) => a.health === "paused").length);
 
     $("stat-accounts").textContent = total + " / " + enabled;
-    $("stat-accounts-sub").textContent = total
-      ? "已启用 " + enabled + " 个" + (paused > 0 ? "，已暂停 " + paused + " 个" : "自动执行账号")
-      : "请先通过短信验证码接入账号";
+    if (total > 0) {
+      const edLine = "国内 " + cnTotal + " · 国际 " + intlTotal;
+      $("stat-accounts-sub").textContent = edLine + (paused > 0 ? "（已暂停 " + paused + "）" : " · 全部启用中");
+    } else {
+      $("stat-accounts-sub").textContent = "支持国内版短信与国际版网页授权接入";
+    }
 
     $("stat-health").textContent = healthy + " / " + total;
     const ratio = total > 0 ? Math.round((healthy / total) * 100) : 0;
@@ -1297,7 +1528,7 @@
     } else if (expiring > 0) {
       $("stat-health-sub").textContent = "提醒：有 " + expiring + " 个账号令牌即将到期，建议立即续期";
     } else if (total > 0) {
-      $("stat-health-sub").textContent = "凭据健康率 " + ratio + "%，状态良好";
+      $("stat-health-sub").textContent = "双区凭据健康率 " + ratio + "%，状态良好";
     } else {
       $("stat-health-sub").textContent = "等待添加账号";
     }
@@ -1307,15 +1538,19 @@
       $("stat-next-time").textContent = "已暂停";
       $("stat-next-sub").textContent = "可在「定时与策略」中开启";
     } else if (sch.next_run) {
+      const edTag = sch.next_run.edition === "intl" ? "[国际版] " : "";
       $("stat-next-time").textContent = sch.next_run.time;
-      $("stat-next-sub").textContent = sch.next_run.name + " · " + formatCountdown(sch.next_run.in_seconds);
+      $("stat-next-sub").textContent = edTag + sch.next_run.name + " · " + formatCountdown(sch.next_run.in_seconds);
     } else {
       $("stat-next-time").textContent = "未设定";
       $("stat-next-sub").textContent = "暂无已启用计划";
     }
 
     const eng = data.engine || {};
-    $("stat-engine").textContent = eng.script_version || "未就绪";
+    const engVerStr = eng.intl_exists && eng.intl_version
+      ? ((eng.script_version || "未就绪") + " / " + eng.intl_version)
+      : (eng.script_version || "未就绪");
+    $("stat-engine").textContent = engVerStr;
     const subParts = [];
     if (data.rss_mb > 0) subParts.push("内存 " + data.rss_mb + " 兆");
     const diskText = formatDiskUsage(data.disk_usage_kb);
@@ -1446,7 +1681,9 @@
     );
   }
 
-  function renderOverviewAccounts(accounts) {
+  function renderOverviewAccounts(accounts, edition) {
+    const ed = edition === "intl" ? "intl" : "cn";
+    const isIntl = ed === "intl";
     const grid = $("overview-accounts-grid");
     const sumChip = $("overview-total-credits");
     const expSumChip = $("overview-expiring-credits");
@@ -1455,7 +1692,7 @@
       return Number.isFinite(Number(n)) ? acc + Number(n) : acc;
     }, 0);
     if (totalCredits > 0) {
-      sumChip.textContent = "合计剩余积分 " + formatNumber(totalCredits);
+      sumChip.textContent = (isIntl ? "国际版合计剩余 " : "合计剩余积分 ") + formatNumber(totalCredits);
       sumChip.classList.remove("hidden");
     } else {
       sumChip.classList.add("hidden");
@@ -1468,22 +1705,22 @@
       let earliestAnyDate = "";
       let earliestAnyPts = 0;
       accounts.forEach((item) => {
-        const ed = getCreditExpiryDetail(item && item.last_summary);
-        if (!ed.has_data) return;
-        if (Number(ed.soon_points) > 0) {
-          soonTotal += Number(ed.soon_points);
+        const edInfo = getCreditExpiryDetail(item && item.last_summary);
+        if (!edInfo.has_data) return;
+        if (Number(edInfo.soon_points) > 0) {
+          soonTotal += Number(edInfo.soon_points);
         }
-        if (ed.urgency === "today") hasToday = true;
-        const nd = String(ed.nearest_full_date || "");
-        if (nd && (ed.nearest_days_left == null || ed.nearest_days_left >= 0)) {
-          if (Number(ed.soon_points) > 0 && (!earliestDate || nd < earliestDate)) {
+        if (edInfo.urgency === "today") hasToday = true;
+        const nd = String(edInfo.nearest_full_date || "");
+        if (nd && (edInfo.nearest_days_left == null || edInfo.nearest_days_left >= 0)) {
+          if (Number(edInfo.soon_points) > 0 && (!earliestDate || nd < earliestDate)) {
             earliestDate = nd;
           }
           if (!earliestAnyDate || nd < earliestAnyDate) {
             earliestAnyDate = nd;
-            earliestAnyPts = Number(ed.nearest_points) || 0;
+            earliestAnyPts = Number(edInfo.nearest_points) || 0;
           } else if (nd === earliestAnyDate) {
-            earliestAnyPts += Number(ed.nearest_points) || 0;
+            earliestAnyPts += Number(edInfo.nearest_points) || 0;
           }
         }
       });
@@ -1500,8 +1737,9 @@
     }
 
     if (!accounts.length) {
-      grid.innerHTML =
-        '<div class="empty-box"><div>还没有托管任何国内版账号，点击右上角「短信登录 / 添加账号」即可通过短信验证码一键接入。</div></div>';
+      grid.innerHTML = isIntl
+        ? '<div class="empty-box"><div>还没有托管任何国际版账号，点击右上角「网页授权 / 添加国际版」即可一键接入（刷新令牌约 1 年长效）。</div></div>'
+        : '<div class="empty-box"><div>还没有托管任何国内版账号，点击右上角「短信登录 / 添加账号」即可通过短信验证码一键接入。</div></div>';
       return;
     }
 
@@ -1525,16 +1763,74 @@
       .map((acc) => {
         const sm = acc.last_summary || {};
         const badgeCls = HEALTH_BADGE[acc.health] || "badge-muted";
-        const avatarTxt = (acc.masked_phone || "??").slice(-2);
         const hasNum = sm.credits_num != null && Number.isFinite(Number(sm.credits_num));
         const creditsHtml = hasNum
           ? '<span class="credit-val">' + escapeHtml(formatNumber(sm.credits_num)) + '</span><span class="credit-unit">积分</span>'
           : '<span class="credit-val muted" style="font-size:16px">' + escapeHtml(sm.credits_text || "等待首次同步") + "</span>";
+        const cardStateCls =
+          (acc.health === "expired" ? " is-expired" : (acc.health === "expiring" ? " is-expiring" : "")) +
+          (isIntl ? " is-intl-card" : "");
+
+        if (isIntl) {
+          const dispName = acc.display_name || acc.masked_uid || "国际账号";
+          const avatarTxt = dispName.slice(0, 2).toUpperCase();
+          const aStreak = sm.checkin_streak != null && sm.checkin_streak !== "?" ? "连登 " + sm.checkin_streak + " 天" : "连登 --";
+          const todayChip = sm.report_ok === true
+            ? "活跃已上报"
+            : (sm.report_ok === false ? "活跃上报异常" : "活跃待同步");
+          const keepChip = sm.keepalive_ok === true
+            ? "保活正常"
+            : (sm.web_ok === true ? "网页已点亮" : (sm.checkin_note ? sm.checkin_note.slice(0, 14) : "国际版"));
+          const levelVal = sm.level && sm.level !== "?" ? "Lv." + sm.level : "国际版";
+          const subLine = acc.masked_uid + (acc.nickname && acc.remark && acc.nickname !== acc.remark ? (" · " + acc.nickname) : "");
+          return (
+            '<article class="account-card' + cardStateCls + '">' +
+            '  <div class="account-card-head">' +
+            '    <div class="account-identity">' +
+            '      <div class="account-avatar is-intl-avatar ' + escapeHtml(acc.health) + '">' + escapeHtml(avatarTxt) + "</div>" +
+            '      <div class="account-identity-body">' +
+            '        <div class="account-phone">' + escapeHtml(dispName) + "</div>" +
+            '        <div class="account-remark" title="' + escapeHtml(subLine) + '">' +
+            UI_ICONS.globe +
+            '          <span>' + escapeHtml(subLine) + "</span>" +
+            "        </div>" +
+            "      </div>" +
+            "    </div>" +
+            '    <span class="badge ' + badgeCls + '"><span class="badge-dot"></span>' + escapeHtml(acc.health_label) + "</span>" +
+            "  </div>" +
+            '  <div class="account-hero-credit">' +
+            '    <div class="account-hero-credit-top">' +
+            "      <div>" + creditsHtml + "</div>" +
+            '      <span class="g-chip">' + UI_ICONS.globe + "<span>" + escapeHtml(levelVal) + "</span></span>" +
+            "    </div>" +
+            renderCardCreditExpiryPanel(acc) +
+            "  </div>" +
+            '  <div class="growth-chips">' +
+            '    <span class="g-chip">' + escapeHtml(aStreak) + "</span>" +
+            '    <span class="g-chip">' + escapeHtml(todayChip) + "</span>" +
+            '    <span class="g-chip">' + escapeHtml(keepChip) + "</span>" +
+            "  </div>" +
+            '  <div class="lifespan-block">' +
+            renderLifespanRow("访问令牌", acc.at_meta, 30, 5) +
+            renderLifespanRow("刷新令牌", acc.rt_meta, 365, 14) +
+            "  </div>" +
+            '  <div class="account-card-foot">' +
+            '    <span class="account-meta-line">' + escapeHtml(acc.last_message || "尚未执行") + "</span>" +
+            '    <div class="btn-group">' +
+            '      <button type="button" class="btn btn-xs btn-primary btn-intl-primary" data-acc-run="full" data-acc-edition="intl" data-acc-id="' + escapeHtml(acc.id) + '">活跃签到</button>' +
+            '      <button type="button" class="btn btn-xs btn-secondary" data-acc-run="query" data-acc-edition="intl" data-acc-id="' + escapeHtml(acc.id) + '">查资产</button>' +
+            '      <button type="button" class="btn btn-xs btn-ghost" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="intl">续期</button>' +
+            "    </div>" +
+            "  </div>" +
+            "</article>"
+          );
+        }
+
+        const avatarTxt = (acc.masked_phone || "??").slice(-2);
         const levelVal = sm.level && sm.level !== "?" ? "Lv." + sm.level : "等级待查";
         const cStreak = sm.checkin_streak != null && sm.checkin_streak !== "?" ? "连签 " + sm.checkin_streak + " 天" : "连签 --";
         const aStreak = sm.active_streak != null && sm.active_streak !== "?" ? "活跃 " + sm.active_streak + " 天" : "活跃 --";
         const energy = sm.energy != null && sm.energy !== "?" ? "能量 " + sm.energy : "能量 --";
-        const cardStateCls = acc.health === "expired" ? " is-expired" : (acc.health === "expiring" ? " is-expiring" : "");
 
         return (
           '<article class="account-card' + cardStateCls + '">' +
@@ -1570,9 +1866,9 @@
           '  <div class="account-card-foot">' +
           '    <span class="account-meta-line">' + escapeHtml(acc.last_message || "尚未执行") + "</span>" +
           '    <div class="btn-group">' +
-          '      <button type="button" class="btn btn-xs btn-primary" data-acc-run="full" data-acc-id="' + escapeHtml(acc.id) + '">签到</button>' +
-          '      <button type="button" class="btn btn-xs btn-secondary" data-acc-run="query" data-acc-id="' + escapeHtml(acc.id) + '">查资产</button>' +
-          '      <button type="button" class="btn btn-xs btn-ghost" data-acc-refresh="' + escapeHtml(acc.id) + '">续期</button>' +
+          '      <button type="button" class="btn btn-xs btn-primary" data-acc-run="full" data-acc-edition="cn" data-acc-id="' + escapeHtml(acc.id) + '">签到</button>' +
+          '      <button type="button" class="btn btn-xs btn-secondary" data-acc-run="query" data-acc-edition="cn" data-acc-id="' + escapeHtml(acc.id) + '">查资产</button>' +
+          '      <button type="button" class="btn btn-xs btn-ghost" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="cn">续期</button>' +
           "    </div>" +
           "  </div>" +
           "</article>"
@@ -1594,7 +1890,7 @@
         const safeId = escapeHtml(r.id);
         return (
           "<tr>" +
-          "<td>#" + safeId + "</td>" +
+          "<td>" + renderEditionBadge(r.edition) + "#" + safeId + "</td>" +
           "<td>" + escapeHtml(r.started_at) + "</td>" +
           "<td>" + escapeHtml(TRIGGER_LABEL[r.trigger_type] || r.trigger_type) + "</td>" +
           "<td>" + escapeHtml(MODE_LABEL[r.mode] || r.mode) + "</td>" +
@@ -1633,7 +1929,7 @@
     document.querySelectorAll("#account-status-filters .filter-pill").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.accFilter === state.accountFilter);
     });
-    renderAccountsManage((state.overview && state.overview.accounts) || []);
+    renderAccountsManage(getEditionAccounts(state.accountEdition), state.accountEdition);
   }
 
   function setOverviewAccountFilter(filterKey) {
@@ -1641,7 +1937,7 @@
     document.querySelectorAll("#overview-account-filters .seg-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.ovFilter === state.overviewAccountFilter);
     });
-    renderOverviewAccounts((state.overview && state.overview.accounts) || []);
+    renderOverviewAccounts(getEditionAccounts(state.overviewEdition), state.overviewEdition);
   }
 
   function getAccountMinDaysLeft(acc) {
@@ -1732,13 +2028,17 @@
       }
     }
     const lines = [
-      "WorkBuddy 账号脱敏摘要",
-      "账号：" + (acc.masked_phone || "未知") + (acc.remark ? "（" + acc.remark + "）" : ""),
+      acc.edition === "intl" ? "WorkBuddy 国际版账号脱敏摘要" : "WorkBuddy 账号脱敏摘要",
+      "账号：" + (acc.edition === "intl" ? ((acc.display_name || acc.masked_uid) + "（" + acc.masked_uid + "）") : ((acc.masked_phone || "未知") + (acc.remark ? "（" + acc.remark + "）" : ""))),
       "状态：" + (acc.health_label || "未知") + "（" + (acc.enabled ? "已启用" : "已暂停") + "）",
-      "资产：" + credits +
-        "｜等级 " + (sm.level && sm.level !== "?" ? "Lv." + sm.level : "待查") +
-        "｜连签 " + (sm.checkin_streak != null && sm.checkin_streak !== "?" ? sm.checkin_streak + " 天" : "--") +
-        "｜活跃 " + (sm.active_streak != null && sm.active_streak !== "?" ? sm.active_streak + " 天" : "--"),
+      acc.edition === "intl"
+        ? ("资产：" + credits +
+            "｜连登 " + (sm.checkin_streak != null && sm.checkin_streak !== "?" ? sm.checkin_streak + " 天" : "--") +
+            "｜活跃 " + (sm.report_ok === true ? "已上报" : (sm.report_ok === false ? "异常" : "--")))
+        : ("资产：" + credits +
+            "｜等级 " + (sm.level && sm.level !== "?" ? "Lv." + sm.level : "待查") +
+            "｜连签 " + (sm.checkin_streak != null && sm.checkin_streak !== "?" ? sm.checkin_streak + " 天" : "--") +
+            "｜活跃 " + (sm.active_streak != null && sm.active_streak !== "?" ? sm.active_streak + " 天" : "--")),
       "积分到期：" + creditExpLine,
       "访问到期：" + atExp + "｜刷新到期：" + rtExp,
       "最近记录：" + (acc.last_message || "待执行") + (acc.last_run_at ? "（" + acc.last_run_at + "）" : ""),
@@ -1746,7 +2046,9 @@
     return lines.join("\n");
   }
 
-  function updateBatchBar(visibleIds) {
+  function updateBatchBar(visibleIds, edition) {
+    const ed = edition || state.accountEdition;
+    const selSet = getSelectedSetForEdition(ed);
     const bar = $("accounts-batch-bar");
     const checkAll = $("acc-select-all");
     const cntEl = $("acc-selected-count");
@@ -1763,8 +2065,8 @@
     }
     bar.classList.remove("hidden");
 
-    const selectedInVisible = visibleIds.filter((id) => state.selectedAccountIds.has(id)).length;
-    const totalSelected = state.selectedAccountIds.size;
+    const selectedInVisible = visibleIds.filter((id) => selSet.has(id)).length;
+    const totalSelected = selSet.size;
     if (checkAll) {
       checkAll.checked = totalVisible > 0 && selectedInVisible === totalVisible;
       checkAll.indeterminate = selectedInVisible > 0 && selectedInVisible < totalVisible;
@@ -1864,6 +2166,46 @@
     box.classList.remove("hidden");
   }
 
+  function syncImportModalForEdition(edition) {
+    const isIntl = edition === "intl";
+    const titleEl = $("modal-import-title");
+    const subEl = $("modal-import-subtitle");
+    const chipsEl = $("import-format-chips");
+    const rawEl = $("import-raw");
+    if (titleEl) titleEl.textContent = isIntl ? "全格式导入国际版凭据（workbuddy.ai）" : "全格式导入账号凭据";
+    if (subEl) {
+      subEl.textContent = isIntl
+        ? "支持上传或粘贴国际版凭据，自动拦截国内版令牌防止串区"
+        : "支持文件上传或直接粘贴，自动识别多种格式并拦截加密信封与异常令牌";
+    }
+    if (chipsEl) {
+      chipsEl.innerHTML = isIntl
+        ? [
+            "备注|AT|uid|RT",
+            "WORKBUDDY_INTL_TOKENS",
+            "JSON / 备份",
+            "wb_intl_tokens.json",
+            "CSV / Excel",
+            "YAML 清单",
+          ].map((t) => '<span class="format-chip">' + escapeHtml(t) + "</span>").join("")
+        : [
+            "手机号:AT:RT",
+            "WORKBUDDY_REFRESH_TOKEN",
+            "JSON / 保险库",
+            "CSV / Excel",
+            "TSV 制表符",
+            "---- 四横杠",
+            "| 竖线",
+            "YAML / INI / JSONL",
+          ].map((t) => '<span class="format-chip">' + escapeHtml(t) + "</span>").join("");
+    }
+    if (rawEl) {
+      rawEl.placeholder = isIntl
+        ? "可粘贴 备注|访问令牌|uid|刷新令牌、WORKBUDDY_INTL_TOKENS=\"...\"、国际版 JSON/CSV/YAML 或拖拽文件"
+        : "可直接粘贴任意格式的凭据文本、JSON 备份、CSV/Excel 表格内容、环境变量行，或通过上方按钮导入本地文件";
+    }
+  }
+
   async function runImportPreview(btn) {
     const fb = $("import-feedback");
     const rawText = ($("import-raw") && $("import-raw").value) || "";
@@ -1878,9 +2220,10 @@
       if ($("import-raw")) $("import-raw").focus();
       return;
     }
+    const importUrl = state.accountEdition === "intl" ? "/api/intl/accounts/import" : "/api/accounts/import";
     try {
       await withBusyButton(btn || $("btn-import-preview"), "识别预检中...", async () => {
-        const res = await api("/api/accounts/import", {
+        const res = await api(importUrl, {
           method: "POST",
           body: {
             raw_text: rawText,
@@ -1940,14 +2283,52 @@
   }
 
   function getExportScopeCounts() {
-    const accounts = (state.overview && state.overview.accounts) || [];
-    const selectedValid = accounts.filter((a) => state.selectedAccountIds.has(String(a.id))).length;
+    const accounts = getEditionAccounts(state.accountEdition);
+    const selSet = getSelectedSetForEdition(state.accountEdition);
+    const selectedValid = accounts.filter((a) => selSet.has(String(a.id))).length;
     return {
       all: accounts.length,
       selected: selectedValid,
       enabled: accounts.filter((a) => a.enabled).length,
       healthy: accounts.filter((a) => a.health === "healthy").length,
     };
+  }
+
+  function buildIntlExportSample(fmt) {
+    const uid = "intl_user****89";
+    const name = "国际主力号";
+    const at = "eyJ...国际访问令牌...";
+    const rt = "eyJ...国际长效刷新令牌...";
+    if (fmt === "intl_lines") {
+      return name + "|" + at + "|" + uid + "|" + rt;
+    }
+    if (fmt === "intl_env") {
+      return 'WORKBUDDY_INTL_TOKENS="' + name + "|" + at + "|" + uid + "|" + rt + '&备用号|..."';
+    }
+    if (fmt === "json") {
+      return JSON.stringify(
+        {
+          format: "workbuddy-checkin-panel-intl",
+          edition: "intl",
+          accounts: [{ uid: uid, nickname: "GoogleUser", remark: name, access_token: at, refresh_token: rt, enabled: true }],
+        },
+        null,
+        2
+      );
+    }
+    if (fmt === "intl_vault") {
+      const obj = {};
+      obj[uid] = { access_token: at, refresh_token: rt, uid: uid, name: name, remark: name, enabled: true };
+      return JSON.stringify(obj, null, 2);
+    }
+    if (fmt === "csv") {
+      return "uid,nickname,remark,access_token,refresh_token,enabled,health,at_exp,rt_exp\n"
+        + [uid, "GoogleUser", name, at, rt, "true", "正常", "2027-01-10 12:00", "2027-12-15 12:00"].join(",");
+    }
+    if (fmt === "yaml") {
+      return 'edition: "intl"\naccounts:\n  - uid: "' + uid + '"\n    remark: "' + name + '"\n    access_token: "' + at + '"\n    refresh_token: "' + rt + '"\n    enabled: true';
+    }
+    return "";
   }
 
   function buildExportSample(fmt, rtOnly, includeRemark) {
@@ -2005,8 +2386,11 @@
   function renderExportFormatGrid() {
     const grid = $("export-format-grid");
     if (!grid) return;
-    grid.innerHTML = EXPORT_FORMAT_DEFS.map((f) => {
-      const active = f.id === state.exportFormat;
+    const isIntl = state.accountEdition === "intl";
+    const defs = isIntl ? INTL_EXPORT_FORMAT_DEFS : EXPORT_FORMAT_DEFS;
+    const currentFmt = isIntl ? state.exportIntlFormat : state.exportFormat;
+    grid.innerHTML = defs.map((f) => {
+      const active = f.id === currentFmt;
       return (
         '<button type="button" class="export-fmt-card' + (active ? " is-active" : "") + '" data-export-fmt="' + f.id + '" role="radio" aria-checked="' + (active ? "true" : "false") + '">'
         + '<div class="export-fmt-top">'
@@ -2020,12 +2404,21 @@
   }
 
   function syncExportFormatOptions(resetRemarkDefault) {
+    const isIntl = state.accountEdition === "intl";
+    const checksWrap = $("export-checks-wrap");
+    const sampleEl = $("export-sample-code");
+    if (isIntl) {
+      if (checksWrap) checksWrap.classList.add("hidden");
+      const defIntl = INTL_EXPORT_FORMAT_DEFS.find((x) => x.id === state.exportIntlFormat) || INTL_EXPORT_FORMAT_DEFS[0];
+      if (sampleEl) sampleEl.textContent = buildIntlExportSample(defIntl.id);
+      return;
+    }
+    if (checksWrap) checksWrap.classList.remove("hidden");
     const def = EXPORT_FORMAT_DEFS.find((x) => x.id === state.exportFormat) || EXPORT_FORMAT_DEFS[0];
     const remarkCb = $("export-include-remark");
     const remarkWrap = $("export-remark-option-wrap");
     const remarkLbl = $("export-remark-option-label");
     const rtOnlyCb = $("export-rt-only");
-    const sampleEl = $("export-sample-code");
 
     if (remarkCb && remarkWrap) {
       if (!def.allowRemark) {
@@ -2085,10 +2478,19 @@
   }
 
   function openExportModal(preferredScope) {
-    const accounts = (state.overview && state.overview.accounts) || [];
+    const isIntl = state.accountEdition === "intl";
+    const accounts = getEditionAccounts(state.accountEdition);
     if (!accounts.length) {
-      showToast("当前账号保险库为空，暂无可导出的凭据", true);
+      showToast(isIntl ? "当前国际版保险库为空，暂无可导出的凭据" : "当前账号保险库为空，暂无可导出的凭据", true);
       return;
+    }
+    const titleEl = $("modal-export-title");
+    const subEl = $("modal-export-subtitle");
+    if (titleEl) titleEl.textContent = isIntl ? "导出国际版账号凭据（6 种格式）" : "导出账号凭据（多格式）";
+    if (subEl) {
+      subEl.textContent = isIntl
+        ? "仅导出国际版独立保险库，兼容上游 workbuddy_intl_daily.py 与跨机无损恢复"
+        : "按需生成标准文件或复制文本，适配跨机迁移、上游脚本与表格备份";
     }
     const counts = getExportScopeCounts();
     if (preferredScope === "selected" && counts.selected > 0) {
@@ -2109,17 +2511,27 @@
   async function runExportAction(mode, btn) {
     const fb = $("export-feedback");
     if (fb) fb.classList.add("hidden");
-    const def = EXPORT_FORMAT_DEFS.find((x) => x.id === state.exportFormat) || EXPORT_FORMAT_DEFS[0];
-    const rtOnly = Boolean($("export-rt-only") && $("export-rt-only").checked);
-    const includeRemark = Boolean($("export-include-remark") && $("export-include-remark").checked && def.allowRemark);
-    const payload = {
-      format: def.id,
-      scope: state.exportScope,
-      account_ids: state.exportScope === "selected" ? Array.from(state.selectedAccountIds) : [],
-      rt_only: rtOnly,
-      include_remark: includeRemark,
-      download: mode === "download",
-    };
+    const isIntl = state.accountEdition === "intl";
+    const selSet = getSelectedSetForEdition(state.accountEdition);
+    const defs = isIntl ? INTL_EXPORT_FORMAT_DEFS : EXPORT_FORMAT_DEFS;
+    const activeId = isIntl ? state.exportIntlFormat : state.exportFormat;
+    const def = defs.find((x) => x.id === activeId) || defs[0];
+    const exportUrl = isIntl ? "/api/intl/accounts/export" : "/api/accounts/export";
+    const payload = isIntl
+      ? {
+          format: def.id,
+          scope: state.exportScope,
+          account_ids: state.exportScope === "selected" ? Array.from(selSet) : [],
+          download: mode === "download",
+        }
+      : {
+          format: def.id,
+          scope: state.exportScope,
+          account_ids: state.exportScope === "selected" ? Array.from(selSet) : [],
+          rt_only: Boolean($("export-rt-only") && $("export-rt-only").checked),
+          include_remark: Boolean($("export-include-remark") && $("export-include-remark").checked && def.allowRemark),
+          download: mode === "download",
+        };
 
     const otherBtn = mode === "download" ? $("btn-export-copy") : $("btn-export-download");
     setModalBusy(true);
@@ -2127,12 +2539,13 @@
     try {
       await withBusyButton(btn, mode === "download" ? "生成文件中..." : "正在复制...", async () => {
         if (mode === "download") {
-          const fname = await apiDownload("/api/accounts/export", payload, "workbuddy-accounts" + def.ext);
+          const defaultFname = (isIntl ? "workbuddy-intl-accounts" : "workbuddy-accounts") + def.ext;
+          const fname = await apiDownload(exportUrl, payload, defaultFname);
           showToast("已开始下载凭据文件：" + fname);
         } else {
-          const res = await api("/api/accounts/export", { method: "POST", body: payload });
+          const res = await api(exportUrl, { method: "POST", body: payload });
           await copyTextSafe(res.content || "");
-          showToast("已复制 " + res.count + " 个账号凭据（" + def.name + "），请妥善保管");
+          showToast("已复制 " + res.count + " 个" + (isIntl ? "国际版" : "") + "账号凭据（" + def.name + "），请妥善保管");
         }
       });
       setModalBusy(false);
@@ -2148,7 +2561,10 @@
     }
   }
 
-  function renderAccountsManage(accounts) {
+  function renderAccountsManage(accounts, edition) {
+    const ed = edition || state.accountEdition || "cn";
+    const isIntl = ed === "intl";
+    const selSet = getSelectedSetForEdition(ed);
     const wrap = $("accounts-manage-list");
     const summaryEl = $("accounts-filter-summary");
     const clearBtn = $("btn-clear-account-search");
@@ -2158,8 +2574,10 @@
 
     if (!accounts.length) {
       if (summaryEl) summaryEl.textContent = "";
-      updateBatchBar([]);
-      wrap.innerHTML = '<div class="empty-box"><div>当前账号保险库为空，请使用「短信验证码登录添加」或「导入凭据」加入账号。</div></div>';
+      updateBatchBar([], ed);
+      wrap.innerHTML = isIntl
+        ? '<div class="empty-box"><div>当前国际版账号保险库为空，请使用「网页一键授权登录」或「导入国际版凭据」加入账号。</div></div>'
+        : '<div class="empty-box"><div>当前账号保险库为空，请使用「短信验证码登录添加」或「导入凭据」加入账号。</div></div>';
       return;
     }
 
@@ -2171,6 +2589,9 @@
         if (!kw) return true;
         const haystack = [
           acc.masked_phone,
+          acc.masked_uid,
+          acc.display_name,
+          acc.nickname,
           acc.remark,
           acc.health_label,
           acc.last_message,
@@ -2192,7 +2613,7 @@
     }
 
     if (!filtered.length) {
-      updateBatchBar([]);
+      updateBatchBar([], ed);
       wrap.innerHTML =
         '<div class="empty-box">' +
         "  <div>当前搜索或状态筛选条件下未找到匹配账号。</div>" +
@@ -2201,7 +2622,7 @@
       return;
     }
 
-    updateBatchBar(filtered.map((a) => String(a.id)));
+    updateBatchBar(filtered.map((a) => String(a.id)), ed);
 
     const renderExpiryChip = (label, iconSvg, meta, warnThreshold) => {
       const expStr = (meta && meta.exp_str) || "未知";
@@ -2270,23 +2691,35 @@
     wrap.innerHTML = filtered
       .map((acc) => {
         const idStr = String(acc.id);
-        const isSelected = state.selectedAccountIds.has(idStr);
+        const isSelected = selSet.has(idStr);
         const checked = isSelected ? " checked" : "";
         const badgeCls = HEALTH_BADGE[acc.health] || "badge-muted";
-        const iss = (acc.at_meta && acc.at_meta.iss) || "未知签发域";
-        const avatarTxt = (acc.masked_phone || "??").slice(-2);
+        const iss = (acc.at_meta && acc.at_meta.iss) || (isIntl ? "https://www.workbuddy.ai" : "未知签发域");
+        const primaryTitle = isIntl ? (acc.display_name || acc.masked_uid) : acc.masked_phone;
+        const avatarTxt = isIntl ? primaryTitle.slice(0, 2).toUpperCase() : (acc.masked_phone || "??").slice(-2);
         const sm = acc.last_summary || {};
         const hasCredits = sm.credits_num != null && Number.isFinite(Number(sm.credits_num));
         const levelSuffix = sm.level && sm.level !== "?" ? (" · Lv." + sm.level) : "";
         const creditPillHtml = hasCredits
           ? '<span class="credit-inline-pill">' + UI_ICONS.sparkle + "<span>" + escapeHtml(formatNumber(sm.credits_num) + " 积分" + levelSuffix) + "</span></span>"
           : "";
-        const remarkChipHtml = acc.remark
-          ? '<span class="remark-chip" title="' + escapeHtml("备注：" + acc.remark) + '">' + UI_ICONS.tag + "<span>" + escapeHtml(acc.remark) + "</span></span>"
+        const remarkLabel = isIntl
+          ? (acc.remark || (acc.nickname ? ("昵称：" + acc.nickname) : ""))
+          : acc.remark;
+        const remarkChipHtml = remarkLabel
+          ? '<span class="remark-chip" title="' + escapeHtml(remarkLabel) + '">' + UI_ICONS.tag + "<span>" + escapeHtml(remarkLabel) + "</span></span>"
           : '<span class="remark-chip is-empty">' + UI_ICONS.tag + "<span>未设备注</span></span>";
+        const uidChipHtml = isIntl
+          ? '<span class="remark-chip" title="脱敏国际版标识">' + UI_ICONS.globe + "<span>" + escapeHtml(acc.masked_uid) + "</span></span>"
+          : "";
 
         const streakParts = [];
-        if (sm.checkin_streak != null && sm.checkin_streak !== "?") streakParts.push("连签 " + sm.checkin_streak + " 天");
+        if (isIntl) {
+          if (sm.checkin_streak != null && sm.checkin_streak !== "?") streakParts.push("连登 " + sm.checkin_streak + " 天");
+          if (sm.report_ok === true) streakParts.push("活跃已上报");
+        } else {
+          if (sm.checkin_streak != null && sm.checkin_streak !== "?") streakParts.push("连签 " + sm.checkin_streak + " 天");
+        }
         if (acc.last_message) streakParts.push(acc.last_message);
         const summaryVal = streakParts.length ? streakParts.join(" · ") : "待首次执行";
         const updatedRaw = String(acc.updated || "未知");
@@ -2295,23 +2728,25 @@
         const rowStateCls =
           (acc.health === "expired" ? " is-expired" : (acc.health === "expiring" ? " is-expiring" : "")) +
           (isSelected ? " is-selected" : "");
+        const rtWarnDays = isIntl ? 14 : 7;
 
         return (
           '<div class="account-manage-row' + rowStateCls + '">' +
           '  <div class="account-identity">' +
-          '    <input type="checkbox" class="acc-select-check" data-acc-select="' + escapeHtml(idStr) + '" aria-label="勾选账号 ' + escapeHtml(acc.masked_phone) + '"' + checked + ">" +
-          '    <div class="account-avatar ' + escapeHtml(acc.health) + '">' + escapeHtml(avatarTxt) + "</div>" +
+          '    <input type="checkbox" class="acc-select-check" data-acc-select="' + escapeHtml(idStr) + '" aria-label="勾选账号 ' + escapeHtml(primaryTitle) + '"' + checked + ">" +
+          '    <div class="account-avatar ' + (isIntl ? "is-intl-avatar " : "") + escapeHtml(acc.health) + '">' + escapeHtml(avatarTxt) + "</div>" +
           '    <div class="account-identity-body">' +
           '      <div class="account-title-row">' +
-          '        <span class="account-phone">' + escapeHtml(acc.masked_phone) + "</span>" +
+          '        <span class="account-phone">' + escapeHtml(primaryTitle) + "</span>" +
           '        <span class="badge ' + badgeCls + '"><span class="badge-dot"></span>' + escapeHtml(acc.health_label) + "</span>" +
+          uidChipHtml +
           remarkChipHtml +
           creditPillHtml +
           "      </div>" +
           '      <div class="account-meta-strip">' +
           renderCreditExpiryManageChip(sm) +
           renderExpiryChip("访问到期", UI_ICONS.key, acc.at_meta, 5) +
-          renderExpiryChip("刷新到期", UI_ICONS.shield, acc.rt_meta, 7) +
+          renderExpiryChip("刷新到期", UI_ICONS.shield, acc.rt_meta, rtWarnDays) +
           '        <span class="meta-chip" title="' + escapeHtml("最近轮换时间：" + updatedRaw) + '">' +
           UI_ICONS.clock +
           '          <span class="mc-k">最近轮换</span>' +
@@ -2326,14 +2761,14 @@
           "    </div>" +
           "  </div>" +
           '  <div class="account-actions-group">' +
-          '    <button type="button" class="btn btn-xs btn-primary" data-acc-run="full" data-acc-id="' + escapeHtml(idStr) + '">立即签到</button>' +
-          '    <button type="button" class="btn btn-xs btn-secondary" data-acc-refresh="' + escapeHtml(idStr) + '">立即续期</button>' +
+          '    <button type="button" class="btn btn-xs btn-primary' + (isIntl ? " btn-intl-primary" : "") + '" data-acc-run="full" data-acc-edition="' + ed + '" data-acc-id="' + escapeHtml(idStr) + '">' + (isIntl ? "立即活跃" : "立即签到") + "</button>" +
+          '    <button type="button" class="btn btn-xs btn-secondary" data-acc-refresh="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '">立即续期</button>' +
           '    <span class="action-divider" aria-hidden="true"></span>' +
-          '    <button type="button" class="btn btn-xs btn-ghost" data-acc-copy="' + escapeHtml(idStr) + '">复制摘要</button>' +
-          '    <button type="button" class="btn btn-xs btn-ghost" data-acc-remark="' + escapeHtml(idStr) + '" data-cur-remark="' + escapeHtml(acc.remark || "") + '" data-acc-masked="' + escapeHtml(acc.masked_phone) + '">改备注</button>' +
-          '    <button type="button" class="btn btn-xs btn-ghost" data-acc-toggle="' + escapeHtml(idStr) + '" data-cur-enabled="' + (acc.enabled ? "1" : "0") + '">' +
+          '    <button type="button" class="btn btn-xs btn-ghost" data-acc-copy="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '">复制摘要</button>' +
+          '    <button type="button" class="btn btn-xs btn-ghost" data-acc-remark="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '" data-cur-remark="' + escapeHtml(acc.remark || "") + '" data-acc-masked="' + escapeHtml(primaryTitle) + '">改备注</button>' +
+          '    <button type="button" class="btn btn-xs btn-ghost" data-acc-toggle="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '" data-cur-enabled="' + (acc.enabled ? "1" : "0") + '">' +
           (acc.enabled ? "暂停" : "启用") + "</button>" +
-          '    <button type="button" class="btn btn-xs btn-danger" data-acc-delete="' + escapeHtml(idStr) + '" data-acc-masked="' + escapeHtml(acc.masked_phone) + '">删除</button>' +
+          '    <button type="button" class="btn btn-xs btn-danger" data-acc-delete="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '" data-acc-masked="' + escapeHtml(primaryTitle) + '">删除</button>' +
           "  </div>" +
           "</div>"
         );
@@ -2384,15 +2819,18 @@
     state.config = res.config;
     renderSchedulerForm(res.config.scheduler || {});
     renderTaskOptionsForm(res.config.task_options || {});
+    renderIntlOptionsForm(res.config.intl_options || {});
     renderNotifyForm(res.config.notify || {});
   }
 
   function collectScheduleDraft() {
     const schedules = [];
     document.querySelectorAll("#schedule-rows .schedule-row").forEach((row) => {
+      const edSel = row.querySelector(".sch-edition");
       schedules.push({
         id: row.dataset.sid || "",
         name: row.querySelector(".sch-name").value.trim() || "定时任务",
+        edition: edSel ? (edSel.value || "cn") : "cn",
         time: row.querySelector(".sch-time").value,
         mode: row.querySelector(".sch-mode").value,
         enabled: row.querySelector(".sch-enabled").checked,
@@ -2407,6 +2845,8 @@
     if (chip) chip.textContent = count + " / " + MAX_SCHEDULES + " 节点";
     const addBtn = $("btn-add-schedule");
     if (addBtn) addBtn.disabled = count >= MAX_SCHEDULES;
+    const addIntlBtn = $("btn-add-intl-schedule");
+    if (addIntlBtn) addIntlBtn.disabled = count >= MAX_SCHEDULES;
   }
 
   function refreshSchedulePreview() {
@@ -2423,21 +2863,39 @@
     refreshSchedulePreview();
   }
 
+  function buildScheduleModeOptionsHtml(edition, selectedMode) {
+    const opts = EDITION_MODE_OPTIONS[edition === "intl" ? "intl" : "cn"] || EDITION_MODE_OPTIONS.cn;
+    const valid = opts.some((pair) => pair[0] === selectedMode) ? selectedMode : opts[0][0];
+    return opts
+      .map((pair) => '<option value="' + pair[0] + '"' + (pair[0] === valid ? " selected" : "") + ">" + escapeHtml(pair[1]) + "</option>")
+      .join("");
+  }
+
   function appendScheduleRow(item) {
+    const ed = item.edition === "intl" ? "intl" : "cn";
     const row = document.createElement("div");
-    row.className = "schedule-row";
+    row.className = "schedule-row" + (ed === "intl" ? " is-intl-row" : "");
     row.dataset.sid = item.id || "";
     row.innerHTML =
-      '<input type="text" class="sch-name" maxlength="32" placeholder="计划名称" value="' + escapeHtml(item.name || "定时签到") + '">' +
-      '<input type="time" class="sch-time" value="' + escapeHtml(item.time || "07:00") + '">' +
-      '<select class="sch-mode">' +
-      '  <option value="full"' + (item.mode === "full" ? " selected" : "") + ">全流程签到</option>" +
-      '  <option value="query"' + (item.mode === "query" ? " selected" : "") + ">仅查询资产</option>" +
-      '  <option value="refresh"' + (item.mode === "refresh" ? " selected" : "") + ">刷新全部令牌</option>" +
-      '  <option value="sign_retry"' + (item.mode === "sign_retry" ? " selected" : "") + ">仅补签重试</option>" +
+      '<input type="text" class="sch-name" maxlength="32" placeholder="计划名称" value="' + escapeHtml(item.name || (ed === "intl" ? "国际版每日活跃" : "定时签到")) + '">' +
+      '<select class="sch-edition" aria-label="计划版区">' +
+      '  <option value="cn"' + (ed === "cn" ? " selected" : "") + ">国内版</option>" +
+      '  <option value="intl"' + (ed === "intl" ? " selected" : "") + ">国际版</option>" +
+      "</select>" +
+      '<input type="time" class="sch-time" value="' + escapeHtml(item.time || (ed === "intl" ? "08:30" : "07:00")) + '">' +
+      '<select class="sch-mode" aria-label="执行模式">' +
+      buildScheduleModeOptionsHtml(ed, item.mode || "full") +
       "</select>" +
       '<label class="toggle-switch"><input type="checkbox" class="sch-enabled"' + (item.enabled !== false ? " checked" : "") + '><span class="toggle-track"></span><span class="toggle-label">启用</span></label>' +
       '<button type="button" class="btn btn-xs btn-danger sch-del">删除</button>';
+    const edSel = row.querySelector(".sch-edition");
+    const modeSel = row.querySelector(".sch-mode");
+    edSel.addEventListener("change", () => {
+      const nextEd = edSel.value === "intl" ? "intl" : "cn";
+      row.classList.toggle("is-intl-row", nextEd === "intl");
+      modeSel.innerHTML = buildScheduleModeOptionsHtml(nextEd, modeSel.value);
+      refreshSchedulePreview();
+    });
     row.querySelector(".sch-del").onclick = () => {
       row.remove();
       refreshSchedulePreview();
@@ -2445,6 +2903,27 @@
     row.querySelector(".sch-time").addEventListener("change", refreshSchedulePreview);
     row.querySelector(".sch-enabled").addEventListener("change", refreshSchedulePreview);
     $("schedule-rows").appendChild(row);
+  }
+
+  function renderIntlOptionsForm(opts) {
+    const o = opts || {};
+    const statusEl = $("intl-proxy-status");
+    if (statusEl) {
+      statusEl.textContent = o.proxy_configured
+        ? ("已配置代理：" + (o.proxy_preview || "已加密保存"))
+        : "当前：直连模式";
+    }
+    if ($("intl-opt-proxy")) {
+      $("intl-opt-proxy").value = "";
+      $("intl-opt-proxy").placeholder = o.proxy_configured
+        ? ("已存代理（" + (o.proxy_preview || "***") + "），留空保留原值，输入新地址覆盖")
+        : "例如：http://127.0.0.1:7890 或 socks5h://user:pass@host:port";
+    }
+    if ($("intl-opt-clear-proxy")) $("intl-opt-clear-proxy").checked = false;
+    if ($("intl-opt-timeout")) $("intl-opt-timeout").value = o.run_timeout_minutes != null ? o.run_timeout_minutes : 30;
+    if ($("intl-opt-models")) $("intl-opt-models").value = o.models || "";
+    if ($("intl-opt-no-keepalive")) $("intl-opt-no-keepalive").checked = Boolean(o.no_keepalive);
+    if ($("intl-opt-no-tasks")) $("intl-opt-no-tasks").checked = Boolean(o.no_tasks);
   }
 
   function renderTaskOptionsForm(opts) {
@@ -2767,10 +3246,11 @@
 
   function renderEngineInfo(eng) {
     const box = $("engine-info-box");
+    const intlVer = eng.intl_exists ? (eng.intl_version || "已就绪") : "未安装";
     box.innerHTML =
-      '<div class="metric-box"><div class="k">本地引擎版本</div><div class="v">' + escapeHtml(eng.script_version || "未知") + "</div></div>" +
+      '<div class="metric-box"><div class="k">国内版引擎</div><div class="v">' + escapeHtml(eng.script_version || "未知") + "</div></div>" +
+      '<div class="metric-box"><div class="k">国际版引擎</div><div class="v">' + escapeHtml(intlVer) + "</div></div>" +
       '<div class="metric-box"><div class="k">对应上游标签</div><div class="v">' + escapeHtml(eng.release_tag || "未知") + "</div></div>" +
-      '<div class="metric-box"><div class="k">同步提交指纹</div><div class="v">' + escapeHtml(eng.commit_sha || "未知") + "</div></div>" +
       '<div class="metric-box"><div class="k">最近同步时间</div><div class="v">' + escapeHtml(eng.synced_at || "未知") + "</div></div>";
   }
 
@@ -2878,7 +3358,10 @@
 
   async function loadRunsList(skipAutoOpen) {
     const seq = ++state.runsReqSeq;
-    const res = await api("/api/runs?limit=50");
+    const edQuery = state.runsEdition && state.runsEdition !== "all"
+      ? ("&edition=" + encodeURIComponent(state.runsEdition))
+      : "";
+    const res = await api("/api/runs?limit=50" + edQuery);
     if (seq !== state.runsReqSeq) return;
     state.runs = res.runs || [];
     renderTopActiveBanner(res.active_run);
@@ -2893,7 +3376,7 @@
       $("log-viewer-title").textContent = "暂无执行记录";
       $("log-viewer-meta").textContent = "在总览页触发一次签到或查询后，即可在此查看实时日志";
       renderLogConsole(false);
-      list.innerHTML = '<div class="muted" style="font-size:12.5px">暂无运行记录。</div>';
+      list.innerHTML = '<div class="muted" style="font-size:12.5px">当前筛选条件下暂无运行记录。</div>';
       return;
     }
     list.innerHTML = state.runs
@@ -2903,7 +3386,7 @@
         const safeId = escapeHtml(r.id);
         return (
           '<button type="button" class="run-item' + (isAct ? " active" : "") + '" data-select-run="' + safeId + '">' +
-          '  <div class="run-item-top"><strong>#' + safeId + " · " + escapeHtml(MODE_LABEL[r.mode] || r.mode) + "</strong>" +
+          '  <div class="run-item-top"><strong>' + renderEditionBadge(r.edition) + "#" + safeId + " · " + escapeHtml(MODE_LABEL[r.mode] || r.mode) + "</strong>" +
           '  <span class="badge ' + sm[1] + '">' + escapeHtml(sm[0]) + "</span></div>" +
           '  <div class="account-meta-line">' + escapeHtml(r.started_at) + " · " + escapeHtml(TRIGGER_LABEL[r.trigger_type] || r.trigger_type) + "</div>" +
           '  <div class="account-meta-line">' + escapeHtml(r.target_masked) + " · 成功 " + escapeHtml(r.ok_accounts) + "/" + escapeHtml(r.total_accounts) + " · " + escapeHtml(formatDuration(r.duration_sec)) + "</div>" +
@@ -3006,13 +3489,14 @@
       }
 
       if (isRunning) {
-        $("log-viewer-title").textContent = "任务 #" + reqRunId + " · 实时输出中";
         const m = res.meta || {};
+        const edLabel = m.edition === "intl" ? "国际版 · " : "";
+        $("log-viewer-title").textContent = "任务 #" + reqRunId + "（" + edLabel + "实时输出中）";
         const startRaw = String(m.started_at || "");
         const startShort = startRaw.length >= 19 ? startRaw.slice(5, 19) : startRaw;
         const metaEl = $("log-viewer-meta");
         metaEl.textContent = (MODE_LABEL[m.mode] || m.mode || "运行") + " · " + (startShort || "刚刚") + " 启动";
-        metaEl.title = "模式：" + (MODE_LABEL[m.mode] || m.mode || "") + " ｜ 启动于：" + (startRaw || "-");
+        metaEl.title = "版区：" + (EDITION_LABEL[m.edition] || "国内版") + " ｜ 模式：" + (MODE_LABEL[m.mode] || m.mode || "") + " ｜ 启动于：" + (startRaw || "-");
         $("btn-log-stop").classList.remove("hidden");
         $("btn-delete-run").classList.add("hidden");
         if (!state.liveTimer && state.tab === "logs") {
@@ -3027,7 +3511,8 @@
         stopLiveTimer();
         const run = res.run || {};
         const sm = STATUS_META[run.status] || [run.status || "已结束", "badge-muted"];
-        $("log-viewer-title").textContent = "任务 #" + reqRunId + " · " + sm[0];
+        const edPrefix = run.edition === "intl" ? "[国际版] " : "";
+        $("log-viewer-title").textContent = edPrefix + "任务 #" + reqRunId + " · " + sm[0];
         const metaInfo = formatRunMetaCompact(run);
         const metaEl = $("log-viewer-meta");
         metaEl.textContent = metaInfo.compact;
@@ -3049,17 +3534,25 @@
 
   // ---------------- 动作与事件绑定 ----------------
 
-  async function triggerRun(mode, targetAccount, triggerBtn) {
+  async function triggerRun(mode, targetAccount, triggerBtn, edition) {
     if (state.startingRun) return;
+    const ed = edition === "intl" ? "intl" : "cn";
     state.startingRun = true;
     try {
       await withBusyButton(triggerBtn, "启动中...", async () => {
         const res = await api("/api/runs/start", {
           method: "POST",
-          body: { mode: mode, target_account: targetAccount || "" },
+          body: { mode: mode, target_account: targetAccount || "", edition: ed },
         });
         showToast(res.message || "任务已启动");
         state.selectedRunId = res.run_id;
+        // 如果当前日志筛选过滤掉了目标版区，自动切回全部以免看不到新日志
+        if (state.runsEdition !== "all" && state.runsEdition !== ed) {
+          state.runsEdition = "all";
+          document.querySelectorAll("#runs-edition-filters [data-runs-edition]").forEach((b) => {
+            b.classList.toggle("active", b.dataset.runsEdition === "all");
+          });
+        }
         switchTab("logs", { skipFetch: true });
         await loadRunsList(true);
         await openRunLog(res.run_id, true);
@@ -3072,6 +3565,127 @@
       }
     } finally {
       state.startingRun = false;
+    }
+  }
+
+  // ---------------- 国际版网页一键设备授权登录流 ----------------
+
+  function resetIntlOauthModalUI() {
+    stopIntlOauthPolling();
+    const fb = $("intl-oauth-feedback");
+    if (fb) fb.classList.add("hidden");
+    const step1 = $("intl-oauth-step1");
+    const step2 = $("intl-oauth-step2");
+    if (step1) step1.classList.remove("hidden");
+    if (step2) step2.classList.add("hidden");
+    const link = $("intl-oauth-open-link");
+    if (link) link.href = "#";
+    const timerEl = $("intl-oauth-poll-timer");
+    if (timerEl) timerEl.textContent = "10:00";
+    const txtEl = $("intl-oauth-poll-text");
+    if (txtEl) txtEl.textContent = "正在等待你在浏览器中完成授权确认...";
+  }
+
+  function openIntlOauthModal() {
+    resetIntlOauthModalUI();
+    if ($("intl-oauth-remark")) $("intl-oauth-remark").value = "";
+    openModal("modal-intl-oauth", $("btn-intl-oauth-start"));
+  }
+
+  function updateIntlOauthCountdown() {
+    const remainSec = Math.max(0, Math.floor((state.intlOauthDeadline - Date.now()) / 1000));
+    const mm = String(Math.floor(remainSec / 60)).padStart(2, "0");
+    const ss = String(remainSec % 60).padStart(2, "0");
+    const timerEl = $("intl-oauth-poll-timer");
+    if (timerEl) timerEl.textContent = mm + ":" + ss;
+    if (remainSec <= 0 && state.intlOauthState) {
+      stopIntlOauthPolling();
+      const fb = $("intl-oauth-feedback");
+      if (fb) {
+        fb.className = "alert alert-danger";
+        fb.textContent = "本次授权会话已超时，请点击「重新生成」获取新的官方授权链接";
+        fb.classList.remove("hidden");
+      }
+      const txtEl = $("intl-oauth-poll-text");
+      if (txtEl) txtEl.textContent = "授权会话已超时";
+    }
+  }
+
+  async function pollIntlOauthOnce() {
+    if (!state.intlOauthState || state.intlOauthPolling) return;
+    if (state.activeModalId !== "modal-intl-oauth") {
+      stopIntlOauthPolling();
+      return;
+    }
+    const activeState = state.intlOauthState;
+    state.intlOauthPolling = true;
+    try {
+      const remark = ($("intl-oauth-remark") && $("intl-oauth-remark").value.trim()) || "";
+      const res = await api("/api/intl/auth/poll", {
+        method: "POST",
+        body: { state: activeState, remark: remark },
+      });
+      if (activeState !== state.intlOauthState) return;
+      if (res.status === "done") {
+        stopIntlOauthPolling();
+        showToast(res.message || "国际版账号授权成功并已加密入库");
+        closeModal("modal-intl-oauth", true);
+        setAccountEdition("intl");
+        await loadOverview(false);
+        return;
+      }
+      if (res.status === "pending") {
+        const txtEl = $("intl-oauth-poll-text");
+        if (txtEl) txtEl.textContent = res.message || "等待在浏览器中点击确认授权...";
+      }
+    } catch (e) {
+      if (activeState !== state.intlOauthState) return;
+      stopIntlOauthPolling();
+      const fb = $("intl-oauth-feedback");
+      if (fb) {
+        fb.className = "alert alert-danger";
+        fb.textContent = e.message || "授权轮询失败，请重试";
+        fb.classList.remove("hidden");
+      }
+      const txtEl = $("intl-oauth-poll-text");
+      if (txtEl) txtEl.textContent = "授权已中止，请重新生成链接";
+    } finally {
+      state.intlOauthPolling = false;
+    }
+  }
+
+  async function startIntlOauthFlow(btn) {
+    const fb = $("intl-oauth-feedback");
+    if (fb) fb.classList.add("hidden");
+    stopIntlOauthPolling();
+    try {
+      await withBusyButton(btn || $("btn-intl-oauth-start"), "正在申请授权链接...", async () => {
+        const res = await api("/api/intl/auth/start", { method: "POST", body: {} });
+        const authUrl = (res && (res.auth_url || res.login_url)) || "";
+        if (!res.ok || !res.state || !authUrl) {
+          throw new Error((res && res.message) || "申请国际版授权会话失败");
+        }
+        state.intlOauthState = res.state;
+        state.intlOauthUrl = authUrl;
+        state.intlOauthDeadline = Date.now() + 10 * 60 * 1000;
+        const link = $("intl-oauth-open-link");
+        if (link) link.href = authUrl;
+        if ($("intl-oauth-step1")) $("intl-oauth-step1").classList.add("hidden");
+        if ($("intl-oauth-step2")) $("intl-oauth-step2").classList.remove("hidden");
+        const txtEl = $("intl-oauth-poll-text");
+        if (txtEl) txtEl.textContent = "已生成官方授权链接，等待浏览器确认授权...";
+        updateIntlOauthCountdown();
+        state.intlOauthTickTimer = setInterval(updateIntlOauthCountdown, 1000);
+        state.intlOauthTimer = setInterval(() => {
+          pollIntlOauthOnce().catch(() => {});
+        }, 2500);
+      });
+    } catch (e) {
+      if (fb) {
+        fb.className = "alert alert-danger";
+        fb.textContent = e.message || "无法连接国际版授权服务，请检查服务器网络或代理配置";
+        fb.classList.remove("hidden");
+      }
     }
   }
 
@@ -3250,10 +3864,11 @@
       const fb = $("remark-feedback");
       fb.classList.add("hidden");
       const newRemark = $("remark-input").value.trim();
+      const basePath = state.remarkTargetEdition === "intl" ? "/api/intl/accounts/" : "/api/accounts/";
       setModalBusy(true);
       try {
         await withBusyButton($("btn-remark-submit"), "保存中...", async () => {
-          await api("/api/accounts/" + encodeURIComponent(state.remarkTargetId), {
+          await api(basePath + encodeURIComponent(state.remarkTargetId), {
             method: "PATCH",
             body: { remark: newRemark },
           });
@@ -3274,14 +3889,42 @@
       btn.onclick = () => switchTab(btn.dataset.tab);
     });
 
+    // 双区切换：快捷指令台 / 总览资产 / 账号保险库 / 执行历史
+    document.querySelectorAll("#cmd-edition-switch [data-cmd-edition]").forEach((btn) => {
+      btn.onclick = () => setCmdEdition(btn.dataset.cmdEdition || "cn");
+    });
+    document.querySelectorAll("#overview-edition-switch [data-ov-edition]").forEach((btn) => {
+      btn.onclick = () => setOverviewEdition(btn.dataset.ovEdition || "cn");
+    });
+    document.querySelectorAll("#accounts-edition-switch [data-acc-edition]").forEach((btn) => {
+      btn.onclick = () => setAccountEdition(btn.dataset.accEdition || "cn");
+    });
+    document.querySelectorAll("#runs-edition-filters [data-runs-edition]").forEach((btn) => {
+      btn.onclick = () => {
+        const nextEd = btn.dataset.runsEdition || "all";
+        if (nextEd === state.runsEdition) return;
+        state.runsEdition = nextEd;
+        document.querySelectorAll("#runs-edition-filters [data-runs-edition]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.runsEdition === nextEd);
+        });
+        loadRunsList(false).catch((e) => showToast(e.message, true));
+      };
+    });
+
     $("btn-refresh-view").onclick = () => switchTab(state.tab);
     $("btn-banner-stop").onclick = () => stopActiveRun($("btn-banner-stop"));
     $("btn-log-stop").onclick = () => stopActiveRun($("btn-log-stop"));
     $("btn-goto-schedule").onclick = () => switchTab("schedule");
     $("btn-goto-add-account").onclick = () => {
+      const targetEd = state.overviewEdition === "intl" ? "intl" : "cn";
+      setAccountEdition(targetEd);
       switchTab("accounts");
-      $("sms-feedback").classList.add("hidden");
-      openModal("modal-sms", $("sms-phone"));
+      if (targetEd === "intl") {
+        openIntlOauthModal();
+      } else {
+        $("sms-feedback").classList.add("hidden");
+        openModal("modal-sms", $("sms-phone"));
+      }
     };
     $("btn-goto-logs").onclick = () => switchTab("logs");
     $("btn-reload-runs").onclick = () => loadRunsList(false).catch((e) => showToast(e.message, true));
@@ -3304,47 +3947,52 @@
       trendChart.addEventListener("click", (ev) => showDay(ev.target));
     }
 
-    // 账号排序与批量启停交互
+    // 账号排序与批量启停交互（按当前版区独立维护勾选集合）
     $("account-sort-select").addEventListener("change", (ev) => {
       state.accountSort = ev.target.value || "priority";
-      renderAccountsManage((state.overview && state.overview.accounts) || []);
+      renderAccountsManage(getEditionAccounts(state.accountEdition), state.accountEdition);
     });
     $("acc-select-all").addEventListener("change", (ev) => {
       const checked = Boolean(ev.target.checked);
+      const selSet = getSelectedSetForEdition(state.accountEdition);
       document.querySelectorAll("#accounts-manage-list [data-acc-select]").forEach((cb) => {
         const id = String(cb.dataset.accSelect || "");
         if (!id) return;
         cb.checked = checked;
-        if (checked) state.selectedAccountIds.add(id);
-        else state.selectedAccountIds.delete(id);
+        if (checked) selSet.add(id);
+        else selSet.delete(id);
       });
       const visibleIds = Array.from(document.querySelectorAll("#accounts-manage-list [data-acc-select]")).map(
         (cb) => String(cb.dataset.accSelect || "")
       );
-      updateBatchBar(visibleIds);
+      updateBatchBar(visibleIds, state.accountEdition);
     });
     $("accounts-manage-list").addEventListener("change", (ev) => {
       const cb = ev.target.closest("[data-acc-select]");
       if (!cb) return;
       const id = String(cb.dataset.accSelect || "");
       if (!id) return;
-      if (cb.checked) state.selectedAccountIds.add(id);
-      else state.selectedAccountIds.delete(id);
+      const selSet = getSelectedSetForEdition(state.accountEdition);
+      if (cb.checked) selSet.add(id);
+      else selSet.delete(id);
       const visibleIds = Array.from(document.querySelectorAll("#accounts-manage-list [data-acc-select]")).map(
         (el) => String(el.dataset.accSelect || "")
       );
-      updateBatchBar(visibleIds);
+      updateBatchBar(visibleIds, state.accountEdition);
     });
     $("btn-batch-clear").onclick = () => {
-      state.selectedAccountIds.clear();
-      renderAccountsManage((state.overview && state.overview.accounts) || []);
+      getSelectedSetForEdition(state.accountEdition).clear();
+      renderAccountsManage(getEditionAccounts(state.accountEdition), state.accountEdition);
     };
 
     const runBatchToggle = async (targetEnabled, btn) => {
       if (state.batchBusy) return;
-      const allAccounts = (state.overview && state.overview.accounts) || [];
+      const ed = state.accountEdition;
+      const selSet = getSelectedSetForEdition(ed);
+      const allAccounts = getEditionAccounts(ed);
+      const basePath = ed === "intl" ? "/api/intl/accounts/" : "/api/accounts/";
       const targets = allAccounts.filter(
-        (a) => state.selectedAccountIds.has(String(a.id)) && Boolean(a.enabled) !== targetEnabled
+        (a) => selSet.has(String(a.id)) && Boolean(a.enabled) !== targetEnabled
       );
       if (!targets.length) {
         showToast(targetEnabled ? "所选账号均已处于启用状态" : "所选账号均已处于暂停状态");
@@ -3369,7 +4017,7 @@
           });
           for (let i = 0; i < targets.length; i++) {
             try {
-              await api("/api/accounts/" + encodeURIComponent(targets[i].id), {
+              await api(basePath + encodeURIComponent(targets[i].id), {
                 method: "PATCH",
                 body: { enabled: targetEnabled },
               });
@@ -3384,7 +4032,7 @@
           }
         });
         if (authExpired) return;
-        state.selectedAccountIds.clear();
+        selSet.clear();
         if (failCnt > 0) {
           showToast("已完成 " + okCnt + " 个账号，失败 " + failCnt + " 个", true);
         } else {
@@ -3395,7 +4043,7 @@
         state.batchBusy = false;
         if (clearBtn) clearBtn.disabled = false;
         if (!authExpired) {
-          renderAccountsManage((state.overview && state.overview.accounts) || []);
+          renderAccountsManage(getEditionAccounts(state.accountEdition), state.accountEdition);
         }
       }
     };
@@ -3403,19 +4051,24 @@
     $("btn-batch-pause").onclick = () => runBatchToggle(false, $("btn-batch-pause"));
     $("btn-batch-export").onclick = () => openExportModal("selected");
 
-    // 令牌到期预警横幅快捷按钮
-    $("btn-expiry-refresh-all").onclick = () => triggerRun("refresh", "", $("btn-expiry-refresh-all"));
+    // 令牌到期预警横幅快捷按钮（自动定向到告警所属版区）
+    $("btn-expiry-refresh-all").onclick = () => {
+      const targetEd = $("btn-expiry-refresh-all").dataset.targetEdition || "cn";
+      triggerRun("refresh", "", $("btn-expiry-refresh-all"), targetEd);
+    };
     $("btn-expiry-inspect").onclick = () => {
       const target = $("btn-expiry-inspect").dataset.targetFilter || "expiring";
+      const targetEd = $("btn-expiry-inspect").dataset.targetEdition || "cn";
       state.accountSearch = "";
       const inp = $("account-search-input");
       if (inp) inp.value = "";
+      setAccountEdition(targetEd);
       setAccountManageFilter(target);
       switchTab("accounts");
     };
 
     document.querySelectorAll("[data-quick-run]").forEach((btn) => {
-      btn.onclick = () => triggerRun(btn.dataset.quickRun, "", btn);
+      btn.onclick = () => triggerRun(btn.dataset.quickRun, "", btn, state.cmdEdition);
     });
 
     // 总览页账号筛选
@@ -3429,12 +4082,12 @@
     });
     $("account-search-input").addEventListener("input", (ev) => {
       state.accountSearch = ev.target.value || "";
-      renderAccountsManage((state.overview && state.overview.accounts) || []);
+      renderAccountsManage(getEditionAccounts(state.accountEdition), state.accountEdition);
     });
     $("btn-clear-account-search").onclick = () => {
       state.accountSearch = "";
       $("account-search-input").value = "";
-      renderAccountsManage((state.overview && state.overview.accounts) || []);
+      renderAccountsManage(getEditionAccounts(state.accountEdition), state.accountEdition);
       $("account-search-input").focus();
     };
 
@@ -3442,7 +4095,31 @@
       $("sms-feedback").classList.add("hidden");
       openModal("modal-sms", $("sms-phone"));
     };
+    if ($("btn-open-intl-oauth-modal")) {
+      $("btn-open-intl-oauth-modal").onclick = () => openIntlOauthModal();
+    }
+    if ($("btn-intl-oauth-start")) {
+      $("btn-intl-oauth-start").onclick = () => startIntlOauthFlow($("btn-intl-oauth-start"));
+    }
+    if ($("btn-intl-oauth-regen")) {
+      $("btn-intl-oauth-regen").onclick = () => startIntlOauthFlow($("btn-intl-oauth-regen"));
+    }
+    if ($("btn-intl-oauth-copy")) {
+      $("btn-intl-oauth-copy").onclick = async () => {
+        if (!state.intlOauthUrl) {
+          showToast("请先生成官方授权链接", true);
+          return;
+        }
+        try {
+          await copyTextSafe(state.intlOauthUrl);
+          showToast("已复制国际版官方授权链接");
+        } catch (_) {
+          showToast("剪贴板受限，请直接点击「打开官方授权页」", true);
+        }
+      };
+    }
     $("btn-open-import-modal").onclick = () => {
+      syncImportModalForEdition(state.accountEdition);
       $("import-feedback").classList.add("hidden");
       resetImportPreview();
       updateImportFileIndicator();
@@ -3526,8 +4203,14 @@
         const card = ev.target.closest("[data-export-fmt]");
         if (!card) return;
         const fmt = card.dataset.exportFmt;
-        if (!fmt || fmt === state.exportFormat) return;
-        state.exportFormat = fmt;
+        if (!fmt) return;
+        if (state.accountEdition === "intl") {
+          if (fmt === state.exportIntlFormat) return;
+          state.exportIntlFormat = fmt;
+        } else {
+          if (fmt === state.exportFormat) return;
+          state.exportFormat = fmt;
+        }
         renderExportFormatGrid();
         syncExportFormatOptions(true);
       });
@@ -3572,7 +4255,7 @@
         if (activeEl === $("account-search-input") && state.accountSearch) {
           state.accountSearch = "";
           activeEl.value = "";
-          renderAccountsManage((state.overview && state.overview.accounts) || []);
+          renderAccountsManage(getEditionAccounts(state.accountEdition), state.accountEdition);
           return;
         }
         if (state.activeModalId) {
@@ -3757,9 +4440,10 @@
         return;
       }
       setModalBusy(true);
+      const importUrl = state.accountEdition === "intl" ? "/api/intl/accounts/import" : "/api/accounts/import";
       try {
         await withBusyButton($("btn-import-submit"), "校验导入中...", async () => {
-          const res = await api("/api/accounts/import", {
+          const res = await api(importUrl, {
             method: "POST",
             body: {
               raw_text: rawText,
@@ -3827,7 +4511,7 @@
         return;
       }
       if (btn.dataset.accRun) {
-        triggerRun(btn.dataset.accRun, btn.dataset.accId, btn);
+        triggerRun(btn.dataset.accRun, btn.dataset.accId, btn, btn.dataset.accEdition || "cn");
         return;
       }
       if (btn.dataset.openRun) {
@@ -3839,9 +4523,11 @@
         return;
       }
       if (btn.dataset.accRefresh) {
+        const refEd = btn.dataset.accEdition === "intl" ? "intl" : "cn";
+        const refBase = refEd === "intl" ? "/api/intl/accounts/" : "/api/accounts/";
         await withBusyButton(btn, "续期中...", async () => {
           try {
-            const res = await api("/api/accounts/" + encodeURIComponent(btn.dataset.accRefresh) + "/refresh", { method: "POST", body: {} });
+            const res = await api(refBase + encodeURIComponent(btn.dataset.accRefresh) + "/refresh", { method: "POST", body: {} });
             showToast(res.message || "令牌已续期");
             await loadOverview(false);
           } catch (e) {
@@ -3851,10 +4537,12 @@
         return;
       }
       if (btn.dataset.accToggle) {
+        const togEd = btn.dataset.accEdition === "intl" ? "intl" : "cn";
+        const togBase = togEd === "intl" ? "/api/intl/accounts/" : "/api/accounts/";
         const nextEnabled = btn.dataset.curEnabled !== "1";
         await withBusyButton(btn, nextEnabled ? "启用中..." : "暂停中...", async () => {
           try {
-            await api("/api/accounts/" + encodeURIComponent(btn.dataset.accToggle), {
+            await api(togBase + encodeURIComponent(btn.dataset.accToggle), {
               method: "PATCH",
               body: { enabled: nextEnabled },
             });
@@ -3871,7 +4559,8 @@
         return;
       }
       if (btn.dataset.accCopy) {
-        const accList = (state.overview && state.overview.accounts) || [];
+        const copyEd = btn.dataset.accEdition === "intl" ? "intl" : "cn";
+        const accList = getEditionAccounts(copyEd);
         const targetAcc = accList.find((a) => String(a.id) === String(btn.dataset.accCopy));
         if (!targetAcc) {
           showToast("未找到该账号信息", true);
@@ -3886,21 +4575,30 @@
         return;
       }
       if (btn.dataset.accRemark) {
-        openRemarkModal(btn.dataset.accRemark, btn.dataset.accMasked || "", btn.dataset.curRemark || "");
+        openRemarkModal(
+          btn.dataset.accRemark,
+          btn.dataset.accMasked || "",
+          btn.dataset.curRemark || "",
+          btn.dataset.accEdition || "cn"
+        );
         return;
       }
       if (btn.dataset.accDelete) {
         const accId = btn.dataset.accDelete;
+        const delEd = btn.dataset.accEdition === "intl" ? "intl" : "cn";
+        const delBase = delEd === "intl" ? "/api/intl/accounts/" : "/api/accounts/";
         const masked = btn.dataset.accMasked || "该账号";
         openConfirmModal({
-          title: "删除托管账号",
-          desc: "确认从本地保险库中永久删除账号 " + masked + " 吗？",
-          extra: "删除后将立即移除该账号的全部凭据，如需恢复需重新通过短信验证码登录或重新导入。",
+          title: delEd === "intl" ? "删除国际版托管账号" : "删除托管账号",
+          desc: "确认从本地保险库中永久删除" + (delEd === "intl" ? "国际版" : "") + "账号 " + masked + " 吗？",
+          extra: delEd === "intl"
+            ? "删除后将立即移除该国际版账号的全部凭据，如需恢复需重新网页授权或导入。"
+            : "删除后将立即移除该账号的全部凭据，如需恢复需重新通过短信验证码登录或重新导入。",
           confirmText: "确认删除",
           danger: true,
           onConfirm: async () => {
-            await api("/api/accounts/" + encodeURIComponent(accId), { method: "DELETE" });
-            showToast("账号已删除");
+            await api(delBase + encodeURIComponent(accId), { method: "DELETE" });
+            showToast(delEd === "intl" ? "国际版账号已删除" : "账号已删除");
             await loadOverview(false);
           },
         });
@@ -3914,9 +4612,20 @@
         showToast("最多支持配置 " + MAX_SCHEDULES + " 个定时节点", true);
         return;
       }
-      appendScheduleRow({ name: "自定义节点", time: "09:00", mode: "full", enabled: true });
+      appendScheduleRow({ name: "国内版自定义节点", edition: "cn", time: "09:00", mode: "full", enabled: true });
       refreshSchedulePreview();
     };
+    if ($("btn-add-intl-schedule")) {
+      $("btn-add-intl-schedule").onclick = () => {
+        const count = document.querySelectorAll("#schedule-rows .schedule-row").length;
+        if (count >= MAX_SCHEDULES) {
+          showToast("最多支持配置 " + MAX_SCHEDULES + " 个定时节点", true);
+          return;
+        }
+        appendScheduleRow({ name: "国际版每日活跃", edition: "intl", time: "08:30", mode: "full", enabled: true });
+        refreshSchedulePreview();
+      };
+    }
 
     $("btn-reset-recommended-schedules").onclick = () => {
       const applyRecommended = () => {
@@ -3999,6 +4708,76 @@
       });
     });
 
+    // 国际版执行与代理策略保存 + 连通性探测
+    if ($("intl-opt-proxy") && $("intl-opt-clear-proxy")) {
+      $("intl-opt-proxy").addEventListener("input", () => {
+        if ($("intl-opt-proxy").value.trim() && $("intl-opt-clear-proxy").checked) {
+          $("intl-opt-clear-proxy").checked = false;
+        }
+      });
+      $("intl-opt-clear-proxy").addEventListener("change", () => {
+        if ($("intl-opt-clear-proxy").checked) {
+          $("intl-opt-proxy").value = "";
+        }
+      });
+    }
+    if ($("intl-options-form")) {
+      $("intl-options-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const timeoutMin = Number($("intl-opt-timeout").value);
+        if (!Number.isInteger(timeoutMin) || timeoutMin < 5 || timeoutMin > 120) {
+          showToast("国际版单次超时上限必须为 5 至 120 之间的整数分钟", true);
+          return;
+        }
+        const payload = {
+          proxy: ($("intl-opt-proxy") && $("intl-opt-proxy").value.trim()) || "",
+          clear_proxy: Boolean($("intl-opt-clear-proxy") && $("intl-opt-clear-proxy").checked),
+          models: ($("intl-opt-models") && $("intl-opt-models").value.trim()) || "",
+          no_keepalive: Boolean($("intl-opt-no-keepalive") && $("intl-opt-no-keepalive").checked),
+          no_tasks: Boolean($("intl-opt-no-tasks") && $("intl-opt-no-tasks").checked),
+          run_timeout_minutes: timeoutMin,
+        };
+        await withBusyButton($("btn-save-intl-options"), "保存中...", async () => {
+          try {
+            const res = await api("/api/config/intl-options", { method: "PUT", body: payload });
+            showToast(res.message || "国际版策略已保存");
+            if (res.intl_options) renderIntlOptionsForm(res.intl_options);
+          } catch (e) {
+            showToast(e.message, true);
+          }
+        });
+      });
+    }
+    if ($("btn-probe-intl")) {
+      $("btn-probe-intl").onclick = async () => {
+        const resBox = $("intl-probe-result");
+        if (resBox) resBox.classList.add("hidden");
+        const inputProxy = ($("intl-opt-proxy") && $("intl-opt-proxy").value.trim()) || "";
+        const forceDirect = Boolean($("intl-opt-clear-proxy") && $("intl-opt-clear-proxy").checked && !inputProxy);
+        await withBusyButton($("btn-probe-intl"), "探测连通中...", async () => {
+          try {
+            const res = await api("/api/intl/probe", {
+              method: "POST",
+              body: { proxy: inputProxy, force_direct: forceDirect },
+            });
+            if (resBox) {
+              resBox.className = "alert alert-ok";
+              resBox.textContent = res.message || "国际版连通性正常";
+              resBox.classList.remove("hidden");
+            }
+            showToast(res.message || "国际版连通性正常");
+          } catch (e) {
+            if (resBox) {
+              resBox.className = "alert alert-danger";
+              resBox.textContent = e.message || "连接国际版接口失败，建议配置可用代理后重试";
+              resBox.classList.remove("hidden");
+            }
+            showToast(e.message || "国际版连通性探测失败", true);
+          }
+        });
+      };
+    }
+
     // 通知配置保存与测试
     $("notify-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
@@ -4043,9 +4822,9 @@
 
     $("btn-update-engine").onclick = () => {
       openConfirmModal({
-        title: "安全更新上游签到引擎",
-        desc: "确认从上游公开仓库拉取最新国内版签到脚本并校验替换吗？",
-        extra: "更新前会自动执行语法编译与关键入口双重门禁校验，失败将保留原版本并自动回滚。",
+        title: "安全更新上游双区签到引擎",
+        desc: "确认从上游公开仓库拉取最新国内版与国际版双签到脚本并校验替换吗？",
+        extra: "更新前会自动执行语法编译与关键入口双重门禁校验，任一脚本失败均保留原版本并自动回滚。",
         confirmText: "确认拉取更新",
         tone: "info",
         onConfirm: async () => {

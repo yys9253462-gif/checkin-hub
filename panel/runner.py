@@ -27,6 +27,7 @@ from .storage import (
     _replace_with_retry,
     _validate_proxy_url,
     clean_points_number,
+    mask_intl_uid,
     mask_phone,
     now_str,
     parse_credits_expiry_detail,
@@ -700,6 +701,285 @@ def parse_run_output(
         "fail_accounts": fail_count,
         "account_results": account_results,
         "summary_public": {
+            "edition": "cn",
+            "mode": mode,
+            "status": overall_status,
+            "accounts": public_accounts,
+        },
+    }
+
+
+INTL_ACCOUNT_HDR_RE = re.compile(r"👤\s*\[(\d+)\]\s*(.+?)(?:\s+token=|$)")
+INTL_CREDIT_ARROW_RE = re.compile(r"积分\s*([0-9]+(?:\.[0-9]+)?)\s*→\s*([0-9]+(?:\.[0-9]+)?)(.*)")
+INTL_CREDIT_SINGLE_RE = re.compile(r"(?:操作前剩余积分|当前剩余积分)\s*[:：]\s*([0-9]+(?:\.[0-9]+)?)")
+INTL_STREAK_RE = re.compile(r"连登\s*(\d+)\s*天")
+
+
+def parse_intl_run_output(
+    log_text: str,
+    selected_keys: list,
+    mode: str,
+    exit_code: int,
+    cancelled: bool = False,
+) -> dict:
+    """解析国际版（workbuddy.ai）运行日志，精确区分凭据失效、风控受限与正常完成，严禁假绿。"""
+    lines = str(log_text or "").splitlines()
+    per_idx = {}
+    cur_idx = None
+
+    def _rec(idx: int) -> dict:
+        if idx not in per_idx:
+            per_idx[idx] = {
+                "credits_num": None,
+                "credits_text": "",
+                "credits_expiry": "",
+                "checkin_note": "",
+                "report_ok": None,
+                "report_note": "",
+                "keepalive_ok": None,
+                "keepalive_note": "",
+                "web_ok": None,
+                "web_note": "",
+                "checkin_streak": "?",
+                "refreshed": False,
+                "refresh_failed": "",
+                "auth_failed": False,
+                "restricted": "",
+                "error_msg": "",
+                "has_data": False,
+            }
+        return per_idx[idx]
+
+    for line in lines:
+        m_hdr = INTL_ACCOUNT_HDR_RE.search(line)
+        if m_hdr:
+            cur_idx = int(m_hdr.group(1))
+            _rec(cur_idx)
+            continue
+        if cur_idx is None:
+            continue
+        r = _rec(cur_idx)
+        stripped = line.strip()
+
+        if "🚫" in stripped:
+            r["restricted"] = stripped.split("🚫", 1)[1].strip()[:120]
+            continue
+
+        if "HTTP 401" in stripped or "登录状态失效" in stripped or "未继续使用旧 AT" in stripped:
+            if "续期" in stripped and "失败" in stripped:
+                r["auth_failed"] = True
+                r["error_msg"] = stripped.replace("❌", "").replace("⚠️", "").strip()[:120]
+            elif "没有 refresh token" in stripped or "仍返回 HTTP 401" in stripped or "登录状态失效" in stripped:
+                r["auth_failed"] = True
+                r["error_msg"] = stripped.replace("❌", "").replace("⚠️", "").strip()[:120]
+
+        if "🔑" in stripped and "令牌已续期" in stripped:
+            r["refreshed"] = True
+            r["has_data"] = True
+            continue
+
+        if ("⚠️" in stripped or "❌" in stripped) and ("令牌续期失败" in stripped or "缺少 refresh token" in stripped or "续期异常" in stripped):
+            r["refresh_failed"] = stripped.replace("❌", "").replace("⚠️", "").strip()[:120]
+            continue
+
+        if "❌" in stripped and ("异常:" in stripped or "积分回读失败:" in stripped or "领取:" in stripped):
+            if not r["error_msg"]:
+                r["error_msg"] = stripped.replace("❌", "").strip()[:120]
+            continue
+
+        if "💰" in stripped:
+            m_arr = INTL_CREDIT_ARROW_RE.search(stripped)
+            if m_arr:
+                r["credits_num"] = float(m_arr.group(2))
+                r["credits_text"] = f"{m_arr.group(1)} → {m_arr.group(2)}{m_arr.group(3).strip()}"
+                r["has_data"] = True
+            else:
+                m_single = INTL_CREDIT_SINGLE_RE.search(stripped)
+                if m_single:
+                    r["credits_num"] = float(m_single.group(1))
+                    r["credits_text"] = f"剩余积分 {m_single.group(1)}"
+                    r["has_data"] = True
+            continue
+
+        if stripped.startswith("⏰") or "月包清零" in stripped:
+            r["credits_expiry"] = stripped
+            continue
+
+        if "探测:" in stripped:
+            r["checkin_note"] = stripped.split("探测:", 1)[1].strip()[:80]
+            r["has_data"] = True
+            continue
+
+        if "领取:" in stripped and "✅" in stripped:
+            r["checkin_note"] = stripped.split("领取:", 1)[1].strip()[:80]
+            r["has_data"] = True
+            continue
+
+        if "活跃上报:" in stripped:
+            r["report_ok"] = "✅" in stripped
+            r["report_note"] = stripped.split("活跃上报:", 1)[1].strip()[:80]
+            m_st = INTL_STREAK_RE.search(stripped)
+            if m_st:
+                r["checkin_streak"] = m_st.group(1)
+            r["has_data"] = True
+            continue
+
+        if "🌱" in stripped:
+            m_st = INTL_STREAK_RE.search(stripped)
+            if m_st:
+                r["checkin_streak"] = m_st.group(1)
+                r["has_data"] = True
+            continue
+
+        if "保活:" in stripped:
+            r["keepalive_ok"] = "✅" in stripped
+            r["keepalive_note"] = stripped.split("保活:", 1)[1].strip()[:80]
+            r["has_data"] = True
+            continue
+
+        if "网页会话:" in stripped:
+            r["web_ok"] = "✅" in stripped
+            r["web_note"] = stripped.split("网页会话:", 1)[1].strip()[:80]
+            r["has_data"] = True
+            continue
+
+    account_results = {}
+    ok_count = 0
+    fail_count = 0
+
+    for idx, key in enumerate(selected_keys, 1):
+        rec = per_idx.get(idx)
+        if not rec:
+            fail_count += 1
+            account_results[key] = {
+                "status": "error",
+                "message": "任务已手动中止" if cancelled else "日志未返回该国际版账号结果",
+                "summary": {},
+            }
+            continue
+
+        if mode == "refresh":
+            if rec["refreshed"]:
+                ok_count += 1
+                account_results[key] = {"status": "ok", "message": "国际版令牌续期成功", "summary": {}}
+            elif rec["refresh_failed"] or rec["auth_failed"]:
+                fail_count += 1
+                st = "auth_failed" if ("401" in rec["refresh_failed"] or rec["auth_failed"]) else "error"
+                account_results[key] = {
+                    "status": st,
+                    "message": rec["refresh_failed"] or rec["error_msg"] or "国际版令牌续期失败",
+                    "summary": {},
+                }
+            else:
+                fail_count += 1
+                account_results[key] = {
+                    "status": "error",
+                    "message": "任务已中止" if cancelled else "未完成国际版令牌续期，请查看日志",
+                    "summary": {},
+                }
+            continue
+
+        if rec["auth_failed"]:
+            fail_count += 1
+            account_results[key] = {
+                "status": "auth_failed",
+                "message": rec["error_msg"] or "国际版凭据已失效（HTTP 401），请重新网页授权登录",
+                "summary": {},
+            }
+            continue
+
+        if rec["restricted"]:
+            fail_count += 1
+            account_results[key] = {
+                "status": "error",
+                "message": rec["restricted"],
+                "summary": {},
+            }
+            continue
+
+        if rec["error_msg"] and not rec["has_data"]:
+            fail_count += 1
+            account_results[key] = {
+                "status": "error",
+                "message": rec["error_msg"],
+                "summary": {},
+            }
+            continue
+
+        if not rec["has_data"]:
+            fail_count += 1
+            account_results[key] = {
+                "status": "error",
+                "message": "任务已中止" if cancelled else "未读取到国际版有效回执，请检查网络或代理",
+                "summary": {},
+            }
+            continue
+
+        ok_count += 1
+        summary_payload = {
+            "credits_text": rec["credits_text"],
+            "credits_num": rec["credits_num"],
+            "credits_expiry": rec["credits_expiry"],
+            "credits_expiry_detail": parse_credits_expiry_detail(rec["credits_expiry"]),
+            "checkin_streak": rec["checkin_streak"],
+            "checkin_note": rec["checkin_note"],
+            "report_ok": rec["report_ok"],
+            "keepalive_ok": rec["keepalive_ok"],
+            "web_ok": rec["web_ok"],
+        }
+        msg_parts = []
+        if rec["checkin_note"]:
+            msg_parts.append(rec["checkin_note"])
+        if rec["report_ok"] is True:
+            msg_parts.append("活跃已上报")
+        if rec["keepalive_ok"] is True:
+            msg_parts.append("保活正常")
+        if rec["web_ok"] is True:
+            msg_parts.append("网页活跃已点亮")
+        if mode == "query":
+            msg = f"国际版资产查询完成{(' · ' + rec['checkin_note']) if rec['checkin_note'] else ''}"
+        elif mode == "report_only":
+            msg = "活跃上报成功" if rec["report_ok"] else (rec["report_note"] or "活跃上报完成")
+        else:
+            msg = " · ".join(msg_parts[:3]) if msg_parts else "国际版执行完成"
+        account_results[key] = {
+            "status": "ok",
+            "message": msg[:120],
+            "summary": summary_payload,
+        }
+
+    total_accounts = len(selected_keys)
+    if cancelled:
+        overall_status = "cancelled"
+    elif exit_code != 0 and ok_count == 0:
+        overall_status = "failed"
+    elif total_accounts > 0 and fail_count == total_accounts:
+        overall_status = "failed"
+    elif fail_count > 0 and ok_count > 0:
+        overall_status = "partial"
+    else:
+        overall_status = "success"
+
+    public_accounts = []
+    for key in selected_keys:
+        info = account_results.get(key, {})
+        public_accounts.append(
+            {
+                "masked_phone": mask_intl_uid(key),
+                "status": info.get("status", "unknown"),
+                "message": info.get("message", ""),
+                "summary": info.get("summary", {}),
+            }
+        )
+
+    return {
+        "overall_status": overall_status,
+        "total_accounts": total_accounts,
+        "ok_accounts": ok_count,
+        "fail_accounts": fail_count,
+        "account_results": account_results,
+        "summary_public": {
+            "edition": "intl",
             "mode": mode,
             "status": overall_status,
             "accounts": public_accounts,
@@ -910,11 +1190,13 @@ def should_trigger_run_telegram(mode: str, policy: str, overall_status: str) -> 
     return False
 
 
-def build_run_telegram_report(mode: str, parsed: dict, duration_sec: float) -> tuple:
-    """构造签到任务完成后的中文脱敏电报战报，返回 (标题, 正文)，绝不含明文手机号或令牌。"""
+def build_run_telegram_report(mode: str, parsed: dict, duration_sec: float, edition: str = "cn") -> tuple:
+    """构造签到任务完成后的中文脱敏战报，返回 (标题, 正文)，绝不含明文手机号、编号或令牌。"""
+    is_intl = str(edition or "").strip().lower() == "intl"
     mode_map = {
-        "full": "全流程签到",
+        "full": "国际版每日活跃与签到" if is_intl else "全流程签到",
         "sign_retry": "补签重试",
+        "report_only": "国际版仅活跃上报",
         "query": "仅查询资产",
         "refresh": "刷新令牌",
     }
@@ -940,8 +1222,10 @@ def build_run_telegram_report(mode: str, parsed: dict, duration_sec: float) -> t
     total_cnt = int(data.get("total_accounts") or len(pub_accounts) or (ok_cnt + fail_cnt))
     dur_val = round(max(0.0, float(duration_sec or 0.0)), 1)
 
-    title = sanitize_log_line(f"WorkBuddy 签到战报 · {status_cn}（{ok_cnt}/{total_cnt}）")
+    prefix_label = "WorkBuddy 国际版战报" if is_intl else "WorkBuddy 签到战报"
+    title = sanitize_log_line(f"{prefix_label} · {status_cn}（{ok_cnt}/{total_cnt}）")
     lines = [
+        f"所属版区：{'国际版（workbuddy.ai）' if is_intl else '国内版（workbuddy.cn）'}",
         f"执行模式：{mode_cn}",
         f"整体状态：{status_cn}",
         f"账号统计：成功 {ok_cnt} / 失败 {fail_cnt}（共 {total_cnt} 个）",
@@ -990,19 +1274,13 @@ def build_run_telegram_report(mode: str, parsed: dict, duration_sec: float) -> t
     return title, "\n".join(lines)
 
 
-def send_direct_test_notification(notify_cfg: dict, target_channel: str = "") -> dict:
-    """向全部已配置推送渠道或指定的单一渠道发送中文测试通知，返回分渠道投递明细。"""
+def send_panel_notification(notify_cfg: dict, title: str, body: str, target_channel: str = "") -> dict:
+    """向全部已配置推送渠道或指定的单一渠道发送中文通知，返回分渠道投递明细。"""
     cfg = notify_cfg if isinstance(notify_cfg, dict) else {}
     target = str(target_channel or "").strip().lower()
     if target and target not in NOTIFY_CHANNEL_LABELS:
         return {"ok": False, "message": "未知的推送渠道标识", "results": []}
 
-    title = "WorkBuddy 签到面板 · 测试通知"
-    body = (
-        f"这是一条来自 WorkBuddy 自动签到管理面板的测试推送。\n"
-        f"发送时间（北京时间）：{now_str()}\n"
-        f"如果你看到这条消息，说明当前告警渠道已配置连通。"
-    )
     extra_secrets = [
         str(v).strip()
         for k, v in cfg.items()
@@ -1235,6 +1513,17 @@ def send_direct_test_notification(notify_cfg: dict, target_channel: str = "") ->
     return {"ok": ok_any, "message": msg, "results": results}
 
 
+def send_direct_test_notification(notify_cfg: dict, target_channel: str = "") -> dict:
+    """向全部已配置推送渠道或指定的单一渠道发送中文测试通知，返回分渠道投递明细。"""
+    title = "WorkBuddy 签到面板 · 测试通知"
+    body = (
+        f"这是一条来自 WorkBuddy 自动签到管理面板的测试推送。\n"
+        f"发送时间（北京时间）：{now_str()}\n"
+        f"如果你看到这条消息，说明当前告警渠道已配置连通。"
+    )
+    return send_panel_notification(notify_cfg, title, body, target_channel=target_channel)
+
+
 class RunManager:
     """签到任务单实例运行管理器（支持实时日志追踪、优雅中止与上游引擎更新）。"""
 
@@ -1287,7 +1576,13 @@ class RunManager:
     def get_export_log(self, run_id: int):
         """生成指定运行记录的可下载纯文本脱敏日志，返回 (文件名, 日志文本) 或 None。"""
         rid = int(run_id)
-        mode_cn = {"full": "全流程签到", "query": "仅查询资产", "refresh": "刷新令牌", "sign_retry": "补签重试"}
+        mode_cn = {
+            "full": "全流程签到",
+            "query": "仅查询资产",
+            "refresh": "刷新令牌",
+            "sign_retry": "补签重试",
+            "report_only": "仅活跃上报",
+        }
         trigger_cn = {"manual": "手动触发", "schedule": "定时触发"}
         status_cn = {
             "running": "运行中",
@@ -1346,8 +1641,9 @@ class RunManager:
             self._live_base_offset += dropped
 
     def get_engine_info(self) -> dict:
-        """读取本地签到引擎版本与上游元信息。"""
+        """读取本地国内版与国际版双签到引擎版本及上游元信息。"""
         script_path = self.engine_dir / "workbuddy_daily.py"
+        intl_script_path = self.engine_dir / "workbuddy_intl_daily.py"
         meta_path = self.engine_dir / "upstream_meta.json"
         version = "未知"
         exists = script_path.exists()
@@ -1357,6 +1653,16 @@ class RunManager:
                 m = ENGINE_VERSION_RE.search(head)
                 if m:
                     version = m.group(1)
+            except Exception:
+                pass
+        intl_exists = intl_script_path.exists()
+        intl_version = "已就绪" if intl_exists else "未安装"
+        if intl_exists:
+            try:
+                i_head = intl_script_path.read_text(encoding="utf-8", errors="ignore")[:4096]
+                m_cv = re.search(r'CLIENT_VERSION\s*=\s*"([^"]+)"', i_head)
+                if m_cv:
+                    intl_version = f"国际版 · 客户端协议 {m_cv.group(1)}"
             except Exception:
                 pass
         meta = {}
@@ -1373,6 +1679,8 @@ class RunManager:
         return {
             "exists": exists,
             "script_version": version,
+            "intl_exists": intl_exists,
+            "intl_version": intl_version,
             "upstream_repo": repo,
             "release_tag": str(meta.get("release_tag") or ""),
             "commit_sha": str(meta.get("commit_sha") or "")[:8],
@@ -1439,14 +1747,19 @@ class RunManager:
         local = self.get_engine_info()
         repo = local["upstream_repo"]
         target_file = self.engine_dir / "workbuddy_daily.py"
+        intl_target_file = self.engine_dir / "workbuddy_intl_daily.py"
         meta_file = self.engine_dir / "upstream_meta.json"
         backup_file = self.engine_dir / "workbuddy_daily.py.bak"
+        intl_backup_file = self.engine_dir / "workbuddy_intl_daily.py.bak"
         gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "workbuddy-checkin-panel"}
         replaced_target = False
+        replaced_intl = False
         had_original = target_file.exists()
+        had_intl_original = intl_target_file.exists()
 
         try:
             self.engine_dir.mkdir(parents=True, exist_ok=True)
+            intl_code_text = ""
             with requests.Session() as sess:
                 r_meta = sess.get(
                     f"https://api.github.com/repos/{repo}/commits/main",
@@ -1478,12 +1791,27 @@ class RunManager:
                     return {"ok": False, "message": "上游返回了网页错误内容而非脚本源码，已拒绝替换"}
                 code_text = r_code.text.replace("\r\n", "\n").replace("\r", "\n")
 
+                # 同步拉取上游国际版脚本（若存在则一同做语法门禁与原子替换）
+                try:
+                    r_intl = sess.get(
+                        f"https://api.github.com/repos/{repo}/contents/workbuddy_intl_daily.py?ref={commit_sha}",
+                        headers={"Accept": "application/vnd.github.raw", "User-Agent": "workbuddy-checkin-panel"},
+                        timeout=30,
+                    )
+                    if r_intl.status_code == 200 and "text/html" not in str(r_intl.headers.get("Content-Type") or "").lower():
+                        cand_intl = r_intl.text.replace("\r\n", "\n").replace("\r", "\n")
+                        if len(cand_intl) >= 5000 and "def main(" in cand_intl and "parse_accounts" in cand_intl:
+                            intl_code_text = cand_intl
+                except Exception:
+                    intl_code_text = ""
+
             if len(code_text) < 20000 or "def auto_refresh" not in code_text or "def main(" not in code_text:
                 return {"ok": False, "message": "拉取到的脚本内容异常或缺少关键入口，已拒绝替换"}
 
             fd, tmp_path = tempfile.mkstemp(prefix=".engine-upd-", suffix=".py", dir=str(self.engine_dir))
             pyc_fd, tmp_pyc = tempfile.mkstemp(prefix=".engine-pyc-", suffix=".pyc", dir=str(self.engine_dir))
             os.close(pyc_fd)
+            intl_tmp_path = ""
             try:
                 with os.fdopen(fd, "wb") as fp:
                     fp.write(code_text.encode("utf-8"))
@@ -1491,6 +1819,15 @@ class RunManager:
                     os.fsync(fp.fileno())
                 # 语法编译门禁校验（字节码输出至临时文件，避免污染 engine/__pycache__）
                 py_compile.compile(tmp_path, cfile=tmp_pyc, doraise=True)
+
+                if intl_code_text:
+                    i_fd, intl_tmp_path = tempfile.mkstemp(prefix=".engine-intl-upd-", suffix=".py", dir=str(self.engine_dir))
+                    with os.fdopen(i_fd, "wb") as fp_i:
+                        fp_i.write(intl_code_text.encode("utf-8"))
+                        fp_i.flush()
+                        os.fsync(fp_i.fileno())
+                    py_compile.compile(intl_tmp_path, cfile=tmp_pyc, doraise=True)
+
                 with self._state_lock:
                     if self._current_run_id is not None:
                         raise RuntimeError("检测到有新任务正在执行，已中止引擎替换")
@@ -1502,12 +1839,22 @@ class RunManager:
                         os.chmod(str(target_file), 0o644)
                     except OSError:
                         pass
+                    if intl_tmp_path:
+                        if had_intl_original and intl_target_file.exists():
+                            intl_backup_file.write_bytes(intl_target_file.read_bytes())
+                        _replace_with_retry(intl_tmp_path, str(intl_target_file))
+                        replaced_intl = True
+                        try:
+                            os.chmod(str(intl_target_file), 0o644)
+                        except OSError:
+                            pass
             except Exception:
-                try:
-                    if os.path.exists(tmp_path):
-                        os.unlink(tmp_path)
-                except OSError:
-                    pass
+                for p_clean in (tmp_path, intl_tmp_path):
+                    try:
+                        if p_clean and os.path.exists(p_clean):
+                            os.unlink(p_clean)
+                    except OSError:
+                        pass
                 raise
             finally:
                 try:
@@ -1526,7 +1873,7 @@ class RunManager:
             updated_info = self.get_engine_info()
             return {
                 "ok": True,
-                "message": f"引擎已更新至 {updated_info['script_version']}（{updated_info['commit_sha']}）",
+                "message": f"双引擎已同步至 {updated_info['script_version']}（{updated_info['commit_sha']}）",
                 "engine": updated_info,
             }
         except Exception as exc:
@@ -1538,6 +1885,16 @@ class RunManager:
             elif replaced_target and not had_original and target_file.exists():
                 try:
                     target_file.unlink()
+                except OSError:
+                    pass
+            if replaced_intl and had_intl_original and intl_backup_file.exists():
+                try:
+                    intl_target_file.write_bytes(intl_backup_file.read_bytes())
+                except OSError:
+                    pass
+            elif replaced_intl and not had_intl_original and intl_target_file.exists():
+                try:
+                    intl_target_file.unlink()
                 except OSError:
                     pass
             return {"ok": False, "message": f"更新上游引擎失败，已保留原版本：{_describe_github_net_error(exc)}"}
@@ -1584,15 +1941,30 @@ class RunManager:
             "run": detail,
         }
 
-    def start_run(self, trigger_type: str = "manual", mode: str = "full", target_account: str = "") -> tuple:
-        """异步启动一轮签到任务，返回 (是否成功启动, 结果字典, HTTP 状态码)。"""
-        valid_modes = {"full", "query", "refresh", "sign_retry"}
+    def start_run(
+        self,
+        trigger_type: str = "manual",
+        mode: str = "full",
+        target_account: str = "",
+        edition: str = "cn",
+    ) -> tuple:
+        """异步启动一轮国内版或国际版签到任务，返回 (是否成功启动, 结果字典, HTTP 状态码)。"""
+        ed = str(edition or "cn").strip().lower()
+        if ed not in ("cn", "intl"):
+            return False, {"message": f"不支持的版区：{edition}"}, 400
+
+        valid_modes = {"full", "query", "refresh", "report_only"} if ed == "intl" else {"full", "query", "refresh", "sign_retry"}
         if mode not in valid_modes:
             return False, {"message": f"不支持的运行模式：{mode}"}, 400
 
-        script_path = self.engine_dir / "workbuddy_daily.py"
-        if not script_path.exists():
-            return False, {"message": "找不到国内版签到引擎文件 engine/workbuddy_daily.py"}, 500
+        if ed == "intl":
+            script_path = self.engine_dir / "workbuddy_intl_daily.py"
+            if not script_path.exists():
+                return False, {"message": "找不到国际版签到引擎文件 engine/workbuddy_intl_daily.py"}, 500
+        else:
+            script_path = self.engine_dir / "workbuddy_daily.py"
+            if not script_path.exists():
+                return False, {"message": "找不到国内版签到引擎文件 engine/workbuddy_daily.py"}, 500
 
         with self._state_lock:
             if self._updating_engine:
@@ -1603,34 +1975,47 @@ class RunManager:
                     "active_run_id": self._current_run_id,
                 }, 409
 
-            selected_keys = self.store.prepare_engine_state(target_phone=target_account)
-            if not selected_keys:
-                tip = "指定账号不存在" if target_account else "暂无已启用的账号，请先在账号管理中短信登录添加账号"
-                return False, {"message": tip}, 400
+            intl_env_tokens = ""
+            if ed == "intl":
+                selected_keys, intl_env_tokens = self.store.prepare_intl_engine_state(target_uid=target_account)
+                if not selected_keys:
+                    tip = "指定国际版账号不存在" if target_account else "暂无已启用的国际版账号，请先通过网页授权登录或导入凭据添加"
+                    return False, {"message": tip}, 400
+                target_masked = mask_intl_uid(target_account) if target_account else "全部启用国际号"
+                ed_cn = "国际版"
+            else:
+                selected_keys = self.store.prepare_engine_state(target_phone=target_account)
+                if not selected_keys:
+                    tip = "指定账号不存在" if target_account else "暂无已启用的账号，请先在账号管理中短信登录添加账号"
+                    return False, {"message": tip}, 400
+                target_masked = mask_phone(target_account) if target_account else "全部启用账号"
+                ed_cn = "国内版"
 
             run_id = self.store.create_run(
                 trigger_type=trigger_type,
                 mode=mode,
                 target_account=target_account,
                 total_accounts=len(selected_keys),
+                edition=ed,
             )
             self._current_run_id = run_id
             self._cancel_requested = False
             self._live_base_offset = 0
             self._live_lines = [
-                f"[{now_str()}] 启动任务 #{run_id} | 触发来源：{trigger_type} | 模式：{mode} | 目标账号数：{len(selected_keys)}"
+                f"[{now_str()}] 启动{ed_cn}任务 #{run_id} | 触发来源：{trigger_type} | 模式：{mode} | 目标账号数：{len(selected_keys)}"
             ]
             self._current_meta = {
+                "edition": ed,
                 "trigger_type": trigger_type,
                 "mode": mode,
-                "target_masked": mask_phone(target_account) if target_account else "全部启用账号",
+                "target_masked": target_masked,
                 "started_at": now_str(),
                 "total_accounts": len(selected_keys),
             }
 
             worker = threading.Thread(
                 target=self._execute_worker,
-                args=(run_id, mode, selected_keys),
+                args=(run_id, mode, selected_keys, ed, intl_env_tokens),
                 daemon=True,
                 name=f"wb-run-{run_id}",
             )
@@ -1650,11 +2035,11 @@ class RunManager:
                     exit_code=-1,
                     ok_accounts=0,
                     fail_accounts=len(selected_keys),
-                    summary_dict={"mode": mode, "status": "failed", "accounts": []},
+                    summary_dict={"edition": ed, "mode": mode, "status": "failed", "accounts": []},
                     log_text=f"[{now_str()}] [面板异常] 启动后台执行线程失败：{exc}",
                 )
                 return False, {"message": "启动任务执行线程失败"}, 500
-        return True, {"run_id": run_id, "message": f"任务 #{run_id} 已启动"}, 202
+        return True, {"run_id": run_id, "edition": ed, "message": f"{ed_cn}任务 #{run_id} 已启动"}, 202
 
     def stop_current_run(self) -> tuple:
         """优雅中止当前运行中的任务，若超时未退则自动强杀防卡死（重复调用幂等）。"""
@@ -1785,14 +2170,90 @@ class RunManager:
         timeout_sec = max(300, int(opts.get("run_timeout_minutes", 45)) * 60)
         return cmd, env, timeout_sec, extra_secrets
 
-    def _execute_worker(self, run_id: int, mode: str, selected_keys: list) -> None:
+    def _build_intl_subprocess_cmd_and_env(self, mode: str, intl_env_tokens: str) -> tuple:
+        """构造国际版隔离启动命令、环境变量与敏感脱敏清单。"""
+        cfg = self.store.load_config()
+        intl_opts = cfg.get("intl_options") or {}
+        notify = cfg.get("notify") or {}
+
+        bootstrap_path = Path(__file__).resolve().parent / "intl_bootstrap.py"
+        cmd = [sys.executable, "-u", str(bootstrap_path), "--panel-mode", mode]
+        if mode == "full":
+            if intl_opts.get("no_keepalive"):
+                cmd.append("--no-keepalive")
+            if intl_opts.get("no_tasks"):
+                cmd.append("--no-tasks")
+
+        env = os.environ.copy()
+        for bad_key in (
+            "WORKBUDDY_REFRESH_TOKEN",
+            "WORKBUDDY_ACCESS_TOKEN",
+            "WORKBUDDY_TOKEN",
+            "QYWX_TOKEN",
+            "WECHAT_WEBHOOK",
+            "PLUSPLUS_TOKEN",
+            "PUSHPLUS_TOKEN",
+        ):
+            env.pop(bad_key, None)
+
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["TZ"] = "Asia/Shanghai"
+        env["NO_NOTIFY"] = "1"
+        env["WBPANEL_INTL_SCRIPT"] = str(self.engine_dir / "workbuddy_intl_daily.py")
+        env["WBPANEL_INTL_STATE_DIR"] = str(self.store.intl_state_dir)
+        env["WORKBUDDY_INTL_TOKENS"] = str(intl_env_tokens or "")
+
+        models_val = str(intl_opts.get("models") or "").strip()
+        if models_val:
+            env["WORKBUDDY_INTL_MODELS"] = models_val
+        else:
+            env.pop("WORKBUDDY_INTL_MODELS", None)
+
+        extra_secrets = []
+        proxy_val = str(intl_opts.get("proxy") or "").strip()
+        if proxy_val:
+            env["WBPANEL_INTL_PROXY"] = proxy_val
+            if len(proxy_val) >= 8:
+                extra_secrets.append(proxy_val)
+        else:
+            env.pop("WBPANEL_INTL_PROXY", None)
+
+        # 将参与运行的国际版令牌与面板通知密钥全部纳入日志脱敏清单
+        for ln in str(intl_env_tokens or "").splitlines():
+            parts = ln.split("|")
+            for p_idx in (1, 3):
+                if len(parts) > p_idx and len(parts[p_idx].strip()) >= 12:
+                    extra_secrets.append(parts[p_idx].strip())
+        for k, v in notify.items():
+            if k != "policy" and len(str(v or "").strip()) >= 8:
+                extra_secrets.append(str(v).strip())
+
+        timeout_sec = max(300, int(intl_opts.get("run_timeout_minutes", 30)) * 60)
+        return cmd, env, timeout_sec, extra_secrets
+
+    def _execute_worker(
+        self,
+        run_id: int,
+        mode: str,
+        selected_keys: list,
+        edition: str = "cn",
+        intl_env_tokens: str = "",
+    ) -> None:
         t0 = time.monotonic()
         exit_code = -1
         timed_out = False
         extra_secrets = []
+        is_intl = edition == "intl"
         try:
             try:
-                cmd, env, timeout_sec, extra_secrets = self._build_subprocess_cmd_and_env(mode)
+                if is_intl:
+                    cmd, env, timeout_sec, extra_secrets = self._build_intl_subprocess_cmd_and_env(mode, intl_env_tokens)
+                    run_cwd = str(self.store.intl_state_dir)
+                else:
+                    cmd, env, timeout_sec, extra_secrets = self._build_subprocess_cmd_and_env(mode)
+                    run_cwd = str(self.store.state_dir)
                 with self._state_lock:
                     if self._cancel_requested:
                         self._append_live_line_locked(f"[{now_str()}] [面板提示] 任务在子进程启动前已中止")
@@ -1800,7 +2261,7 @@ class RunManager:
 
                 if cmd is not None:
                     popen_kwargs = {
-                        "cwd": str(self.store.state_dir),
+                        "cwd": run_cwd,
                         "env": env,
                         "stdout": subprocess.PIPE,
                         "stderr": subprocess.STDOUT,
@@ -1870,13 +2331,22 @@ class RunManager:
                 full_log = "\n".join(self._live_lines)
 
             try:
-                parsed = parse_run_output(
-                    log_text=full_log,
-                    selected_keys=selected_keys,
-                    mode=mode,
-                    exit_code=exit_code,
-                    cancelled=cancelled,
-                )
+                if is_intl:
+                    parsed = parse_intl_run_output(
+                        log_text=full_log,
+                        selected_keys=selected_keys,
+                        mode=mode,
+                        exit_code=exit_code,
+                        cancelled=cancelled,
+                    )
+                else:
+                    parsed = parse_run_output(
+                        log_text=full_log,
+                        selected_keys=selected_keys,
+                        mode=mode,
+                        exit_code=exit_code,
+                        cancelled=cancelled,
+                    )
             except Exception as exc:
                 full_log += f"\n[{now_str()}] [面板告警] 解析任务结果异常：{exc}"
                 parsed = {
@@ -1884,46 +2354,76 @@ class RunManager:
                     "ok_accounts": 0,
                     "fail_accounts": len(selected_keys),
                     "account_results": {},
-                    "summary_public": {"mode": mode, "status": "failed", "accounts": []},
+                    "summary_public": {"edition": edition, "mode": mode, "status": "failed", "accounts": []},
                 }
 
-            # 无论成功还是失败，只要引擎中途轮换了任何账号的令牌，都立刻原子回写保险库
+            # 无论成功还是失败，只要引擎中途轮换了任何账号的令牌，都立刻原子回写对应版区保险库
             try:
-                self.store.sync_back_from_engine_state(selected_keys, parsed["account_results"])
+                if is_intl:
+                    self.store.sync_back_from_intl_engine_state(selected_keys, parsed["account_results"])
+                else:
+                    self.store.sync_back_from_engine_state(selected_keys, parsed["account_results"])
             except Exception as exc:
                 full_log += f"\n[{now_str()}] [面板告警] 回写令牌保险库异常：{exc}"
 
-            # 面板侧电报战报自动推送闭环（仅全流程与补签模式按策略触发，只读查询与手动刷新令牌始终静默）
+            # 面板侧战报自动推送闭环：
+            # - 国内版：6 渠道由上游透传，电报机器人由面板侧直发；
+            # - 国际版：已关闭上游简易推送（NO_NOTIFY=1），统一由面板向全部已配置 7 大渠道发送脱敏战报。
             if mode not in ("query", "refresh"):
                 try:
                     latest_notify = self.store.load_config().get("notify") or {}
-                    tg_tok = str(latest_notify.get("telegram_bot_token") or "").strip()
-                    tg_chat = str(latest_notify.get("telegram_chat_id") or "").strip()
                     policy = str(latest_notify.get("policy") or "fail").strip().lower()
-                    if (tg_tok or tg_chat) and should_trigger_run_telegram(
-                        mode, policy, parsed.get("overall_status", "failed")
-                    ):
-                        rpt_title, rpt_body = build_run_telegram_report(mode, parsed, duration)
-                        tg_res = send_telegram_message(latest_notify, rpt_title, rpt_body)
-                        tg_secrets = [
-                            s
-                            for s in (tg_tok, str(latest_notify.get("telegram_proxy") or "").strip())
-                            if s and len(s) >= 8
-                        ]
-                        safe_receipt = sanitize_log_line(
-                            str(tg_res.get("message") or ""),
-                            extra_secrets=extra_secrets + tg_secrets,
-                        )
-                        if tg_res.get("ok"):
-                            notice_line = f"[{now_str()}] [面板通知] Telegram 机器人推送已送达（{safe_receipt}）"
+                    if should_trigger_run_telegram(mode, policy, parsed.get("overall_status", "failed")):
+                        rpt_title, rpt_body = build_run_telegram_report(mode, parsed, duration, edition=edition)
+                        if is_intl:
+                            has_any_ch = any(
+                                str(latest_notify.get(k) or "").strip()
+                                for k in latest_notify
+                                if k != "policy"
+                            )
+                            if has_any_ch:
+                                send_res = send_panel_notification(latest_notify, rpt_title, rpt_body)
+                                ch_details = send_res.get("results") or []
+                                ok_chs = [x["channel"] for x in ch_details if x.get("ok")]
+                                fail_chs = [f"{x['channel']}({x.get('message', '')})" for x in ch_details if not x.get("ok")]
+                                summary_bits = []
+                                if ok_chs:
+                                    summary_bits.append("已送达：" + "、".join(ok_chs))
+                                if fail_chs:
+                                    summary_bits.append("未送达：" + "、".join(fail_chs))
+                                safe_rcpt = sanitize_log_line(
+                                    "；".join(summary_bits) or str(send_res.get("message") or ""),
+                                    extra_secrets=extra_secrets,
+                                )
+                                tag_label = "[面板通知]" if send_res.get("ok") else "[面板告警]"
+                                notice_line = f"[{now_str()}] {tag_label} 国际版多渠道战报推送：{safe_rcpt}"
+                                with self._state_lock:
+                                    self._append_live_line_locked(notice_line)
+                                full_log += f"\n{notice_line}"
                         else:
-                            notice_line = f"[{now_str()}] [面板告警] Telegram 机器人推送未送达：{safe_receipt}"
-                        with self._state_lock:
-                            self._append_live_line_locked(notice_line)
-                        full_log += f"\n{notice_line}"
+                            tg_tok = str(latest_notify.get("telegram_bot_token") or "").strip()
+                            tg_chat = str(latest_notify.get("telegram_chat_id") or "").strip()
+                            if tg_tok or tg_chat:
+                                tg_res = send_telegram_message(latest_notify, rpt_title, rpt_body)
+                                tg_secrets = [
+                                    s
+                                    for s in (tg_tok, str(latest_notify.get("telegram_proxy") or "").strip())
+                                    if s and len(s) >= 8
+                                ]
+                                safe_receipt = sanitize_log_line(
+                                    str(tg_res.get("message") or ""),
+                                    extra_secrets=extra_secrets + tg_secrets,
+                                )
+                                if tg_res.get("ok"):
+                                    notice_line = f"[{now_str()}] [面板通知] Telegram 机器人推送已送达（{safe_receipt}）"
+                                else:
+                                    notice_line = f"[{now_str()}] [面板告警] Telegram 机器人推送未送达：{safe_receipt}"
+                                with self._state_lock:
+                                    self._append_live_line_locked(notice_line)
+                                full_log += f"\n{notice_line}"
                 except Exception as exc:
                     safe_tg_err = sanitize_log_line(str(exc), extra_secrets=extra_secrets)
-                    err_line = f"[{now_str()}] [面板告警] Telegram 机器人推送执行异常：{safe_tg_err}"
+                    err_line = f"[{now_str()}] [面板告警] 战报推送执行异常：{safe_tg_err}"
                     with self._state_lock:
                         self._append_live_line_locked(err_line)
                     full_log += f"\n{err_line}"

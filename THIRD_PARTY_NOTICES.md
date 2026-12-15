@@ -4,11 +4,11 @@
 
 ## 上游签到与登录引擎
 
-- **组件位置**：`engine/workbuddy_daily.py`、`engine/workbuddy_login.py`
+- **组件位置**：`engine/workbuddy_daily.py`、`engine/workbuddy_login.py`、`engine/workbuddy_intl_daily.py`、`engine/workbuddy_intl_login.py`
 - **上游仓库**：https://github.com/L0NE-6/WorkBuddy-Daily
 - **上游作者**：`L0NE-6`
 - **许可协议**：MIT 开源协议（完整原文见 `engine/UPSTREAM_LICENSE`）
-- **致谢说明**：国内版成长中心签到、任务执行、令牌续期及短信验证码登录核心逻辑均源自上游 `L0NE-6/WorkBuddy-Daily`。本项目完整保留上游版权声明与许可协议，仅在其外围提供本地网页管理界面、多账号调度器、日志解析与服务器一键部署脚本。
+- **致谢说明**：国内版成长中心签到/短信登录以及国际版活跃上报/网页设备授权核心逻辑均源自上游 `L0NE-6/WorkBuddy-Daily`。本项目完整保留上游版权声明与许可协议，仅在其外围提供本地网页管理界面、双区隔离保险库、多账号调度器、日志解析与服务器一键部署脚本。
 - **使用边界**：严禁将本项目或上游引擎包装为付费资源、代挂服务、内部收费版或冒充上游官方渠道对外分发。
 
 ## 第三方运行依赖

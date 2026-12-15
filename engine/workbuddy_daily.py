@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-🌱 WorkBuddy Daily - 全能签到脚本 v3.55
+🌱 WorkBuddy Daily - 全能签到脚本 v3.57
 ════════════════════════════════════════════════════════════════
 
 📌 这是什么
@@ -166,7 +166,7 @@
    · 礼包补偿：先查 active/claimed/credit_num，再按回执 credit 判定本次到账；本地按活动期防重
    · 企业形态以账号 enterpriseId 为准；token_source 只表示授权流程，不作为跳过任务依据
    · 会话 ID：conversationId 用 UUID v4，request/message ID 用 32 hex 毫秒前缀；不再上报项目缩写前缀
-   · 官方指纹：CN 桌面 UA/版本/commit/releaseDate/cpu/内存对齐 5.9.3，并补 qimei36
+   · 官方指纹：CN 桌面 UA/版本/commit/releaseDate/cpu/内存对齐 5.12.3，并补 qimei36
    · 网页会话收尾：真实对话完成即 stop，失败再 delete；撞 10105 时自动清理同前缀旧会话
    · 凭据失效隔离：AT/RT 过期或格式错只跳过该账号并给出排障提示，不再整轮崩溃
    · 子任务开关：WORKBUDDY_TASKS（白名单）/ WORKBUDDY_SKIP_TASKS（黑名单）——
@@ -225,12 +225,16 @@ CREDITS_EXPIRY_WINDOW_DAYS = 365 * 101
 WEB_CONVERSATIONS_PATH = "/console/webchat/conversations"
 WEB_CONVERSATION_ACTIVE_STATUSES = ("working", "creating", "pending")
 WEB_CONVERSATION_PRUNE_KEEP = 8
-WORKBUDDY_UA_CN = "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0"
-DESKTOP_VERSION_CN = "5.9.3"
-# 5.9.3.42398134-d4692421 官方安装包对应的构建号与 releaseDate；
-# 不要用第三方仓库里抄错的 5.8.x 旧值冒充 5.9.3 指纹。
-DESKTOP_COMMIT_CN = "d46924219e79332f49c37ccebf27292f87001b19"
-DESKTOP_RELEASE_CN = 1793093056315
+WORKBUDDY_UA_CN = "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0"
+DESKTOP_VERSION_CN = "5.12.3"
+# 5.12.3 官方分发包 cli/product.json 的 genieVersion / commit / date：
+#   genieVersion = 5.12.3
+#   commit       = ecf7b820832c1ea9d8139651012fe64f67514636
+#   date         = 2026-12-02T17:49:27.233Z → 1796233767233
+# 2026-12 起「发现应用」类任务要求电脑端 ≥ 5.12.3，旧 5.9.3 指纹会被判版本不够。
+# 上一组 5.9.3 三元组（d4692421… / 1793093056315）来自 5.9.3 真机 /v2/report 实采。
+DESKTOP_COMMIT_CN = "ecf7b820832c1ea9d8139651012fe64f67514636"
+DESKTOP_RELEASE_CN = 1796233767233
 UA = WORKBUDDY_UA_CN
 
 # ---------- 任务代码 → 中文名映射 ----------
@@ -649,8 +653,21 @@ def _account_identity(user, at="", rt=""):
     return "user:" + user if user else ""
 
 
+def _token_issued_at(tok):
+    """返回 JWT 签发时间 iat（无则 exp，再无则 0），用于判断两份 RT 谁更新。
+
+    重新登录会拿到更新鲜的 RT；轮换后的 store RT 也比旧环境变量更新鲜。
+    两者字符串不同、身份相同，靠签发时间决定该覆盖还是保留。
+    """
+    c = _jwt_claims(tok)
+    try:
+        return int(c.get("iat") or c.get("exp") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _parse_env_tokens(raw):
-    """解析环境变量：支持换行或 @ 分隔；每项返回 (手机号, AT, RT)。
+    """解析环境变量：支持换行、@ 或青龙同名变量拼接的 &；每项返回 (手机号, AT, RT)。
 
     合法形态（引号/首尾空格会被清理）：
       手机号:AT:RT      ← 推荐（AT 可留空 → 手机号::RT）
@@ -661,7 +678,7 @@ def _parse_env_tokens(raw):
     items = []
     if not raw:
         return items
-    for line in raw.replace("@", "\n").splitlines():
+    for line in raw.replace("@", "\n").replace("&", "\n").splitlines():
         line = line.strip().strip('"').strip("'").strip()
         if not line:
             continue
@@ -826,6 +843,29 @@ def refresh_all(verbose=True):
                 at, nrt = refresh_one(rt, ent.get("access_token", ""))
             except Exception as e:
                 at, nrt = None, str(e)[:60]
+            if not at and "revoked" in str(nrt).lower():
+                # 令牌池里的 RT 被服务端吊销，而用户可能已经在环境变量里换了新的一行。
+                # 池子一旦存在就不会再从环境变量导入（_bootstrap_store 只在缺失时跑），
+                # 于是「换了 RT 还是失效」——这里显式回退一次（issue #71）。
+                env_rt = ""
+                try:
+                    for eu, eat, ert in _parse_env_tokens(
+                            os.environ.get("WORKBUDDY_REFRESH_TOKEN", "")):
+                        if not ert:
+                            continue
+                        if (eu and eu == user) or (eat and _token_user(eat) == user):
+                            env_rt = ert
+                            break
+                except Exception:
+                    env_rt = ""
+                if env_rt and env_rt != rt:
+                    if verbose:
+                        print("   🔄 %s 令牌池 RT 已吊销，改用环境变量里的新 RT 重试"
+                              % mask_phone(user))
+                    try:
+                        at, nrt = refresh_one(env_rt, ent.get("access_token", ""))
+                    except Exception as e:
+                        at, nrt = None, str(e)[:60]
             if at:
                 store[user] = {**ent, "refresh_token": nrt or rt, "access_token": at,
                                "updated": time.strftime("%Y-%m-%d %H:%M")}
@@ -899,6 +939,7 @@ def auto_refresh():
                 if ident:
                     existing_identity.setdefault(ident, key)
             added = 0
+            changed = False
             for user, at, rt in _parse_env_tokens(env_rt):
                 if not (rt or at):
                     continue
@@ -907,6 +948,17 @@ def auto_refresh():
                     # 没有稳定身份：保留 store 里的现有账号，不用环境变量覆盖
                     continue
                 if ident in existing_identity:
+                    # 相同稳定身份：重新登录拿到的新 RT 应覆盖旧令牌池。
+                    # 用签发时间判断新旧，避免旧环境变量把已轮换的新 RT 又改回去。
+                    old_key = existing_identity[ident]
+                    ent = store.get(old_key)
+                    if (isinstance(ent, dict) and rt
+                            and rt != ent.get("refresh_token", "")
+                            and _token_issued_at(rt) > _token_issued_at(ent.get("refresh_token", ""))):
+                        ent["refresh_token"] = rt
+                        if at:
+                            ent["access_token"] = at
+                        changed = True
                     continue
                 key = user or (_token_user(at) if at else "env-%d" % (len(store) + 1))
                 if key in store:       # 同名但不是同一稳定身份：保留旧账号，另起键名
@@ -918,9 +970,15 @@ def auto_refresh():
                 store[key] = {"refresh_token": rt or "", "access_token": at or ""}
                 existing_identity[ident] = key
                 added += 1
-            if added:
+                changed = True
+            if changed:
                 _save_refresh_store(store)
-                print("📝 从 WORKBUDDY_REFRESH_TOKEN 新增 %d 个账号的刷新令牌" % added)
+                try:
+                    _rebuild_token_file(store)
+                except Exception as exc:
+                    print("⚠️ 令牌池已更新，但 AT 文件重建失败: %s" % str(exc)[:80])
+                if added:
+                    print("📝 从 WORKBUDDY_REFRESH_TOKEN 新增 %d 个账号的刷新令牌" % added)
         if not os.path.exists(REFRESH_STORE):
             return
         try:
@@ -1019,7 +1077,23 @@ def _refresh_account_once(acc, log):
             log("  ❌ 401 后自动续期异常: %s" % str(exc)[:80])
             return False
         if not access_token:
+            # 关键回退：令牌池里的 RT 可能已被服务端吊销（invalid_grant: refresh token revoked），
+            # 而用户刚在环境变量里换了新的 RT。上面为了协作会优先载入令牌池的旧值，
+            # 这里用「用户显式提供的 RT」再试一次，避免换了 RT 却仍用旧值续期（issue #71）。
+            fallback_rt = str(acc.get("refresh_token") or "")
+            if fallback_rt and fallback_rt != refresh_token:
+                log("  🔄 令牌池 RT 已失效（%s），改用环境变量提供的新 RT 重试"
+                    % str(next_refresh)[:60])
+                try:
+                    access_token, next_refresh = refresh_one(fallback_rt, acc.get("access_token", ""))
+                except Exception as exc:
+                    log("  ❌ 回退续期异常: %s" % str(exc)[:80])
+                    return False
+        if not access_token:
             log("  ❌ 401 后自动续期失败: %s" % str(next_refresh)[:100])
+            if "revoked" in str(next_refresh).lower():
+                log("     RT 被服务端吊销（revoked）：重新登录桌面端拿最新一行，"
+                    "并删除 wb_refresh_tokens.json 里该账号的旧记录再跑")
             return False
         # 即使非协作写入者在网络请求期间修改了文件，也不能回滚其更新。
         # 本程序的其他写入路径都持有同一把锁。
@@ -1498,9 +1572,14 @@ def _task_snapshot_prog(snapshot, code):
     return _task_status_of(row), progress.get("current"), progress.get("target")
 
 
+# 动态发现的新「发现应用」任务 code（如新版 5.12.3 任务），运行时由 _buddy_app_codes 填充
+_BUDDY_APP_DYNAMIC_CODES = set()
+
+
 def _is_growth_task_code(code):
     code = str(code or "")
-    return code in TASK_NAME_CN or code.startswith("expert_use_")
+    return (code in TASK_NAME_CN or code.startswith("expert_use_")
+            or code in _BUDDY_APP_DYNAMIC_CODES)
 
 
 def _task_snapshot_skip_reason(snapshot, code):
@@ -2971,9 +3050,37 @@ def t_team_3(s, uid, nick, log):
     log("   召唤3次专家团: %s %s/%s" % (st, cur, tgt))
 
 
+def _buddy_app_codes(snapshot=None, rows=None):
+    """Buddy 应用任务代码：固定两个 + 动态发现的「发现应用」类新任务。
+
+    WorkBuddy 会不定时上线新版「体验 WorkBuddy『发现应用』」任务（不同 task_code，
+    可能带客户端版本门槛）。这里按标题/描述匹配，避免新 code 未收录就被漏掉。
+    """
+    codes = ["Buddy_App", "Buddy_App_QQ"]
+    if rows is None and isinstance(snapshot, dict):
+        rows = list((snapshot.get("rows") or {}).values())
+    for row in (rows or []):
+        if not isinstance(row, dict):
+            continue
+        code = str(row.get("task_code") or row.get("code") or "").strip()
+        if not code or code in codes:
+            continue
+        blob = " ".join(str(row.get(k) or "") for k in
+                        ("title", "task_title", "task_name", "task_desc", "description"))
+        if "发现应用" in blob or "Buddy 应用" in blob or "Buddy应用" in blob:
+            codes.append(code)
+            globals().setdefault("_BUDDY_APP_DYNAMIC_CODES", set()).add(code)
+    return codes
+
+
 def t_buddy_apps(s, uid, nick, log):
     """发现应用/企鹅教师助手：desktop_buddy5_sequence + report_desktop_events"""
-    for task in ("Buddy_App", "Buddy_App_QQ"):
+    try:
+        codes = _buddy_app_codes(rows=_growth_task_rows(s))
+    except NameError:
+        # 单测按源码装载本函数时不会带上这两个 helper，退回固定两个 code
+        codes = ["Buddy_App", "Buddy_App_QQ"]
+    for task in codes:
         st, cur, tgt = prog(s, task)
         if st is None:
             # 未下发（如 Buddy_App_QQ 已下线）→ 不发 buddyapp 五连
@@ -2981,8 +3088,11 @@ def t_buddy_apps(s, uid, nick, log):
             continue
         if st in ("completed", "claimed"):
             continue
-        buddy_id = QQ_TPL if "QQ" in task else "buddy-app-default"
-        buddy_name = "企鹅教师助手" if "QQ" in task else "发现应用"
+        # 动态发现的新「发现应用」任务：用真机验证过的「企鹅教师助手」Buddy
+        # （cb_y5Dy46tPQGGWtueMxXbe）；「进入任意一个 Buddy 应用」用它可以满足。
+        dynamic = task not in ("Buddy_App", "Buddy_App_QQ")
+        buddy_id = QQ_TPL if ("QQ" in task or dynamic) else "buddy-app-default"
+        buddy_name = "企鹅教师助手" if ("QQ" in task or dynamic) else "发现应用"
         evs = desktop_buddy5_sequence(uid, nick, buddy_id, buddy_name)
         try:
             report_status = report_desktop_events(s, uid, nick, evs)
@@ -2998,7 +3108,8 @@ def t_buddy_apps(s, uid, nick, log):
                 claim(s, task, log)
         except Exception as e:
             log("   %s: buddyapp failed %s" % (task, str(e)[:60]))
-    log("   发现应用/企鹅教师助手: %s / %s" % (prog(s, "Buddy_App")[0], prog(s, "Buddy_App_QQ")[0]))
+    log("   发现应用/企鹅教师助手: %s" % " / ".join(
+        "%s=%s" % (c, prog(s, c)[0]) for c in codes))
 
 
 def _fetch_hp_theme(s):
@@ -5199,6 +5310,47 @@ def _campaign_app_terminal(payload):
     return None, None
 
 
+# ── App 云端会话收尾 ──
+# 「解锁 App 强大能力」的判据是「真跑完一轮 App 云端对话」，跑完会在客户端会话列表
+# 里留下一条记录（标题由平台按内容生成，于是成了 "Simple greeting test"）。
+# 这里在判据轮询结束后尽力删掉会话；删不掉不影响任务本身（issue #70）。
+_CAMPAIGN_APP_PENDING_CLEANUP = []
+
+
+def _campaign_app_cleanup(meta, log):
+    """尽力删除 App 云端会话，返回是否删成功。"""
+    sid = str(meta.get("id") or meta.get("sessionId") or "")
+    tok = str(meta.get("token") or "")
+    uid = str(meta.get("uid") or "")
+    if not sid:
+        return False
+    sess = requests.Session()
+    sess.trust_env = False
+    attempts = (
+        ("POST", CAMPAIGN_APP_HOST + "/v2/as/conversations/%s/delete" % sid),
+        ("DELETE", CAMPAIGN_APP_HOST + "/v2/as/conversations/%s" % sid),
+        ("POST", CAMPAIGN_APP_HOST + "/v2/as/conversations/%s/close" % sid),
+    )
+    for method, url in attempts:
+        try:
+            kwargs = {"headers": _campaign_app_headers(tok, uid), "timeout": 20, "verify": True}
+            if method == "POST":
+                kwargs["json"] = {}
+            resp = sess.request(method, url, **kwargs)
+            if resp.status_code < 300:
+                log("      🧹 已清理 App 会话 %s" % sid[:12])
+                return True
+        except Exception:
+            continue
+    log("      ⚠️ App 会话清理未成功（不影响任务到账）")
+    return False
+
+
+def _campaign_app_flush_cleanup(log):
+    while _CAMPAIGN_APP_PENDING_CLEANUP:
+        _campaign_app_cleanup(_CAMPAIGN_APP_PENDING_CLEANUP.pop(0), log)
+
+
 def _campaign_app_chat(s, uid, nick, log, prompt=None):
     """app 任务：建会话 + 一次 ACP bootstrap 真跑完一轮对话（App 走的同一条路）。
 
@@ -5229,6 +5381,12 @@ def _campaign_app_chat(s, uid, nick, log, prompt=None):
         if not box:
             log("      ✗ 建会话失败：boxUrl 不是受信任的 HTTPS 官方域名")
             return False
+        # 记下会话元信息，等判据轮询完再清理（见 _campaign_app_cleanup）。
+        # 用 globals().setdefault 兜底：单测按源码装载该函数时，模块级列表不在命名空间里。
+        globals().setdefault("_CAMPAIGN_APP_PENDING_CLEANUP", []).append({
+            "id": sess.get("id") or sess.get("conversationId") or sess.get("sessionId") or "",
+            "token": box_tok, "uid": uid,
+        })
         info = {"ideType": "WorkBuddy_APP", "ideName": "app_cloud", "ideVersion": "2.8.0",
                 "extName": "WorkBuddy_APP", "extVersion": "2.8.0",
                 "machineId": _campaign_app_machine(uid), "userId": uid, "userNickname": nick}
@@ -5324,6 +5482,12 @@ def _campaign_fire(s, uid, nick, spec, task, log):
     if kind == "desktop":
         return _campaign_desktop_same(s, uid, nick, spec, task, log)
     if kind == "app":
+        # 这一类会真跑一轮云端对话（prompt 固定为「你只需要回复"Hi"」），
+        # 会在客户端留下大量 "Simple greeting test" 会话（issue #70）。
+        # 只想要积分、不想被对话记录刷屏的，可以关掉。
+        if _env_enabled("WORKBUDDY_SKIP_CAMPAIGN_APP", False):
+            log("      ⏭️ %s: WORKBUDDY_SKIP_CAMPAIGN_APP=1，跳过（不产生对话）" % task["label"])
+            return False
         return _campaign_app_chat(s, uid, nick, log)
     if kind == "chat":
         return mp_report(s, uid, nick, [mp_chat_event(uid, nick, None)],
@@ -5397,6 +5561,12 @@ def t_campaigns(s, uid, nick, log):
                 cur = _campaign_poll(s, uid, camp, code, target,
                                      tries=max(2, wait // poll),
                                      gap=poll, log=log)
+                # 判据已落库，此时清理 App 会话不会影响进度。
+                # 用 os.getenv 而非 _env_enabled：t_campaigns 会被单测按源码装载，
+                # 模块级 helper 不在那个命名空间里。
+                if (os.getenv("WORKBUDDY_CAMPAIGN_APP_CLEANUP", "1").strip().lower()
+                        not in ("0", "false", "no", "off")):
+                    _campaign_app_flush_cleanup(log)
             else:
                 # 最多补发「还差几次」，不做额外重发：判据延迟时宁可交给下一轮，
                 # 也不对官方活动多发事件。
@@ -6710,7 +6880,8 @@ def run_account(idx, acc, do_desktop):
     _checkin_state = {}
     _run("每日签到", ["checkin"], lambda: t_sign(s, uid, nick, log, _checkin_state))
     _run("召唤3次专家团", ["Expert_team_use_3"], lambda: t_team_3(s, uid, nick, log))
-    _run("发现应用/企鹅教师助手", ["Buddy_App", "Buddy_App_QQ"], lambda: t_buddy_apps(s, uid, nick, log))
+    _run("发现应用/企鹅教师助手", _buddy_app_codes(snapshot=task_snapshot),
+         lambda: t_buddy_apps(s, uid, nick, log))
     _run("和平精英主题", ["Hp_Appearance"], lambda: t_theme(s, uid, nick, log))
     _run("体验资料库", ["Library_read"], lambda: t_library(s, uid, nick, log))
     _run("设计/自动化/灵感", ["create_canvas", "automation_1", "playbook_prompt"],

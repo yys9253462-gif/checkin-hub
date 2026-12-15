@@ -7,6 +7,7 @@ import copy
 import csv
 import datetime
 import errno
+import hashlib
 import io
 import json
 import math
@@ -99,6 +100,47 @@ CREDENTIAL_EXPORT_FORMATS = {
         "desc": "易读易审阅的配置清单格式，保留备注与状态",
     },
 }
+
+# 国际版导入导出格式元数据表（独立于国内版，绝不混用）
+INTL_EXPORT_FORMATS = {
+    "intl_lines": {
+        "label": "国际版标准竖线行（备注|AT|uid|RT）",
+        "ext": "txt",
+        "mime": "text/plain; charset=utf-8",
+        "desc": "上游 workbuddy_intl_daily.py 原生推荐格式，每行一条",
+    },
+    "intl_env": {
+        "label": "国际版环境变量（WORKBUDDY_INTL_TOKENS）",
+        "ext": "env",
+        "mime": "text/plain; charset=utf-8",
+        "desc": "以 & 拼接多账号，可直接填入青龙或自动化环境变量",
+    },
+    "json": {
+        "label": "完整备份 JSON（含昵称、备注与启停状态）",
+        "ext": "json",
+        "mime": "application/json; charset=utf-8",
+        "desc": "跨服务器无损迁移国际版首选格式",
+    },
+    "intl_vault": {
+        "label": "上游国际版字典（wb_intl_tokens.json）",
+        "ext": "json",
+        "mime": "application/json; charset=utf-8",
+        "desc": "兼容上游国际版脚本令牌池字典结构",
+    },
+    "csv": {
+        "label": "表格文件 CSV（Excel / WPS 兼容）",
+        "ext": "csv",
+        "mime": "text/csv; charset=utf-8",
+        "desc": "带 UTF-8 签名，Excel 打开中文不乱码",
+    },
+    "yaml": {
+        "label": "结构化清单 YAML",
+        "ext": "yaml",
+        "mime": "text/yaml; charset=utf-8",
+        "desc": "易读易审阅的国际版账号清单格式",
+    },
+}
+
 # 运行日志落库上限（防止异常脚本刷屏撑爆数据库）
 MAX_STORED_LOG_CHARS = 2 * 1024 * 1024
 
@@ -109,6 +151,7 @@ DEFAULT_SCHEDULES = [
         "name": "早间签到",
         "time": "07:00",
         "mode": "full",
+        "edition": "cn",
         "enabled": True,
     },
     {
@@ -116,6 +159,7 @@ DEFAULT_SCHEDULES = [
         "name": "午间补漏",
         "time": "12:00",
         "mode": "full",
+        "edition": "cn",
         "enabled": True,
     },
     {
@@ -123,6 +167,7 @@ DEFAULT_SCHEDULES = [
         "name": "夜猫子窗口",
         "time": "23:30",
         "mode": "full",
+        "edition": "cn",
         "enabled": True,
     },
 ]
@@ -149,6 +194,13 @@ DEFAULT_CONFIG = {
         "activity_force_chat": False,
         "run_timeout_minutes": 45,
         "keep_runs": 120,
+    },
+    "intl_options": {
+        "proxy": "",
+        "models": "",
+        "no_keepalive": False,
+        "no_tasks": False,
+        "run_timeout_minutes": 30,
     },
     "notify": {
         "policy": "fail",
@@ -216,6 +268,325 @@ def mask_phone(phone: str) -> str:
     if len(text) >= 4:
         return f"{text[:2]}**{text[-1:]}"
     return text or "未知账号"
+
+
+def mask_intl_uid(uid: str) -> str:
+    """国际版账号编号脱敏显示。"""
+    text = str(uid or "").strip()
+    if not text:
+        return "未知国际号"
+    if len(text) >= 12:
+        return f"{text[:4]}****{text[-4:]}"
+    if len(text) >= 6:
+        return f"{text[:2]}****{text[-2:]}"
+    return f"{text[:2]}***"
+
+
+def _looks_like_intl_token(val: str) -> bool:
+    """判断字符串是否符合国际版令牌形态（标准 JWT 或无空白的长不透明令牌）。"""
+    clean = str(val or "").strip()
+    if len(clean) < 20 or len(clean) > 8192:
+        return False
+    if any(ch.isspace() for ch in clean) or CONTROL_CHAR_RE.search(clean):
+        return False
+    if JWT_STRICT_RE.match(clean):
+        return True
+    return bool(re.match(r"^[A-Za-z0-9._\-~+/=]{20,}$", clean))
+
+
+def validate_intl_credential_pair(access_token: str, refresh_token: str = "") -> list:
+    """校验国际版（workbuddy.ai）令牌对，拦截国内版令牌串区、伪造串与跨账号混配。"""
+    errors = []
+    at = str(access_token or "").strip()
+    rt = str(refresh_token or "").strip()
+    if not at and not rt:
+        return ["访问令牌与刷新令牌不能同时为空"]
+
+    at_payload = {}
+    rt_payload = {}
+    if at:
+        if not _looks_like_intl_token(at):
+            errors.append("国际版访问令牌格式不正确（包含非法空白或长度不足）")
+        elif JWT_STRICT_RE.match(at):
+            at_payload = decode_jwt_payload(at)
+            iss = str(at_payload.get("iss") or "")
+            if iss in ALLOWED_ISSUERS:
+                errors.append("检测到国内版访问令牌，请导入至「国内版」而非「国际版」")
+    if rt:
+        if not _looks_like_intl_token(rt):
+            errors.append("国际版刷新令牌格式不正确（包含非法空白或长度不足）")
+        elif JWT_STRICT_RE.match(rt):
+            rt_payload = decode_jwt_payload(rt)
+            iss = str(rt_payload.get("iss") or "")
+            if iss in ALLOWED_ISSUERS:
+                errors.append("检测到国内版刷新令牌，请导入至「国内版」而非「国际版」")
+
+    at_sub = str(at_payload.get("sub") or "").strip()
+    rt_sub = str(rt_payload.get("sub") or "").strip()
+    if at_sub and rt_sub and at_sub != rt_sub:
+        errors.append("访问令牌与刷新令牌所属国际版账号不一致")
+    return errors
+
+
+def derive_intl_account_key(uid: str, access_token: str = "", refresh_token: str = "") -> str:
+    """生成稳定的国际版账号主键：优先显式 uid → JWT sub → 令牌短指纹。"""
+    clean_uid = CONTROL_CHAR_RE.sub("", str(uid or "").strip())
+    if clean_uid and not any(ch.isspace() for ch in clean_uid) and not clean_uid.startswith("eyJ") and len(clean_uid) <= 80:
+        return clean_uid
+    for tok in (access_token, refresh_token):
+        if tok and JWT_STRICT_RE.match(str(tok).strip()):
+            sub = str(decode_jwt_payload(str(tok).strip()).get("sub") or "").strip()
+            if sub and not any(ch.isspace() for ch in sub) and len(sub) <= 80:
+                return sub
+    seed = str(refresh_token or access_token or "").strip()
+    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12]
+    return f"intl_{digest}"
+
+
+def _extract_intl_from_mapping(obj: dict, fallback_key: str = ""):
+    """从 JSON / YAML / CSV 行映射中提取国际版账号条目。"""
+    if not isinstance(obj, dict):
+        return None
+    norm = {str(k).strip().lower(): v for k, v in obj.items()}
+    env_line = str(norm.get("env_line") or "").strip()
+    if env_line and "|" in env_line:
+        rec = _parse_single_intl_text_line(env_line)
+        if rec:
+            if not rec.get("uid") and norm.get("uid"):
+                rec["uid"] = str(norm.get("uid")).strip()
+            if not rec.get("remark") and (norm.get("remark") or norm.get("note")):
+                rec["remark"] = _clean_import_remark(str(norm.get("remark") or norm.get("note") or ""))
+            return rec
+
+    at = str(
+        norm.get("access_token")
+        or norm.get("accesstoken")
+        or norm.get("token")
+        or norm.get("at")
+        or ""
+    ).strip()
+    rt = str(
+        norm.get("refresh_token")
+        or norm.get("refreshtoken")
+        or norm.get("rt")
+        or ""
+    ).strip()
+    if not at and not rt:
+        return None
+    uid = str(norm.get("uid") or norm.get("user_id") or norm.get("id") or fallback_key or "").strip()
+    if uid.startswith("eyJ") or "|" in uid:
+        uid = ""
+    remark = _clean_import_remark(str(norm.get("remark") or norm.get("note") or norm.get("name") or ""))
+    nickname = _clean_import_remark(str(norm.get("nickname") or norm.get("nick") or ""))
+    enabled_val = _parse_optional_bool(norm.get("enabled"))
+    return {
+        "uid": uid,
+        "access_token": at,
+        "refresh_token": rt,
+        "remark": remark,
+        "nickname": nickname,
+        "enabled": enabled_val,
+    }
+
+
+def _parse_single_intl_text_line(line: str):
+    """解析单行国际版凭据：兼容 备注|AT|uid|RT、备注|AT|uid、备注|AT、纯AT 与四横杠。"""
+    item = str(line or "").strip().strip('"\'')
+    if not item or item.startswith("#"):
+        return None
+    m_env = ENV_ASSIGN_RE.match(item)
+    if m_env:
+        item = m_env.group(2).strip().strip('"\'')
+        if not item:
+            return None
+
+    sep = None
+    if "----" in item:
+        sep = "----"
+    elif "|" in item:
+        sep = "|"
+    elif "\t" in item:
+        sep = "\t"
+
+    if sep is not None:
+        parts = [p.strip() for p in item.split(sep)]
+        if len(parts) == 1:
+            at = parts[0]
+            if not _looks_like_intl_token(at):
+                return None
+            return {"uid": "", "access_token": at, "refresh_token": "", "remark": "", "nickname": "", "enabled": None}
+        if len(parts) == 2:
+            if _looks_like_intl_token(parts[0]) and _looks_like_intl_token(parts[1]):
+                return {"uid": "", "access_token": parts[0], "refresh_token": parts[1], "remark": "", "nickname": "", "enabled": None}
+            return {"uid": "", "access_token": parts[1], "refresh_token": "", "remark": _clean_import_remark(parts[0]), "nickname": "", "enabled": None}
+        if len(parts) == 3:
+            p2 = parts[2]
+            if JWT_STRICT_RE.match(p2) or len(p2) > 80:
+                return {"uid": "", "access_token": parts[1], "refresh_token": p2, "remark": _clean_import_remark(parts[0]), "nickname": "", "enabled": None}
+            return {"uid": p2, "access_token": parts[1], "refresh_token": "", "remark": _clean_import_remark(parts[0]), "nickname": "", "enabled": None}
+        return {
+            "uid": parts[2],
+            "access_token": parts[1],
+            "refresh_token": parts[3],
+            "remark": _clean_import_remark(parts[0]),
+            "nickname": "",
+            "enabled": None,
+        }
+
+    if _looks_like_intl_token(item):
+        return {"uid": "", "access_token": item, "refresh_token": "", "remark": "", "nickname": "", "enabled": None}
+    return None
+
+
+def parse_intl_credential_payload(raw_text: str, default_remark: str = "", filename: str = "") -> dict:
+    """智能识别并解析多格式国际版账号凭据（竖线行、环境变量、JSON、CSV、YAML）。"""
+    text = str(raw_text or "").lstrip("\ufeff").strip()
+    if not text:
+        return {"detected_format": "空内容", "items": [], "errors": ["请先粘贴国际版凭据或选择文件"], "duplicate_count": 0}
+
+    default_rm = _clean_import_remark(default_remark)
+    candidates = []
+    detected = ""
+    parse_errors = []
+
+    if text[0] in "{[":
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, list):
+                detected = "国际版登录结果数组 JSON"
+                for row in obj:
+                    rec = _extract_intl_from_mapping(row)
+                    if rec:
+                        candidates.append(rec)
+            elif isinstance(obj, dict):
+                if isinstance(obj.get("accounts"), list):
+                    detected = "面板国际版备份 JSON"
+                    for row in obj["accounts"]:
+                        rec = _extract_intl_from_mapping(row)
+                        if rec:
+                            candidates.append(rec)
+                else:
+                    direct = _extract_intl_from_mapping(obj)
+                    if direct:
+                        detected = "单账号凭据 JSON"
+                        candidates.append(direct)
+                    else:
+                        detected = "上游国际版令牌池 JSON"
+                        for k, v in obj.items():
+                            if isinstance(v, dict):
+                                rec = _extract_intl_from_mapping(v, fallback_key=str(k))
+                                if rec:
+                                    candidates.append(rec)
+        except json.JSONDecodeError:
+            pass
+
+    if not candidates and ("," in text.splitlines()[0] and any(h in text.splitlines()[0].lower() for h in ("access_token", "refresh_token", "uid", "token"))):
+        try:
+            reader = csv.DictReader(io.StringIO(text))
+            for row in reader:
+                cleaned_row = {
+                    k: (v[1:] if isinstance(v, str) and v.startswith("'") and len(v) > 1 and v[1] in "=+-@" else v)
+                    for k, v in row.items()
+                    if k is not None
+                }
+                rec = _extract_intl_from_mapping(cleaned_row)
+                if rec:
+                    candidates.append(rec)
+            if candidates:
+                detected = "表格文件 CSV"
+        except Exception:
+            pass
+
+    if not candidates and re.search(r"^\s*-\s*(?:uid|remark|note|access_token|token)\s*:", text, re.MULTILINE):
+        cur = {}
+        for raw_ln in text.splitlines():
+            s = raw_ln.strip()
+            if not s or s.startswith("#"):
+                continue
+            if s.startswith("- "):
+                if cur:
+                    rec = _extract_intl_from_mapping(cur)
+                    if rec:
+                        candidates.append(rec)
+                cur = {}
+                s = s[2:].strip()
+            if ":" in s:
+                k, v = s.split(":", 1)
+                cur[k.strip()] = v.strip().strip('"\'')
+        if cur:
+            rec = _extract_intl_from_mapping(cur)
+            if rec:
+                candidates.append(rec)
+        if candidates:
+            detected = "结构化清单 YAML"
+
+    if not candidates:
+        expanded_lines = []
+        for raw_ln in text.splitlines():
+            s = raw_ln.strip()
+            if not s or s.startswith("#"):
+                continue
+            m_env = ENV_ASSIGN_RE.match(s)
+            if m_env:
+                detected = detected or f"环境变量（{m_env.group(1)}）"
+                s = m_env.group(2).strip().strip('"\'')
+            for piece in s.split("&"):
+                p_clean = piece.strip()
+                if p_clean:
+                    expanded_lines.append(p_clean)
+        for idx, piece in enumerate(expanded_lines, 1):
+            rec = _parse_single_intl_text_line(piece)
+            if rec:
+                candidates.append(rec)
+            else:
+                parse_errors.append(f"第 {idx} 条无法识别为有效国际版凭据格式")
+        if candidates and not detected:
+            detected = "国际版竖线凭据（备注|AT|uid|RT）" if "|" in text else "国际版纯令牌文本"
+
+    merged = {}
+    order = []
+    duplicate_count = 0
+    for idx, rec in enumerate(candidates, 1):
+        at = str(rec.get("access_token") or "").strip()
+        rt = str(rec.get("refresh_token") or "").strip()
+        errs = validate_intl_credential_pair(at, rt)
+        if errs:
+            parse_errors.append(f"第 {idx} 条被拦截：{'；'.join(errs)}")
+            continue
+        key = derive_intl_account_key(rec.get("uid", ""), at, rt)
+        remark = _clean_import_remark(rec.get("remark") or "") or default_rm
+        nickname = _clean_import_remark(rec.get("nickname") or "")
+        enabled = rec.get("enabled")
+        if key in merged:
+            duplicate_count += 1
+            old = merged[key]
+            if at:
+                old["access_token"] = at
+            if rt:
+                old["refresh_token"] = rt
+            if remark:
+                old["remark"] = remark
+            if nickname:
+                old["nickname"] = nickname
+            if enabled is not None:
+                old["enabled"] = enabled
+        else:
+            merged[key] = {
+                "uid": key,
+                "access_token": at,
+                "refresh_token": rt,
+                "remark": remark,
+                "nickname": nickname,
+                "enabled": enabled,
+            }
+            order.append(key)
+
+    return {
+        "detected_format": detected or "未识别格式",
+        "items": [merged[k] for k in order],
+        "errors": parse_errors[:25],
+        "duplicate_count": duplicate_count,
+    }
 
 
 def mask_secret_preview(value: str) -> str:
@@ -1510,17 +1881,21 @@ class PanelStore:
     def __init__(self, data_dir: str):
         self.data_dir = Path(data_dir).resolve()
         self.state_dir = self.data_dir / "state"
+        self.intl_state_dir = self.data_dir / "intl_state"
         self.config_path = self.data_dir / "config.json"
         self.vault_path = self.data_dir / "accounts_vault.json"
+        self.intl_vault_path = self.data_dir / "intl_accounts_vault.json"
         self.db_path = self.data_dir / "panel.db"
         self._lock = threading.RLock()
         self._last_prune_monotonic = 0.0
 
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.intl_state_dir.mkdir(parents=True, exist_ok=True)
         try:
             os.chmod(str(self.data_dir), 0o700)
             os.chmod(str(self.state_dir), 0o700)
+            os.chmod(str(self.intl_state_dir), 0o700)
         except OSError:
             pass
 
@@ -1530,6 +1905,8 @@ class PanelStore:
             _atomic_write_json(self.config_path, copy.deepcopy(DEFAULT_CONFIG), 0o600)
         if not self.vault_path.exists():
             _atomic_write_json(self.vault_path, {}, 0o600)
+        if not self.intl_vault_path.exists():
+            _atomic_write_json(self.intl_vault_path, {}, 0o600)
 
     @contextlib.contextmanager
     def _connect(self):
@@ -1552,6 +1929,7 @@ class PanelStore:
                     """
                     CREATE TABLE IF NOT EXISTS runs (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        edition TEXT NOT NULL DEFAULT 'cn',
                         trigger_type TEXT NOT NULL,
                         mode TEXT NOT NULL,
                         target_account TEXT NOT NULL DEFAULT '',
@@ -1583,6 +1961,10 @@ class PanelStore:
                     CREATE INDEX IF NOT EXISTS idx_attempts_ip_time ON login_attempts(client_ip, attempted_at);
                     """
                 )
+                # 兼容旧版本已存在数据库：自动平滑补齐 runs.edition 列
+                cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(runs)").fetchall()}
+                if "edition" not in cols:
+                    conn.execute("ALTER TABLE runs ADD COLUMN edition TEXT NOT NULL DEFAULT 'cn'")
             try:
                 os.chmod(str(self.db_path), 0o600)
             except OSError:
@@ -1641,16 +2023,42 @@ class PanelStore:
                 "configured": bool(val),
                 "preview": mask_secret_preview(val),
             }
+        sched_raw = cfg.get("scheduler") or {}
+        sched_items = []
+        for s_item in (sched_raw.get("schedules") or []):
+            if isinstance(s_item, dict):
+                normalized_s = dict(s_item)
+                if normalized_s.get("edition") not in ("cn", "intl"):
+                    normalized_s["edition"] = "cn"
+                sched_items.append(normalized_s)
+
+        intl_raw = cfg.get("intl_options") or {}
+        intl_proxy_val = str(intl_raw.get("proxy") or "").strip()
+        intl_view = {
+            "proxy_configured": bool(intl_proxy_val),
+            "proxy_preview": mask_secret_preview(intl_proxy_val),
+            "models": str(intl_raw.get("models") or ""),
+            "no_keepalive": bool(intl_raw.get("no_keepalive", False)),
+            "no_tasks": bool(intl_raw.get("no_tasks", False)),
+            "run_timeout_minutes": int(intl_raw.get("run_timeout_minutes", 30)),
+        }
         return {
-            "scheduler": cfg.get("scheduler") or {},
+            "scheduler": {
+                "enabled": bool(sched_raw.get("enabled", True)),
+                "schedules": sched_items,
+            },
             "task_options": cfg.get("task_options") or {},
+            "intl_options": intl_view,
             "notify": notify_view,
         }
 
     def update_scheduler_config(self, enabled: bool, schedules: list) -> dict:
-        """校验并更新定时计划列表。"""
+        """校验并更新定时计划列表（支持国内版 cn 与国际版 intl 双区调度）。"""
         time_re = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
-        valid_modes = {"full", "query", "refresh", "sign_retry"}
+        valid_modes_by_edition = {
+            "cn": {"full", "query", "refresh", "sign_retry"},
+            "intl": {"full", "query", "refresh", "report_only"},
+        }
         cleaned = []
         seen_ids = set()
         enabled_times = set()
@@ -1664,9 +2072,12 @@ class PanelStore:
             t_str = str(item.get("time") or "").strip()
             if not time_re.match(t_str):
                 raise ValueError(f"第 {idx + 1} 条时间格式无效（应为 24 小时制 HH:MM）：{t_str}")
+            edition = str(item.get("edition") or "cn").strip().lower()
+            if edition not in ("cn", "intl"):
+                raise ValueError(f"不支持的版区标识：{edition}")
             mode = str(item.get("mode") or "full").strip()
-            if mode not in valid_modes:
-                raise ValueError(f"不支持的执行模式：{mode}")
+            if mode not in valid_modes_by_edition[edition]:
+                raise ValueError(f"版区「{'国际版' if edition == 'intl' else '国内版'}」不支持的执行模式：{mode}")
             sid = CONTROL_CHAR_RE.sub("", str(item.get("id") or "").strip())[:48] or f"sch-{secrets.token_hex(4)}"
             if sid in seen_ids:
                 sid = f"{sid}-{idx}"
@@ -1683,6 +2094,7 @@ class PanelStore:
                     "name": name,
                     "time": t_str,
                     "mode": mode,
+                    "edition": edition,
                     "enabled": is_enabled,
                 }
             )
@@ -1695,6 +2107,38 @@ class PanelStore:
             }
             self.save_config(cfg)
             return cfg["scheduler"]
+
+    def update_intl_options(self, data: dict) -> dict:
+        """校验并更新国际版执行与代理策略（代理留空保留原值，传 clear_proxy 清空）。"""
+        if not isinstance(data, dict):
+            raise ValueError("国际版参数格式无效")
+        timeout_min = _parse_int_in_range(data.get("run_timeout_minutes"), 30, 5, 120, "国际版超时时间（分钟）")
+        models = CONTROL_CHAR_RE.sub("", str(data.get("models") or "").strip())[:300]
+        clear_proxy = bool(data.get("clear_proxy", False))
+        new_proxy_raw = str(data.get("proxy") or "").strip() if ("proxy" in data and not clear_proxy) else ""
+        if new_proxy_raw:
+            if CONTROL_CHAR_RE.search(new_proxy_raw) or len(new_proxy_raw) > 512:
+                raise ValueError("国际版代理地址包含非法字符或长度超限")
+            _validate_proxy_url(new_proxy_raw, "国际版代理地址")
+
+        with self._lock:
+            cfg = self.load_config()
+            old_intl = cfg.get("intl_options") or {}
+            if clear_proxy:
+                final_proxy = ""
+            elif new_proxy_raw:
+                final_proxy = new_proxy_raw
+            else:
+                final_proxy = str(old_intl.get("proxy") or "")
+            cfg["intl_options"] = {
+                "proxy": final_proxy,
+                "models": models,
+                "no_keepalive": bool(data.get("no_keepalive", False)),
+                "no_tasks": bool(data.get("no_tasks", False)),
+                "run_timeout_minutes": timeout_min,
+            }
+            self.save_config(cfg)
+        return self.get_public_config()["intl_options"]
 
     def update_task_options(self, data: dict) -> dict:
         """校验并更新签到任务运行参数。"""
@@ -2227,18 +2671,457 @@ class PanelStore:
             if changed:
                 self.save_vault(vault)
 
+    # ---------------- 国际版账号令牌保险库（与国内版物理隔离） ----------------
+
+    def load_intl_vault(self) -> dict:
+        """读取国际版完整账号令牌保险库（仅后端内部使用）。"""
+        with self._lock:
+            try:
+                raw = json.loads(self.intl_vault_path.read_text(encoding="utf-8"))
+                return raw if isinstance(raw, dict) else {}
+            except Exception:
+                return {}
+
+    def save_intl_vault(self, vault: dict) -> None:
+        """原子写回国际版账号令牌保险库。"""
+        with self._lock:
+            _atomic_write_json(self.intl_vault_path, vault, 0o600)
+
+    def upsert_intl_account(
+        self,
+        uid: str,
+        access_token: str,
+        refresh_token: str = "",
+        remark: str = "",
+        nickname: str = "",
+        enabled: bool = True,
+        source: str = "oauth",
+        explicit_enabled=None,
+    ) -> dict:
+        """新增或更新单个国际版账号凭据（物理隔离于国内版保险库）。"""
+        errors = validate_intl_credential_pair(access_token, refresh_token)
+        if errors:
+            raise ValueError("；".join(errors))
+        clean_at = str(access_token or "").strip()
+        clean_rt = str(refresh_token or "").strip()
+        key = derive_intl_account_key(uid, clean_at, clean_rt)
+        clean_remark = CONTROL_CHAR_RE.sub("", str(remark or "").strip())[:40]
+        clean_nick = CONTROL_CHAR_RE.sub("", str(nickname or "").strip())[:40]
+        with self._lock:
+            vault = self.load_intl_vault()
+            old = vault.get(key) if isinstance(vault.get(key), dict) else {}
+            now_min = now_shanghai().strftime("%Y-%m-%d %H:%M")
+
+            if old and not clean_rt and clean_at:
+                old_rt = str(old.get("refresh_token") or "").strip()
+                if old_rt and not validate_intl_credential_pair(clean_at, old_rt):
+                    clean_rt = old_rt
+
+            creds_changed = bool(
+                old
+                and (
+                    (clean_at and clean_at != str(old.get("access_token") or ""))
+                    or (clean_rt and clean_rt != str(old.get("refresh_token") or ""))
+                )
+            )
+            old_status = str(old.get("last_status") or "")
+            if not old:
+                next_status = "pending"
+                next_message = "刚接入国际版，尚未运行"
+            elif creds_changed and old_status in ("auth_failed", "error"):
+                next_status = "pending"
+                next_message = "国际版凭据已更新，等待下次执行"
+            else:
+                next_status = old_status or "pending"
+                next_message = str(old.get("last_message") or "刚接入国际版，尚未运行")
+
+            if explicit_enabled is not None:
+                final_enabled = bool(explicit_enabled)
+            else:
+                final_enabled = bool(enabled) if not old else bool(old.get("enabled", True))
+
+            final_nick = clean_nick or str(old.get("nickname") or "")
+            final_remark = clean_remark or str(old.get("remark") or "") or final_nick
+
+            vault[key] = {
+                "uid": key,
+                "nickname": final_nick,
+                "access_token": clean_at,
+                "refresh_token": clean_rt,
+                "updated": now_min,
+                "enabled": final_enabled,
+                "remark": final_remark,
+                "source": source,
+                "added_at": old.get("added_at") or now_str(),
+                "last_status": next_status,
+                "last_message": next_message,
+                "last_run_at": old.get("last_run_at") or "",
+                "last_summary": old.get("last_summary") or {},
+            }
+            self.save_intl_vault(vault)
+            return self._serialize_intl_account_public(key, vault[key])
+
+    def set_intl_account_meta(self, uid: str, enabled=None, remark=None) -> dict:
+        """修改国际版账号启用状态或备注。"""
+        key = str(uid or "").strip()
+        with self._lock:
+            vault = self.load_intl_vault()
+            if key not in vault:
+                raise KeyError("国际版账号不存在")
+            if enabled is not None:
+                vault[key]["enabled"] = bool(enabled)
+            if remark is not None:
+                vault[key]["remark"] = CONTROL_CHAR_RE.sub("", str(remark).strip())[:40]
+            self.save_intl_vault(vault)
+            return self._serialize_intl_account_public(key, vault[key])
+
+    def delete_intl_account(self, uid: str) -> bool:
+        """从国际版保险库删除指定账号。"""
+        key = str(uid or "").strip()
+        with self._lock:
+            vault = self.load_intl_vault()
+            if key not in vault:
+                return False
+            del vault[key]
+            self.save_intl_vault(vault)
+            return True
+
+    def _serialize_intl_account_public(self, key: str, ent: dict) -> dict:
+        """构造前端可安全展示的国际版账号脱敏摘要（绝不含任何令牌原文）。"""
+        at_raw = str(ent.get("access_token") or "")
+        rt_raw = str(ent.get("refresh_token") or "")
+        at_meta = inspect_token_meta(at_raw)
+        rt_meta = inspect_token_meta(rt_raw)
+        health = "healthy"
+        health_label = "正常"
+        if not ent.get("enabled", True):
+            health = "paused"
+            health_label = "已暂停"
+        elif ent.get("last_status") == "auth_failed" or (
+            at_meta["expired"] and (not rt_meta["present"] or rt_meta["expired"])
+        ) or (not at_meta["present"] and rt_meta["expired"]):
+            health = "expired"
+            health_label = "凭据失效"
+        elif rt_meta["present"] and rt_meta["expired"]:
+            health = "expiring"
+            health_label = "刷新已过期"
+        elif rt_meta["present"] and rt_meta["days_left"] is not None and rt_meta["days_left"] <= 14:
+            health = "expiring"
+            health_label = "即将到期"
+        elif at_meta["present"] and at_meta["days_left"] is not None and at_meta["days_left"] <= 5 and not rt_meta["present"]:
+            health = "expiring"
+            health_label = "待重新授权"
+
+        last_run_at = str(ent.get("last_run_at") or "")
+        raw_summary = ent.get("last_summary")
+        public_summary = dict(raw_summary) if isinstance(raw_summary, dict) else {}
+        raw_credit_exp = str(public_summary.get("credits_expiry") or "").strip()
+        public_summary["credits_expiry_detail"] = parse_credits_expiry_detail(
+            raw_credit_exp,
+            ref_run_at=last_run_at,
+        )
+        masked = mask_intl_uid(key)
+        nickname = str(ent.get("nickname") or "")
+        remark = str(ent.get("remark") or "")
+        display_name = remark or nickname or masked
+
+        return {
+            "id": key,
+            "edition": "intl",
+            "masked_uid": masked,
+            "masked_phone": masked,
+            "display_name": display_name,
+            "nickname": nickname,
+            "remark": remark,
+            "enabled": bool(ent.get("enabled", True)),
+            "source": str(ent.get("source") or "oauth"),
+            "updated": str(ent.get("updated") or ""),
+            "added_at": str(ent.get("added_at") or ""),
+            "health": health,
+            "health_label": health_label,
+            "last_status": str(ent.get("last_status") or "pending"),
+            "last_message": str(ent.get("last_message") or ""),
+            "last_run_at": last_run_at,
+            "last_summary": public_summary,
+            "at_meta": {
+                "present": at_meta["present"],
+                "exp_str": at_meta["exp_str"],
+                "days_left": at_meta["days_left"],
+                "expired": at_meta["expired"],
+                "iss": at_meta["iss"] or "https://www.workbuddy.ai",
+            },
+            "rt_meta": {
+                "present": rt_meta["present"],
+                "exp_str": rt_meta["exp_str"],
+                "days_left": rt_meta["days_left"],
+                "expired": rt_meta["expired"],
+            },
+        }
+
+    def list_intl_accounts_public(self) -> list:
+        """返回全部国际版账号的脱敏视图列表。"""
+        vault = self.load_intl_vault()
+        return [self._serialize_intl_account_public(k, v) for k, v in vault.items() if isinstance(v, dict)]
+
+    def export_intl_accounts_credentials(
+        self,
+        fmt: str = "intl_lines",
+        scope: str = "all",
+        account_ids=None,
+    ) -> dict:
+        """按指定格式与筛选范围导出国际版明文凭据（独立于国内版，绝不混导）。"""
+        fmt_key = str(fmt or "intl_lines").strip().lower()
+        if fmt_key not in INTL_EXPORT_FORMATS:
+            raise ValueError(f"不支持的国际版导出格式：{fmt_key}")
+        scope_key = str(scope or "all").strip().lower()
+        if scope_key not in ("all", "enabled", "healthy", "selected"):
+            raise ValueError(f"不支持的导出范围：{scope_key}")
+
+        selected_set = None
+        if scope_key == "selected":
+            if not isinstance(account_ids, (list, tuple, set)):
+                raise ValueError("按勾选导出时必须提供国际版账号标识列表")
+            selected_set = {str(x).strip() for x in account_ids if str(x).strip()}
+            if not selected_set:
+                raise ValueError("请先勾选至少 1 个需要导出的国际版账号")
+
+        vault = self.load_intl_vault()
+        rows = []
+        for key, ent in vault.items():
+            if not isinstance(ent, dict):
+                continue
+            pub = self._serialize_intl_account_public(key, ent)
+            if scope_key == "enabled" and not pub["enabled"]:
+                continue
+            if scope_key == "healthy" and pub["health"] != "healthy":
+                continue
+            if scope_key == "selected" and key not in selected_set:
+                continue
+            at = str(ent.get("access_token") or "").strip()
+            rt = str(ent.get("refresh_token") or "").strip()
+            if not at and not rt:
+                continue
+            rows.append(
+                {
+                    "uid": key,
+                    "access_token": at,
+                    "refresh_token": rt,
+                    "remark": str(ent.get("remark") or ent.get("nickname") or mask_intl_uid(key)),
+                    "nickname": str(ent.get("nickname") or ""),
+                    "enabled": bool(ent.get("enabled", True)),
+                    "source": str(ent.get("source") or "oauth"),
+                    "updated": str(ent.get("updated") or ""),
+                    "health_label": pub["health_label"],
+                    "at_exp": pub["at_meta"]["exp_str"],
+                    "rt_exp": pub["rt_meta"]["exp_str"],
+                }
+            )
+        if not rows:
+            raise ValueError("当前筛选范围内没有可导出的国际版有效账号凭据")
+
+        meta = INTL_EXPORT_FORMATS[fmt_key]
+        stamp = now_shanghai().strftime("%Y%m%d-%H%M%S")
+        filename = f"workbuddy-intl-accounts-{fmt_key}-{stamp}.{meta['ext']}"
+        bom_prefix = ""
+
+        if fmt_key == "intl_lines":
+            out_lines = []
+            for r in rows:
+                safe_note = _format_delimited_remark(r["remark"], "|") or "国际号"
+                out_lines.append(f"{safe_note}|{r['access_token']}|{r['uid']}|{r['refresh_token']}")
+            content = "\n".join(out_lines) + "\n"
+        elif fmt_key == "intl_env":
+            parts = []
+            for r in rows:
+                safe_note = _format_delimited_remark(r["remark"], "|").replace("&", "_") or "国际号"
+                parts.append(f"{safe_note}|{r['access_token']}|{r['uid']}|{r['refresh_token']}")
+            content = f'WORKBUDDY_INTL_TOKENS="{"&".join(parts)}"\n'
+        elif fmt_key == "json":
+            payload = {
+                "format": "workbuddy-checkin-panel-intl",
+                "edition": "intl",
+                "version": 1,
+                "exported_at": now_str(),
+                "count": len(rows),
+                "accounts": [
+                    {
+                        "uid": r["uid"],
+                        "nickname": r["nickname"],
+                        "remark": r["remark"],
+                        "access_token": r["access_token"],
+                        "refresh_token": r["refresh_token"],
+                        "enabled": r["enabled"],
+                        "source": r["source"],
+                        "updated": r["updated"],
+                    }
+                    for r in rows
+                ],
+            }
+            content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        elif fmt_key == "intl_vault":
+            obj = {}
+            for r in rows:
+                obj[r["uid"]] = {
+                    "access_token": r["access_token"],
+                    "refresh_token": r["refresh_token"],
+                    "note": r["remark"],
+                    "updated": r["updated"],
+                }
+            content = json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
+        elif fmt_key == "csv":
+            buf = io.StringIO()
+            writer = csv.writer(buf, lineterminator="\n")
+            writer.writerow(["uid", "remark", "nickname", "access_token", "refresh_token", "enabled", "health", "at_exp", "rt_exp"])
+            for r in rows:
+                writer.writerow(
+                    [
+                        _escape_csv_cell(r["uid"]),
+                        _escape_csv_cell(r["remark"]),
+                        _escape_csv_cell(r["nickname"]),
+                        _escape_csv_cell(r["access_token"]),
+                        _escape_csv_cell(r["refresh_token"]),
+                        "true" if r["enabled"] else "false",
+                        _escape_csv_cell(r["health_label"]),
+                        _escape_csv_cell(r["at_exp"]),
+                        _escape_csv_cell(r["rt_exp"]),
+                    ]
+                )
+            content = buf.getvalue()
+            bom_prefix = "\ufeff"
+        else:
+            y_lines = [
+                f"# WorkBuddy 国际版账号凭据导出（{now_str()}，共 {len(rows)} 个账号）",
+                "edition: intl",
+                "accounts:",
+            ]
+            for r in rows:
+                y_lines.append(f"  - uid: {_yaml_quote(r['uid'])}")
+                y_lines.append(f"    remark: {_yaml_quote(r['remark'])}")
+                if r["nickname"]:
+                    y_lines.append(f"    nickname: {_yaml_quote(r['nickname'])}")
+                y_lines.append(f"    access_token: {_yaml_quote(r['access_token'])}")
+                y_lines.append(f"    refresh_token: {_yaml_quote(r['refresh_token'])}")
+                y_lines.append(f"    enabled: {'true' if r['enabled'] else 'false'}")
+            content = "\n".join(y_lines) + "\n"
+
+        return {
+            "format": fmt_key,
+            "format_label": meta["label"],
+            "filename": filename,
+            "mime": meta["mime"],
+            "count": len(rows),
+            "content": content,
+            "download_bytes": (bom_prefix + content).encode("utf-8"),
+        }
+
+    def prepare_intl_engine_state(self, target_uid: str = "") -> tuple:
+        """在执行国际版任务前，将本次要运行的账号写入隔离目录并构造 WORKBUDDY_INTL_TOKENS。"""
+        with self._lock:
+            vault = self.load_intl_vault()
+            selected_keys = []
+            engine_store = {}
+            env_lines = []
+            for key, ent in vault.items():
+                if not isinstance(ent, dict):
+                    continue
+                if target_uid:
+                    if key != target_uid:
+                        continue
+                else:
+                    if not ent.get("enabled", True):
+                        continue
+                at = str(ent.get("access_token") or "").strip()
+                rt = str(ent.get("refresh_token") or "").strip()
+                if not at and not rt:
+                    continue
+                selected_keys.append(key)
+                safe_note = (
+                    CONTROL_CHAR_RE.sub("", str(ent.get("remark") or ent.get("nickname") or mask_intl_uid(key)))
+                    .replace("|", "_")
+                    .replace("&", "_")
+                    .strip()
+                    or mask_intl_uid(key)
+                )
+                env_lines.append(f"{safe_note}|{at}|{key}|{rt}")
+                row = {"access_token": at, "refresh_token": rt}
+                if ent.get("updated"):
+                    row["updated"] = str(ent["updated"])
+                engine_store[key] = row
+
+            store_file = self.intl_state_dir / "wb_intl_tokens.json"
+            _atomic_write_json(store_file, engine_store, 0o600)
+            return selected_keys, "\n".join(env_lines)
+
+    def sync_back_from_intl_engine_state(self, selected_keys: list, account_results: dict) -> None:
+        """国际版任务结束后，把引擎续期产生的新令牌与本次运行摘要安全回写进国际版保险库。"""
+        with self._lock:
+            vault = self.load_intl_vault()
+            store_file = self.intl_state_dir / "wb_intl_tokens.json"
+            engine_store = {}
+            if store_file.exists():
+                try:
+                    raw = json.loads(store_file.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        engine_store = raw
+                except Exception:
+                    engine_store = {}
+
+            changed = False
+            run_time = now_str()
+            for key in selected_keys:
+                if key not in vault or not isinstance(vault[key], dict):
+                    continue
+                eng = engine_store.get(key)
+                if isinstance(eng, dict):
+                    new_rt = str(eng.get("refresh_token") or "").strip()
+                    new_at = str(eng.get("access_token") or "").strip()
+                    cand_at = new_at or str(vault[key].get("access_token") or "")
+                    cand_rt = new_rt or str(vault[key].get("refresh_token") or "")
+                    if (new_at or new_rt) and not validate_intl_credential_pair(cand_at, cand_rt):
+                        if new_rt and new_rt != vault[key].get("refresh_token"):
+                            vault[key]["refresh_token"] = new_rt
+                            changed = True
+                        if new_at and new_at != vault[key].get("access_token"):
+                            vault[key]["access_token"] = new_at
+                            changed = True
+                        if eng.get("updated") and eng.get("updated") != vault[key].get("updated"):
+                            vault[key]["updated"] = str(eng["updated"])
+                            changed = True
+
+                res = account_results.get(key)
+                if isinstance(res, dict):
+                    vault[key]["last_run_at"] = run_time
+                    vault[key]["last_status"] = res.get("status", "ok")
+                    vault[key]["last_message"] = res.get("message", "")
+                    if res.get("summary"):
+                        merged_summary = dict(vault[key].get("last_summary") or {})
+                        merged_summary.update(res["summary"])
+                        vault[key]["last_summary"] = merged_summary
+                    changed = True
+
+            if changed:
+                self.save_intl_vault(vault)
+
     # ---------------- 运行历史记录 ----------------
 
-    def create_run(self, trigger_type: str, mode: str, target_account: str, total_accounts: int) -> int:
+    def create_run(
+        self,
+        trigger_type: str,
+        mode: str,
+        target_account: str,
+        total_accounts: int,
+        edition: str = "cn",
+    ) -> int:
         """创建一条新的运行记录并返回记录编号。"""
+        ed = "intl" if str(edition or "").strip().lower() == "intl" else "cn"
         with self._lock:
             with self._connect() as conn:
                 cur = conn.execute(
                     """
-                    INSERT INTO runs(trigger_type, mode, target_account, status, started_at, total_accounts)
-                    VALUES (?, ?, ?, 'running', ?, ?)
+                    INSERT INTO runs(edition, trigger_type, mode, target_account, status, started_at, total_accounts)
+                    VALUES (?, ?, ?, ?, 'running', ?, ?)
                     """,
-                    (trigger_type, mode, target_account, now_str(), int(total_accounts)),
+                    (ed, trigger_type, mode, target_account, now_str(), int(total_accounts)),
                 )
                 return int(cur.lastrowid)
 
@@ -2307,25 +3190,47 @@ class PanelStore:
                 )
                 return int(cur.rowcount)
 
-    def list_runs(self, limit: int = 30) -> list:
-        """查询最近运行记录列表（不含大段日志正文）。"""
+    def list_runs(self, limit: int = 30, edition: str = "") -> list:
+        """查询最近运行记录列表（不含大段日志正文，支持按 cn/intl 版区筛选）。"""
         limit = max(1, min(int(limit), 200))
+        ed_filter = str(edition or "").strip().lower()
         with self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, trigger_type, mode, target_account, status,
-                       started_at, finished_at, duration_sec, exit_code,
-                       total_accounts, ok_accounts, fail_accounts, summary_json
-                FROM runs
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                (limit,),
-            ).fetchall()
+            if ed_filter in ("cn", "intl"):
+                rows = conn.execute(
+                    """
+                    SELECT id, edition, trigger_type, mode, target_account, status,
+                           started_at, finished_at, duration_sec, exit_code,
+                           total_accounts, ok_accounts, fail_accounts, summary_json
+                    FROM runs
+                    WHERE edition=?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (ed_filter, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, edition, trigger_type, mode, target_account, status,
+                           started_at, finished_at, duration_sec, exit_code,
+                           total_accounts, ok_accounts, fail_accounts, summary_json
+                    FROM runs
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
         out = []
         for row in rows:
             item = dict(row)
-            item["target_masked"] = mask_phone(item["target_account"]) if item["target_account"] else "全部启用账号"
+            ed = item.get("edition") or "cn"
+            item["edition"] = ed
+            if item["target_account"]:
+                item["target_masked"] = (
+                    mask_intl_uid(item["target_account"]) if ed == "intl" else mask_phone(item["target_account"])
+                )
+            else:
+                item["target_masked"] = "全部启用国际号" if ed == "intl" else "全部启用账号"
             try:
                 item["summary"] = json.loads(item.pop("summary_json") or "{}")
             except Exception:
@@ -2340,7 +3245,14 @@ class PanelStore:
         if not row:
             return None
         item = dict(row)
-        item["target_masked"] = mask_phone(item["target_account"]) if item["target_account"] else "全部启用账号"
+        ed = item.get("edition") or "cn"
+        item["edition"] = ed
+        if item["target_account"]:
+            item["target_masked"] = (
+                mask_intl_uid(item["target_account"]) if ed == "intl" else mask_phone(item["target_account"])
+            )
+        else:
+            item["target_masked"] = "全部启用国际号" if ed == "intl" else "全部启用账号"
         try:
             item["summary"] = json.loads(item.pop("summary_json") or "{}")
         except Exception:

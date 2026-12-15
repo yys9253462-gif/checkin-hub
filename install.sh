@@ -1857,7 +1857,7 @@ def sanitize(line):
 for ln in picked:
     print("  " + sanitize(ln))
 PYEOF
-      printf '%s\n' "$raw_logs" | "$py_bin" -c "$py_sanitize" "$INSTALL_DIR/data/config.json" "$INSTALL_DIR/data/accounts_vault.json"
+      printf '%s\n' "$raw_logs" | "$py_bin" -c "$py_sanitize" "$INSTALL_DIR/data/config.json" "$INSTALL_DIR/data/accounts_vault.json" "$INSTALL_DIR/data/intl_accounts_vault.json"
     else
       printf '%s\n' "$raw_logs" | tail -n 20 | sed -E 's/eyJ[A-Za-z0-9._-]+/[已脱敏令牌]/g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[已脱敏邮箱]/g; s/^/  /'
     fi

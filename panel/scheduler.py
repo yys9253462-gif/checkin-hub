@@ -92,7 +92,22 @@ class ScheduleManager:
                 if self._last_fired.get(sid) == minute_key:
                     continue
             mode = str(item.get("mode") or "full")
-            ok, payload, status_code = self.runner.start_run(trigger_type="schedule", mode=mode, target_account="")
+            edition = str(item.get("edition") or "cn").strip().lower()
+            if edition not in ("cn", "intl"):
+                edition = "cn"
+            if edition == "intl":
+                ok, payload, status_code = self.runner.start_run(
+                    trigger_type="schedule",
+                    mode=mode,
+                    target_account="",
+                    edition="intl",
+                )
+            else:
+                ok, payload, status_code = self.runner.start_run(
+                    trigger_type="schedule",
+                    mode=mode,
+                    target_account="",
+                )
             if ok:
                 with self._lock:
                     self._last_fired[sid] = minute_key
@@ -141,6 +156,7 @@ class ScheduleManager:
                         "name": item.get("name", t_str),
                         "time": t_str,
                         "mode": item.get("mode", "full"),
+                        "edition": "intl" if str(item.get("edition") or "cn").strip().lower() == "intl" else "cn",
                         "next_at": target.astimezone(TZ_SHANGHAI).strftime("%Y-%m-%d %H:%M"),
                         "in_seconds": delta_sec,
                     },

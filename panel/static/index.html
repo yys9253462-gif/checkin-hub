@@ -30,13 +30,13 @@
         </div>
         <div>
           <h1>WorkBuddy 自动签到控制台</h1>
-          <p class="muted">国内版成长中心全自动托管 · 零容器轻量自部署</p>
+          <p class="muted">国内版与国际版双区全自动托管 · 零容器轻量自部署</p>
         </div>
       </div>
 
       <div class="login-pills">
-        <span class="micro-pill">本地单真相保险库</span>
-        <span class="micro-pill">短信在线续签</span>
+        <span class="micro-pill">双区隔离保险库</span>
+        <span class="micro-pill">短信与网页授权</span>
         <span class="micro-pill">北京时间调度</span>
       </div>
 
@@ -74,7 +74,7 @@
           </div>
           <div class="brand-text">
             <div class="brand-title">自动签到台</div>
-            <div id="sidebar-version" class="brand-sub">国内版 · 载入中</div>
+            <div id="sidebar-version" class="brand-sub">双区控制台 · 载入中</div>
           </div>
         </div>
 
@@ -221,7 +221,7 @@
 
           <article class="stat-card">
             <div class="stat-card-top">
-              <span class="stat-label">国内版引擎与资源</span>
+              <span class="stat-label">双区引擎与资源</span>
               <span class="stat-icon stat-icon-amber">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3m6-3v3M9 20v3m6-3v3M20 9h3m-3 5h3M1 9h3m-3 5h3"/></svg>
               </span>
@@ -237,25 +237,29 @@
             <div class="command-head">
               <div>
                 <h3>快捷调度指令</h3>
-                <p class="muted">单实例互斥执行，轮换后的刷新令牌自动原子写回本地保险库。</p>
+                <p id="command-edition-desc" class="muted">单实例互斥执行，轮换后的刷新令牌自动原子写回本地保险库。</p>
+              </div>
+              <div id="cmd-edition-switch" class="seg-group edition-mini-seg" role="tablist" aria-label="快捷指令版区切换">
+                <button type="button" class="seg-btn active" data-cmd-edition="cn">国内版</button>
+                <button type="button" class="seg-btn is-intl-seg" data-cmd-edition="intl">国际版</button>
               </div>
             </div>
             <div class="command-btn-row">
-              <button type="button" class="btn btn-primary" data-quick-run="full">
+              <button id="btn-quick-full" type="button" class="btn btn-primary" data-quick-run="full">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>
-                <span>立即全流程签到</span>
+                <span id="quick-full-label">立即全流程签到</span>
               </button>
-              <button type="button" class="btn btn-secondary" data-quick-run="query">
+              <button id="btn-quick-query" type="button" class="btn btn-secondary" data-quick-run="query">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-                <span>仅查询资产</span>
+                <span id="quick-query-label">仅查询资产</span>
               </button>
-              <button type="button" class="btn btn-secondary" data-quick-run="refresh">
+              <button id="btn-quick-refresh" type="button" class="btn btn-secondary" data-quick-run="refresh">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
-                <span>刷新全部令牌</span>
+                <span id="quick-refresh-label">刷新全部令牌</span>
               </button>
-              <button type="button" class="btn btn-ghost" data-quick-run="sign_retry">
+              <button id="btn-quick-extra" type="button" class="btn btn-ghost" data-quick-run="sign_retry">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4"/></svg>
-                <span>补签重试</span>
+                <span id="quick-extra-label">补签重试</span>
               </button>
             </div>
           </div>
@@ -295,6 +299,10 @@
         <div class="section-header">
           <div class="section-title-group">
             <h3>账号资产与凭据寿命</h3>
+            <div id="overview-edition-switch" class="seg-group edition-mini-seg" role="tablist" aria-label="总览账号版区切换">
+              <button type="button" class="seg-btn active" data-ov-edition="cn">国内版 <span id="ov-cnt-cn" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn is-intl-seg" data-ov-edition="intl">国际版 <span id="ov-cnt-intl" class="seg-cnt">0</span></button>
+            </div>
             <span id="overview-total-credits" class="credit-sum-chip hidden"></span>
             <span id="overview-expiring-credits" class="credit-exp-sum-chip hidden"></span>
           </div>
@@ -307,7 +315,7 @@
             </div>
             <button id="btn-goto-add-account" type="button" class="btn btn-sm btn-primary">
               <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-              <span>短信登录 / 添加账号</span>
+              <span id="btn-goto-add-account-text">短信登录 / 添加账号</span>
             </button>
           </div>
         </div>
@@ -345,23 +353,42 @@
       <!-- 面板 2：账号与凭据 -->
       <section id="tab-accounts" class="tab-panel hidden">
         <div class="card command-card">
+          <div id="accounts-edition-switch" class="edition-switch-bar" role="tablist" aria-label="账号保险库版区切换">
+            <button type="button" class="edition-tab active" data-acc-edition="cn" role="tab" aria-selected="true">
+              <span class="edition-tab-dot is-cn" aria-hidden="true"></span>
+              <span class="edition-tab-name">国内版保险库</span>
+              <span class="edition-tab-host">workbuddy.cn</span>
+              <span id="acc-tab-cnt-cn" class="edition-tab-cnt">0</span>
+            </button>
+            <button type="button" class="edition-tab is-intl" data-acc-edition="intl" role="tab" aria-selected="false">
+              <span class="edition-tab-dot is-intl" aria-hidden="true"></span>
+              <span class="edition-tab-name">国际版保险库</span>
+              <span class="edition-tab-host">workbuddy.ai</span>
+              <span id="acc-tab-cnt-intl" class="edition-tab-cnt">0</span>
+            </button>
+          </div>
+
           <div class="action-bar">
             <div class="action-bar-info">
-              <h3>国内版账号保险库</h3>
-              <p class="muted">凭据仅落盘于服务器受限目录（权限 0600），日常列表全程脱敏展示，仅在主动导出时按需生成。</p>
+              <h3 id="accounts-vault-title">国内版账号保险库</h3>
+              <p id="accounts-vault-desc" class="muted">凭据仅落盘于服务器受限目录（权限 0600），日常列表全程脱敏展示，仅在主动导出时按需生成。</p>
             </div>
             <div class="btn-group vault-hero-actions">
               <button id="btn-open-sms-modal" type="button" class="btn btn-primary btn-vault-primary">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
                 <span>短信验证码登录添加</span>
               </button>
+              <button id="btn-open-intl-oauth-modal" type="button" class="btn btn-primary btn-intl-primary hidden">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
+                <span>网页一键授权登录</span>
+              </button>
               <button id="btn-open-import-modal" type="button" class="btn btn-secondary">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                <span>导入凭据</span>
+                <span id="btn-import-label">导入凭据</span>
               </button>
               <button id="btn-open-export-modal" type="button" class="btn btn-ghost btn-vault-export">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                <span>导出凭据</span>
+                <span id="btn-export-label">导出凭据</span>
               </button>
             </div>
           </div>
@@ -428,7 +455,11 @@
             <div class="btn-group">
               <button id="btn-add-schedule" type="button" class="btn btn-secondary">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                <span>新增定时节点</span>
+                <span>新增国内版节点</span>
+              </button>
+              <button id="btn-add-intl-schedule" type="button" class="btn btn-secondary btn-intl-outline">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>新增国际版节点</span>
               </button>
               <button id="btn-reset-recommended-schedules" type="button" class="btn btn-ghost">恢复推荐三档</button>
               <button id="btn-save-scheduler" type="button" class="btn btn-primary">保存定时计划</button>
@@ -517,6 +548,72 @@
             <button id="btn-save-task-options" type="submit" class="btn btn-primary">保存任务策略</button>
           </div>
         </form>
+
+        <form id="intl-options-form" class="card stack-md" novalidate>
+          <div class="card-header">
+            <div>
+              <div class="notify-title-row">
+                <h3>国际版执行与代理策略（workbuddy.ai）</h3>
+                <span id="intl-proxy-status" class="micro-pill">当前：直连模式</span>
+              </div>
+              <p class="muted">若当前服务器无法直连国际版官网，可配置专属代理；仅作用于国际版接口与签到，绝不影响国内版。</p>
+            </div>
+            <button id="btn-probe-intl" type="button" class="btn btn-secondary btn-sm">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
+              <span>测试国际版连通性</span>
+            </button>
+          </div>
+          <div id="intl-probe-result" class="alert hidden" role="status"></div>
+          <div class="form-grid-2">
+            <label class="field">
+              <span>国际版专属代理地址（留空保留已存值）</span>
+              <div class="pwd-input-wrap">
+                <input id="intl-opt-proxy" type="password" autocomplete="off" placeholder="例如：http://127.0.0.1:7890 或 socks5h://user:pass@host:port">
+                <button type="button" class="pwd-eye-btn" data-toggle-pwd-target="intl-opt-proxy" title="显示或隐藏代理地址" aria-label="显示代理地址" aria-pressed="false">
+                  <svg class="ico ico-eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  <svg class="ico ico-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+                </button>
+              </div>
+              <label class="switch-inline intl-clear-proxy-row">
+                <input id="intl-opt-clear-proxy" type="checkbox">
+                <span>保存时清空已存代理并切换回直连模式</span>
+              </label>
+            </label>
+            <label class="field">
+              <span>单次任务超时上限（分钟，5–120）</span>
+              <input id="intl-opt-timeout" type="number" min="5" max="120" value="30" required>
+            </label>
+            <label class="field form-span-full">
+              <span>自定义保活模型列表（留空自动探测免费模型）</span>
+              <input id="intl-opt-models" type="text" maxlength="300" placeholder="例如：glm-5.0-ioa,minimax-m2.5-ioa（英文逗号分隔）">
+            </label>
+          </div>
+          <div class="switch-card-grid">
+            <label class="toggle-card">
+              <div class="toggle-card-copy">
+                <strong>跳过每日会话保活</strong>
+                <span class="muted">关闭轻量对话保活，仅执行活跃上报、任务探测与积分查询</span>
+              </div>
+              <span class="toggle-switch">
+                <input id="intl-opt-no-keepalive" type="checkbox">
+                <span class="toggle-track"></span>
+              </span>
+            </label>
+            <label class="toggle-card">
+              <div class="toggle-card-copy">
+                <strong>跳过任务与等级端点探测</strong>
+                <span class="muted">仅刷新令牌、上报活跃并查询积分余额与到期批次</span>
+              </div>
+              <span class="toggle-switch">
+                <input id="intl-opt-no-tasks" type="checkbox">
+                <span class="toggle-track"></span>
+              </span>
+            </label>
+          </div>
+          <div>
+            <button id="btn-save-intl-options" type="submit" class="btn btn-primary">保存国际版策略</button>
+          </div>
+        </form>
       </section>
 
       <!-- 面板 4：执行日志 -->
@@ -529,6 +626,11 @@
                 <button id="btn-clear-runs" type="button" class="btn btn-xs btn-ghost">清空历史</button>
                 <button id="btn-reload-runs" type="button" class="btn btn-xs btn-ghost">刷新</button>
               </div>
+            </div>
+            <div id="runs-edition-filters" class="seg-group runs-edition-bar" role="tablist" aria-label="执行历史版区筛选">
+              <button type="button" class="seg-btn active" data-runs-edition="all">全部</button>
+              <button type="button" class="seg-btn" data-runs-edition="cn">国内版</button>
+              <button type="button" class="seg-btn is-intl-seg" data-runs-edition="intl">国际版</button>
             </div>
             <div id="runs-sidebar-list" class="runs-list"></div>
           </div>
@@ -634,8 +736,8 @@
         <div class="card stack-md">
           <div class="card-header">
             <div>
-              <h3>上游国内版签到引擎</h3>
-              <p class="muted">底层源自开源项目 L0NE-6/WorkBuddy-Daily（MIT 协议），更新前经语法与关键入口双重门禁校验。</p>
+              <h3>上游国内版与国际版双签到引擎</h3>
+              <p class="muted">底层源自开源项目 L0NE-6/WorkBuddy-Daily（MIT 协议），同步拉取国内版与国际版双引擎并经双重门禁原子更新。</p>
             </div>
           </div>
           <div id="engine-info-box" class="engine-meta-grid"></div>
@@ -740,7 +842,7 @@
       <div class="modal-header">
         <div>
           <h3 id="modal-import-title">全格式导入账号凭据</h3>
-          <p class="muted">支持文件上传或直接粘贴，自动识别多种格式并拦截加密信封与异常令牌</p>
+          <p id="modal-import-subtitle" class="muted">支持文件上传或直接粘贴，自动识别多种格式并拦截加密信封与异常令牌</p>
         </div>
         <button type="button" class="btn-close" data-close-modal="modal-import" aria-label="关闭">×</button>
       </div>
@@ -760,7 +862,7 @@
           </div>
         </div>
 
-        <div class="format-chip-row" aria-label="支持的导入格式">
+        <div id="import-format-chips" class="format-chip-row" aria-label="支持的导入格式">
           <span class="format-chip">手机号:AT:RT</span>
           <span class="format-chip">WORKBUDDY_REFRESH_TOKEN</span>
           <span class="format-chip">JSON / 保险库</span>
@@ -815,7 +917,7 @@
       <div class="modal-header">
         <div>
           <h3 id="modal-export-title">导出账号凭据（多格式）</h3>
-          <p class="muted">按需生成标准文件或复制文本，适配跨机迁移、上游脚本与表格备份</p>
+          <p id="modal-export-subtitle" class="muted">按需生成标准文件或复制文本，适配跨机迁移、上游脚本与表格备份</p>
         </div>
         <button type="button" class="btn-close" data-close-modal="modal-export" aria-label="关闭">×</button>
       </div>
@@ -847,7 +949,7 @@
           <pre id="export-sample-code" class="export-sample-code"></pre>
         </div>
 
-        <div class="export-checks">
+        <div id="export-checks-wrap" class="export-checks">
           <label class="switch-inline">
             <input id="export-rt-only" type="checkbox">
             <span>仅导出刷新令牌（RT），不含访问令牌（AT）</span>
@@ -899,6 +1001,58 @@
           <button id="btn-remark-submit" type="submit" class="btn btn-primary">保存备注</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：国际版网页一键设备授权登录 -->
+  <div id="modal-intl-oauth" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-intl-oauth-title">
+    <div class="modal-card" tabindex="-1">
+      <div class="modal-header">
+        <div>
+          <h3 id="modal-intl-oauth-title">网页一键授权登录（国际版）</h3>
+          <p class="muted">生成官方设备授权链接，使用 Google / GitHub / X 确认后自动获取约 1 年长效刷新令牌</p>
+        </div>
+        <button type="button" class="btn-close" data-close-modal="modal-intl-oauth" aria-label="关闭">×</button>
+      </div>
+      <div class="stack-md">
+        <label class="field">
+          <span>账号备注（可选，留空默认使用国际版昵称）</span>
+          <input id="intl-oauth-remark" type="text" maxlength="40" placeholder="例如：国际主力号 / 谷歌号">
+        </label>
+
+        <div id="intl-oauth-step1" class="intl-oauth-panel">
+          <p class="muted">点击下方按钮向 <code>workbuddy.ai</code> 申请一次性授权会话；若当前服务器位于大陆机房，建议先在「定时与策略」中配置国际版代理。</p>
+          <button id="btn-intl-oauth-start" type="button" class="btn btn-primary btn-intl-primary btn-block">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
+            <span>生成官方授权链接</span>
+          </button>
+        </div>
+
+        <div id="intl-oauth-step2" class="intl-oauth-panel hidden">
+          <ol class="intl-oauth-steps">
+            <li>点击下方「打开官方授权页」，在新标签页登录国际版账号并点击确认授权。</li>
+            <li>授权完成后无需手动复制令牌，回到本窗口即可自动完成加密入库。</li>
+          </ol>
+          <div class="intl-oauth-actions">
+            <a id="intl-oauth-open-link" class="btn btn-primary btn-intl-primary" href="#" target="_blank" rel="noopener noreferrer">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+              <span>打开官方授权页</span>
+            </a>
+            <button id="btn-intl-oauth-copy" type="button" class="btn btn-secondary">复制链接</button>
+            <button id="btn-intl-oauth-regen" type="button" class="btn btn-ghost">重新生成</button>
+          </div>
+          <div id="intl-oauth-poll-box" class="intl-poll-status" role="status">
+            <span class="pulse-dot"></span>
+            <span id="intl-oauth-poll-text">正在等待你在浏览器中完成授权确认...</span>
+            <span id="intl-oauth-poll-timer" class="intl-poll-timer">10:00</span>
+          </div>
+        </div>
+
+        <div id="intl-oauth-feedback" class="alert hidden" role="alert"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-intl-oauth">关闭窗口</button>
+        </div>
+      </div>
     </div>
   </div>
 

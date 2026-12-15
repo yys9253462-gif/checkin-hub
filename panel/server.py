@@ -16,16 +16,26 @@ from pathlib import Path
 
 from . import PANEL_VERSION
 from .auth import AuthManager, verify_password
+from .intl_login_client import (
+    poll_intl_device_login,
+    probe_intl_connectivity,
+    refresh_intl_token,
+    start_intl_device_login,
+)
 from .login_client import login_with_sms, send_sms_code, verify_and_refresh_token
 from .runner import RunManager, send_direct_test_notification
 from .scheduler import ScheduleManager
 from .storage import (
     CREDENTIAL_EXPORT_FORMATS,
+    INTL_EXPORT_FORMATS,
     PanelStore,
+    clean_points_number,
     inspect_token_meta,
+    mask_intl_uid,
     mask_phone,
     now_str,
     parse_credential_payload,
+    parse_intl_credential_payload,
 )
 
 MAX_BODY_BYTES = 1024 * 1024 * 2  # 单次请求体上限 2 MB（兼容大批量账号凭据导入）
@@ -115,6 +125,35 @@ class PanelApp:
         self.scheduler = ScheduleManager(self.store, self.runner)
         self.static_dir = Path(static_dir).resolve() if static_dir else (Path(__file__).resolve().parent / "static")
         self.trusted_proxies = _load_trusted_proxies()
+        self._intl_oauth_lock = threading.Lock()
+        self._intl_oauth_states = {}
+
+    def register_intl_oauth_state(self, state_token: str) -> None:
+        now_m = time.monotonic()
+        with self._intl_oauth_lock:
+            expired = [k for k, ts in self._intl_oauth_states.items() if now_m - ts > 660.0]
+            for k in expired:
+                self._intl_oauth_states.pop(k, None)
+            self._intl_oauth_states[state_token] = now_m
+
+    def has_valid_intl_oauth_state(self, state_token: str) -> bool:
+        now_m = time.monotonic()
+        with self._intl_oauth_lock:
+            ts = self._intl_oauth_states.get(state_token)
+            if ts is None:
+                return False
+            if now_m - ts > 660.0:
+                self._intl_oauth_states.pop(state_token, None)
+                return False
+            return True
+
+    def consume_intl_oauth_state(self, state_token: str) -> None:
+        with self._intl_oauth_lock:
+            self._intl_oauth_states.pop(state_token, None)
+
+    def get_intl_proxy(self) -> str:
+        cfg = self.store.load_config()
+        return str((cfg.get("intl_options") or {}).get("proxy") or "").strip()
 
     def uptime_seconds(self) -> int:
         return int(time.monotonic() - self.started_monotonic)
@@ -376,31 +415,45 @@ def make_handler(app: PanelApp):
 
             if path == "/api/overview":
                 accounts = app.store.list_accounts_public()
+                intl_accounts = app.store.list_intl_accounts_public()
                 runs = app.store.list_runs(limit=15)
-                healthy_cnt = sum(1 for a in accounts if a["health"] == "healthy")
-                expiring_cnt = sum(1 for a in accounts if a["health"] == "expiring")
-                expired_cnt = sum(1 for a in accounts if a["health"] == "expired")
-                paused_cnt = sum(1 for a in accounts if a["health"] == "paused")
-                enabled_cnt = sum(1 for a in accounts if a["enabled"])
-                total_credits = 0.0
-                expiring_soon_credits = 0.0
-                expiring_soon_accounts = 0
-                nearest_credit_dates = []
-                for acc in accounts:
-                    sm = acc.get("last_summary") or {}
-                    c_num = sm.get("credits_num")
-                    if isinstance(c_num, (int, float)) and c_num > 0:
-                        total_credits += float(c_num)
-                    ed = sm.get("credits_expiry_detail") if isinstance(sm.get("credits_expiry_detail"), dict) else {}
-                    soon_pts = ed.get("soon_points")
-                    if isinstance(soon_pts, (int, float)) and soon_pts > 0:
-                        expiring_soon_credits += float(soon_pts)
-                        expiring_soon_accounts += 1
-                    nd = str(ed.get("nearest_full_date") or "")
-                    n_left = ed.get("nearest_days_left")
-                    if nd and (n_left is None or n_left >= 0):
-                        nearest_credit_dates.append(nd)
-                from .storage import clean_points_number
+
+                def _calc_stats(acc_list):
+                    h_cnt = sum(1 for a in acc_list if a["health"] == "healthy")
+                    ex_cnt = sum(1 for a in acc_list if a["health"] == "expiring")
+                    ed_cnt = sum(1 for a in acc_list if a["health"] == "expired")
+                    p_cnt = sum(1 for a in acc_list if a["health"] == "paused")
+                    en_cnt = sum(1 for a in acc_list if a["enabled"])
+                    tot_c = 0.0
+                    soon_c = 0.0
+                    soon_a = 0
+                    nd_list = []
+                    for acc in acc_list:
+                        sm = acc.get("last_summary") or {}
+                        c_num = sm.get("credits_num")
+                        if isinstance(c_num, (int, float)) and c_num > 0:
+                            tot_c += float(c_num)
+                        ed = sm.get("credits_expiry_detail") if isinstance(sm.get("credits_expiry_detail"), dict) else {}
+                        soon_pts = ed.get("soon_points")
+                        if isinstance(soon_pts, (int, float)) and soon_pts > 0:
+                            soon_c += float(soon_pts)
+                            soon_a += 1
+                        nd = str(ed.get("nearest_full_date") or "")
+                        n_left = ed.get("nearest_days_left")
+                        if nd and (n_left is None or n_left >= 0):
+                            nd_list.append(nd)
+                    return {
+                        "total_accounts": len(acc_list),
+                        "enabled_accounts": en_cnt,
+                        "healthy_accounts": h_cnt,
+                        "expiring_accounts": ex_cnt,
+                        "expired_accounts": ed_cnt,
+                        "paused_accounts": p_cnt,
+                        "total_credits": clean_points_number(tot_c),
+                        "expiring_soon_credits": clean_points_number(soon_c),
+                        "expiring_soon_accounts": soon_a,
+                        "nearest_credit_expiry_date": min(nd_list) if nd_list else "",
+                    }
 
                 pub_cfg = app.store.get_public_config()
                 sch_info = app.scheduler.get_next_run_info()
@@ -413,19 +466,10 @@ def make_handler(app: PanelApp):
                         "uptime_sec": app.uptime_seconds(),
                         "rss_mb": _read_process_rss_mb(),
                         "disk_usage_kb": app.store.get_disk_usage_kb(),
-                        "stats": {
-                            "total_accounts": len(accounts),
-                            "enabled_accounts": enabled_cnt,
-                            "healthy_accounts": healthy_cnt,
-                            "expiring_accounts": expiring_cnt,
-                            "expired_accounts": expired_cnt,
-                            "paused_accounts": paused_cnt,
-                            "total_credits": clean_points_number(total_credits),
-                            "expiring_soon_credits": clean_points_number(expiring_soon_credits),
-                            "expiring_soon_accounts": expiring_soon_accounts,
-                            "nearest_credit_expiry_date": min(nearest_credit_dates) if nearest_credit_dates else "",
-                        },
+                        "stats": _calc_stats(accounts),
+                        "intl_stats": _calc_stats(intl_accounts),
                         "accounts": accounts,
+                        "intl_accounts": intl_accounts,
                         "active_run": app.runner.get_active_state(),
                         "scheduler": sch_info,
                         "recent_runs": runs,
@@ -503,6 +547,18 @@ def make_handler(app: PanelApp):
                 self._send_json(HTTPStatus.OK, {"ok": True, "accounts": app.store.list_accounts_public()})
                 return
 
+            if path == "/api/intl/accounts":
+                self._send_json(HTTPStatus.OK, {"ok": True, "accounts": app.store.list_intl_accounts_public()})
+                return
+
+            if path == "/api/intl/accounts/export-formats":
+                formats = [
+                    {"id": k, "label": v["label"], "ext": v["ext"], "desc": v["desc"]}
+                    for k, v in INTL_EXPORT_FORMATS.items()
+                ]
+                self._send_json(HTTPStatus.OK, {"ok": True, "formats": formats})
+                return
+
             if path == "/api/accounts/export-formats":
                 formats = [
                     {
@@ -521,12 +577,17 @@ def make_handler(app: PanelApp):
                 if qerr:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": qerr})
                     return
+                ed_vals = query.get("edition") or [""]
+                ed_filter = str(ed_vals[0] or "").strip().lower()
+                if ed_filter and ed_filter not in ("all", "cn", "intl"):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "版区筛选参数无效"})
+                    return
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "ok": True,
                         "active_run": app.runner.get_active_state(),
-                        "runs": app.store.list_runs(limit=limit),
+                        "runs": app.store.list_runs(limit=limit, edition="" if ed_filter == "all" else ed_filter),
                     },
                 )
                 return
@@ -920,10 +981,286 @@ def make_handler(app: PanelApp):
                 self._send_json(HTTPStatus.OK, {"ok": True, "message": "单账号令牌已刷新并保存", "account": acc})
                 return
 
+            if path == "/api/intl/auth/start":
+                res = start_intl_device_login(proxy=app.get_intl_proxy())
+                if res.get("ok") and res.get("state"):
+                    app.register_intl_oauth_state(res["state"])
+                self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+                return
+
+            if path == "/api/intl/auth/poll":
+                state_tok = str(body.get("state") or "").strip()
+                remark = str(body.get("remark") or "").strip()
+                if not state_tok or not app.has_valid_intl_oauth_state(state_tok):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "status": "error", "message": "授权会话不存在或已超时，请重新生成授权链接"},
+                    )
+                    return
+                res = poll_intl_device_login(state_tok, proxy=app.get_intl_proxy())
+                if res.get("status") == "done":
+                    app.consume_intl_oauth_state(state_tok)
+                    try:
+                        acc = app.store.upsert_intl_account(
+                            uid=res.get("uid", ""),
+                            access_token=res.get("access_token", ""),
+                            refresh_token=res.get("refresh_token", ""),
+                            remark=remark or res.get("nickname", ""),
+                            nickname=res.get("nickname", ""),
+                            enabled=True,
+                            source="oauth",
+                        )
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "status": "error", "message": str(exc)})
+                        return
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "status": "done",
+                            "message": f"国际版账号 {acc['display_name']} 授权成功并已加密入库",
+                            "account": acc,
+                        },
+                    )
+                    return
+                if res.get("status") == "error":
+                    app.consume_intl_oauth_state(state_tok)
+                    self._send_json(HTTPStatus.BAD_REQUEST, res)
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/intl/probe":
+                force_direct = bool(body.get("force_direct", False))
+                raw_probe_proxy = str(body.get("proxy") or "").strip() if "proxy" in body else ""
+                use_proxy = "" if force_direct else (raw_probe_proxy or app.get_intl_proxy())
+                if use_proxy:
+                    from .storage import _validate_proxy_url
+                    try:
+                        _validate_proxy_url(use_proxy, "国际版代理地址")
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": str(exc)})
+                        return
+                res = probe_intl_connectivity(proxy=use_proxy)
+                self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY, res)
+                return
+
+            if path == "/api/intl/accounts/import":
+                raw_text = str(body.get("raw_text") or "")
+                filename = str(body.get("filename") or "")
+                default_remark = str(body.get("remark") or "")
+                dry_run = bool(body.get("dry_run", False))
+                conflict_mode = str(body.get("conflict_mode") or "merge").strip().lower()
+                if conflict_mode not in ("merge", "skip"):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "重复账号处理策略仅支持 merge 或 skip"})
+                    return
+                parsed_payload = parse_intl_credential_payload(raw_text, default_remark=default_remark, filename=filename)
+                items = parsed_payload["items"]
+                errors = list(parsed_payload["errors"])
+                detected_format = parsed_payload["detected_format"]
+                duplicate_count = parsed_payload["duplicate_count"]
+
+                if not items:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {
+                            "ok": False,
+                            "detected_format": detected_format,
+                            "message": "未识别到可导入的国际版有效凭据",
+                            "errors": errors or ["请核对粘贴内容是否为国际版格式（备注|AT|uid|RT / JSON / CSV / YAML）"],
+                        },
+                    )
+                    return
+
+                existing_vault = app.store.load_intl_vault()
+                if dry_run:
+                    preview_rows = []
+                    create_cnt = update_cnt = skip_cnt = 0
+                    for item in items:
+                        uid_k = item["uid"]
+                        existed = uid_k in existing_vault
+                        if existed and conflict_mode == "skip":
+                            action = "skip"
+                            skip_cnt += 1
+                        elif existed:
+                            action = "update"
+                            update_cnt += 1
+                        else:
+                            action = "create"
+                            create_cnt += 1
+                        at_m = inspect_token_meta(item["access_token"])
+                        rt_m = inspect_token_meta(item["refresh_token"])
+                        preview_rows.append(
+                            {
+                                "masked_phone": mask_intl_uid(uid_k),
+                                "remark": item["remark"] or item["nickname"],
+                                "action": action,
+                                "has_at": bool(item["access_token"]),
+                                "has_rt": bool(item["refresh_token"]),
+                                "at_exp": at_m["exp_str"] if at_m["present"] else "",
+                                "rt_exp": rt_m["exp_str"] if rt_m["present"] else "",
+                                "enabled": item["enabled"],
+                            }
+                        )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "dry_run": True,
+                            "detected_format": detected_format,
+                            "valid_count": len(items),
+                            "create_count": create_cnt,
+                            "update_count": update_cnt,
+                            "skip_count": skip_cnt,
+                            "duplicate_count": duplicate_count,
+                            "preview": preview_rows,
+                            "errors": errors,
+                        },
+                    )
+                    return
+
+                saved = []
+                created_count = updated_count = skipped_count = 0
+                for item in items:
+                    uid_k = item["uid"]
+                    existed = uid_k in existing_vault
+                    if existed and conflict_mode == "skip":
+                        skipped_count += 1
+                        continue
+                    try:
+                        acc = app.store.upsert_intl_account(
+                            uid=uid_k,
+                            access_token=item["access_token"],
+                            refresh_token=item["refresh_token"],
+                            remark=item["remark"],
+                            nickname=item["nickname"],
+                            enabled=True if item["enabled"] is None else bool(item["enabled"]),
+                            source="import",
+                            explicit_enabled=item["enabled"],
+                        )
+                        saved.append(acc)
+                        if existed:
+                            updated_count += 1
+                        else:
+                            created_count += 1
+                    except ValueError as exc:
+                        errors.append(f"{mask_intl_uid(uid_k)}：{exc}")
+
+                parts_msg = [f"识别为「{detected_format}」"]
+                if created_count:
+                    parts_msg.append(f"新增 {created_count} 个")
+                if updated_count:
+                    parts_msg.append(f"更新 {updated_count} 个")
+                if skipped_count:
+                    parts_msg.append(f"跳过已有 {skipped_count} 个")
+                if duplicate_count:
+                    parts_msg.append(f"批内去重 {duplicate_count} 条")
+                if errors:
+                    parts_msg.append(f"另有 {len(errors)} 条被拦截")
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "detected_format": detected_format,
+                        "message": "，".join(parts_msg),
+                        "imported": saved,
+                        "created_count": created_count,
+                        "updated_count": updated_count,
+                        "skipped_count": skipped_count,
+                        "duplicate_count": duplicate_count,
+                        "errors": errors,
+                    },
+                )
+                return
+
+            if path == "/api/intl/accounts/export":
+                fmt = str(body.get("format") or "intl_lines").strip().lower()
+                scope = str(body.get("scope") or "all").strip().lower()
+                account_ids = body.get("account_ids")
+                download = bool(body.get("download", False))
+                try:
+                    exported = app.store.export_intl_accounts_credentials(
+                        fmt=fmt,
+                        scope=scope,
+                        account_ids=account_ids,
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": str(exc)})
+                    return
+
+                if download:
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        exported["download_bytes"],
+                        exported["mime"],
+                        extra_headers=[
+                            ("Content-Disposition", f'attachment; filename="{exported["filename"]}"'),
+                            ("Pragma", "no-cache"),
+                        ],
+                        no_store=True,
+                        with_csp=False,
+                    )
+                    return
+
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "format": exported["format"],
+                        "format_label": exported["format_label"],
+                        "filename": exported["filename"],
+                        "mime": exported["mime"],
+                        "count": exported["count"],
+                        "content": exported["content"],
+                    },
+                    extra_headers=[("Pragma", "no-cache")],
+                )
+                return
+
+            if path.startswith("/api/intl/accounts/") and path.endswith("/refresh"):
+                uid_id = _parse_single_account_id(path, "/api/intl/accounts/", "/refresh")
+                if not uid_id:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "国际版账号标识无效"})
+                    return
+                vault = app.store.load_intl_vault()
+                ent = vault.get(uid_id)
+                if not ent:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "国际版账号不存在"})
+                    return
+                ref = refresh_intl_token(
+                    ent.get("refresh_token", ""),
+                    ent.get("access_token", ""),
+                    proxy=app.get_intl_proxy(),
+                )
+                if not ref["ok"]:
+                    self._send_json(HTTPStatus.BAD_REQUEST, ref)
+                    return
+                try:
+                    acc = app.store.upsert_intl_account(
+                        uid=uid_id,
+                        access_token=ref["access_token"],
+                        refresh_token=ref["refresh_token"],
+                        remark=ent.get("remark", ""),
+                        nickname=ent.get("nickname", ""),
+                        enabled=ent.get("enabled", True),
+                        source=ent.get("source", "oauth"),
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "message": "国际版单账号令牌已刷新并保存", "account": acc})
+                return
+
             if path == "/api/runs/start":
                 mode = str(body.get("mode") or "full").strip()
                 target = str(body.get("target_account") or "").strip()
-                ok, payload, run_code = app.runner.start_run(trigger_type="manual", mode=mode, target_account=target)
+                edition = str(body.get("edition") or "cn").strip().lower()
+                ok, payload, run_code = app.runner.start_run(
+                    trigger_type="manual",
+                    mode=mode,
+                    target_account=target,
+                    edition=edition,
+                )
                 self._send_json(run_code, {"ok": ok, **payload})
                 return
 
@@ -1016,6 +1353,10 @@ def make_handler(app: PanelApp):
                     res = app.store.update_task_options(body)
                     self._send_json(HTTPStatus.OK, {"ok": True, "message": "任务策略参数已保存", "task_options": res})
                     return
+                if path == "/api/config/intl-options":
+                    res = app.store.update_intl_options(body)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "message": "国际版执行与代理策略已保存", "intl_options": res})
+                    return
                 if path == "/api/config/notify":
                     res = app.store.update_notify_config(body)
                     self._send_json(HTTPStatus.OK, {"ok": True, "message": "推送告警配置已保存", "notify": res})
@@ -1033,6 +1374,25 @@ def make_handler(app: PanelApp):
             body, err, code = self._read_json_body()
             if err:
                 self._send_json(code, {"ok": False, "message": err})
+                return
+            if path.startswith("/api/intl/accounts/"):
+                uid_id = _parse_single_account_id(path, "/api/intl/accounts/")
+                if not uid_id:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "国际版账号标识无效"})
+                    return
+                enabled_val = None
+                if "enabled" in body:
+                    if not isinstance(body.get("enabled"), bool):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "启用状态字段须为布尔值"})
+                        return
+                    enabled_val = body.get("enabled")
+                remark_val = body.get("remark") if "remark" in body else None
+                try:
+                    acc = app.store.set_intl_account_meta(uid_id, enabled=enabled_val, remark=remark_val)
+                except KeyError:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "国际版账号不存在"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "message": "国际版账号配置已更新", "account": acc})
                 return
             if path.startswith("/api/accounts/"):
                 account_id = _parse_single_account_id(path, "/api/accounts/")
@@ -1064,6 +1424,17 @@ def make_handler(app: PanelApp):
                 return
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path
+            if path.startswith("/api/intl/accounts/"):
+                uid_id = _parse_single_account_id(path, "/api/intl/accounts/")
+                if not uid_id:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "国际版账号标识无效"})
+                    return
+                removed = app.store.delete_intl_account(uid_id)
+                if not removed:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "国际版账号不存在"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "message": "国际版账号已删除"})
+                return
             if path.startswith("/api/accounts/"):
                 account_id = _parse_single_account_id(path, "/api/accounts/")
                 if not account_id:

@@ -2181,3 +2181,494 @@ def test_parse_output_and_overview_expose_monthly_only_and_expiring_stats(tmp_pa
 
     _title, report_body = build_run_telegram_report("full", parsed, 5.2)
     assert "月包清零 500 分" in report_body
+
+
+# ---------------- 国际版（workbuddy.ai）双区整合全链路测试 ----------------
+
+
+def make_fake_intl_jwt(
+    sub: str = "intl-uid-10001",
+    exp_offset_days: int = 30,
+    tag: str = "intl",
+) -> str:
+    """构造测试专用的国际版三段式假令牌（签发域为 workbuddy.ai）。"""
+    return make_fake_jwt(
+        typ="Bearer",
+        iss="https://www.workbuddy.ai/auth",
+        user=sub,
+        exp_offset_days=exp_offset_days,
+        tag=f"intl-{tag}",
+        sub=sub,
+    )
+
+
+def test_intl_credential_validation_blocks_cn_leak_and_bad_tokens():
+    from panel.storage import validate_intl_credential_pair
+
+    cn_at = make_fake_jwt(typ="Bearer", iss="https://copilot.tencent.com/auth/realms/copilot", user="13800000001")
+    cn_rt = make_fake_jwt(typ="Offline", iss="https://www.workbuddy.cn/auth/realms/copilot", user="13800000001")
+    errs_cn = validate_intl_credential_pair(cn_at, cn_rt)
+    assert errs_cn and any("国内版" in e for e in errs_cn)
+
+    errs_empty = validate_intl_credential_pair("", "")
+    assert errs_empty and any("不能同时为空" in e for e in errs_empty)
+
+    errs_short = validate_intl_credential_pair("short", "tiny")
+    assert errs_short
+
+    errs_ctrl = validate_intl_credential_pair("fake-intl-access-token\ninjected-line", "")
+    assert errs_ctrl and any("非法空白" in e for e in errs_ctrl)
+
+    # 跨账号混配 AT / RT 必须被拦截
+    at_a = make_fake_intl_jwt(sub="intl-user-a", exp_offset_days=20, tag="a")
+    rt_b = make_fake_intl_jwt(sub="intl-user-b", exp_offset_days=360, tag="b")
+    errs_mismatch = validate_intl_credential_pair(at_a, rt_b)
+    assert errs_mismatch and any("不一致" in e for e in errs_mismatch)
+
+    intl_at = make_fake_intl_jwt(sub="intl-user-alpha", exp_offset_days=20, tag="at")
+    intl_rt = make_fake_intl_jwt(sub="intl-user-alpha", exp_offset_days=360, tag="rt")
+    assert validate_intl_credential_pair(intl_at, intl_rt) == []
+    # 国际版也允许非 JWT 形式的长令牌
+    assert validate_intl_credential_pair("wb_intl_opaque_access_token_test_only_0001", "wb_intl_opaque_refresh_token_test_only_0002") == []
+
+
+def test_intl_payload_parse_and_all_six_export_formats_roundtrip(tmp_path):
+    from panel.storage import (
+        INTL_EXPORT_FORMATS,
+        parse_intl_credential_payload,
+    )
+
+    store = PanelStore(tmp_path)
+    # 先存一个国内版账号，验证与国际版物理隔离
+    cn_at = make_fake_jwt(typ="Bearer", user="13900001111", tag="cn1")
+    cn_rt = make_fake_jwt(typ="Offline", user="13900001111", tag="cn1r")
+    store.upsert_account("13900001111", cn_at, cn_rt, remark="国内老账号")
+
+    at1 = make_fake_intl_jwt(sub="uid_alpha_9001", exp_offset_days=25, tag="a1")
+    rt1 = make_fake_intl_jwt(sub="uid_alpha_9001", exp_offset_days=360, tag="r1")
+    at2 = make_fake_intl_jwt(sub="uid_beta_9002", exp_offset_days=25, tag="a2")
+    rt2 = make_fake_intl_jwt(sub="uid_beta_9002", exp_offset_days=360, tag="r2")
+
+    raw_env = f'WORKBUDDY_INTL_TOKENS="谷歌主力|{at1}|uid_alpha_9001|{rt1}&备用号|{at2}|uid_beta_9002|{rt2}"'
+    parsed = parse_intl_credential_payload(raw_env)
+    assert len(parsed["items"]) == 2
+    assert parsed["errors"] == []
+
+    for it in parsed["items"]:
+        store.upsert_intl_account(
+            uid=it["uid"],
+            access_token=it["access_token"],
+            refresh_token=it["refresh_token"],
+            remark=it["remark"],
+            nickname=it["nickname"],
+            enabled=True,
+        )
+
+    assert len(store.list_accounts_public()) == 1
+    assert len(store.list_intl_accounts_public()) == 2
+    assert store.intl_vault_path.exists()
+    assert store.vault_path != store.intl_vault_path
+
+    # 逐一验证 6 种国际版导出格式均能无损再次解析回 2 条有效国际版账号
+    for fmt in INTL_EXPORT_FORMATS:
+        exported = store.export_intl_accounts_credentials(fmt=fmt, scope="all")
+        assert exported["count"] == 2
+        assert exported["content"].strip()
+        reparsed = parse_intl_credential_payload(exported["content"], filename=exported["filename"])
+        assert len(reparsed["items"]) == 2, f"格式 {fmt} 往返解析条数异常: {reparsed}"
+        assert {x["uid"] for x in reparsed["items"]} == {"uid_alpha_9001", "uid_beta_9002"}
+
+
+def test_sqlite_legacy_runs_table_auto_migrates_edition_column(tmp_path):
+    import sqlite3
+
+    db_path = tmp_path / "panel.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trigger_type TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                target_account TEXT DEFAULT '',
+                status TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                finished_at TEXT DEFAULT '',
+                duration_sec REAL DEFAULT 0,
+                exit_code INTEGER DEFAULT 0,
+                total_accounts INTEGER DEFAULT 0,
+                ok_accounts INTEGER DEFAULT 0,
+                fail_accounts INTEGER DEFAULT 0,
+                summary_json TEXT DEFAULT '{}',
+                log_text TEXT DEFAULT ''
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO runs (trigger_type, mode, target_account, status, started_at) VALUES (?, ?, ?, ?, ?)",
+            ("manual", "full", "", "success", "2026-12-01 08:00:00"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    store = PanelStore(tmp_path)
+    old_runs = store.list_runs(limit=10)
+    assert len(old_runs) == 1
+    assert old_runs[0]["edition"] == "cn"
+
+    intl_run_id = store.create_run("manual", "full", "全部国际版账号", 1, edition="intl")
+    assert intl_run_id > old_runs[0]["id"]
+    assert len(store.list_runs(limit=10, edition="intl")) == 1
+    assert len(store.list_runs(limit=10, edition="cn")) == 1
+    assert store.get_run_detail(intl_run_id)["edition"] == "intl"
+
+
+def test_intl_options_and_dual_edition_scheduler_validation(tmp_path):
+    store = PanelStore(tmp_path)
+    res1 = store.update_intl_options(
+        {
+            "proxy": "http://fakeuser:fakepass@127.0.0.1:7890",
+            "models": "glm-5.0-ioa,minimax-m2.5-ioa",
+            "no_keepalive": True,
+            "no_tasks": False,
+            "run_timeout_minutes": 40,
+        }
+    )
+    assert res1["proxy_configured"] is True
+    assert "fakepass" not in res1["proxy_preview"]
+    assert res1["no_keepalive"] is True
+    assert res1["run_timeout_minutes"] == 40
+
+    # 留空 proxy 时必须保留已存代理
+    res2 = store.update_intl_options({"models": "glm-5.0-ioa", "run_timeout_minutes": 35})
+    assert res2["proxy_configured"] is True
+    assert store.load_config()["intl_options"]["proxy"] == "http://fakeuser:fakepass@127.0.0.1:7890"
+
+    # clear_proxy=True 必须清空代理
+    res3 = store.update_intl_options({"clear_proxy": True, "run_timeout_minutes": 30})
+    assert res3["proxy_configured"] is False
+    assert store.load_config()["intl_options"]["proxy"] == ""
+
+    # 非法模式跨区必须被拦
+    with pytest.raises(ValueError):
+        store.update_scheduler_config(
+            True, [{"id": "s1", "name": "错配", "time": "08:00", "edition": "intl", "mode": "sign_retry", "enabled": True}]
+        )
+    with pytest.raises(ValueError):
+        store.update_scheduler_config(
+            True, [{"id": "s2", "name": "错配", "time": "08:00", "edition": "cn", "mode": "report_only", "enabled": True}]
+        )
+
+    store.update_scheduler_config(
+        True,
+        [
+            {"id": "s-cn", "name": "国内晨签", "time": "07:00", "edition": "cn", "mode": "full", "enabled": True},
+            {"id": "s-intl", "name": "国际活跃", "time": "08:30", "edition": "intl", "mode": "full", "enabled": True},
+        ],
+    )
+    captured = []
+
+    class FakeRunner:
+        def start_run(self, trigger_type, mode, target_account="", edition="cn"):
+            captured.append((trigger_type, mode, target_account, edition))
+            return True, {"ok": True, "run_id": 1}, 200
+
+    mgr = ScheduleManager(store, FakeRunner())
+    now_intl = datetime.datetime(2026, 12, 15, 8, 30, 5, tzinfo=TZ_SHANGHAI)
+    mgr.tick_once(now_intl)
+    assert captured == [("schedule", "full", "", "intl")]
+
+
+def test_parse_intl_run_output_success_auth_failed_and_restricted():
+    from panel.runner import parse_intl_run_output
+
+    ok_log = (
+        "👤 [1] 谷歌主力\n"
+        "  💰 积分 1200 → 1250 (+50)\n"
+        "     ⏰ 12-20 到期 150 分（5 天后）｜12-31 月包清零 500 分（16 天后）\n"
+        "  ⚡ 活跃上报: ✅ 成功 (连登 12 天)\n"
+        "  🔎 探测: 4 项任务正常\n"
+        "  🤖 保活: ✅ glm-5.0-ioa\n"
+    )
+    parsed_ok = parse_intl_run_output(ok_log, ["uid_alpha_9001"], mode="full", exit_code=0)
+    assert parsed_ok["overall_status"] == "success"
+    assert parsed_ok["ok_accounts"] == 1
+    sm = parsed_ok["account_results"]["uid_alpha_9001"]["summary"]
+    assert sm["credits_num"] == 1250
+    assert sm["checkin_streak"] == "12"
+    assert sm["report_ok"] is True
+    assert sm["keepalive_ok"] is True
+    assert "12-20 到期 150 分" in sm["credits_expiry"]
+
+    title, body = build_run_telegram_report("full", parsed_ok, 4.3, edition="intl")
+    assert "国际版" in title
+    assert "1250" in body or "1,250" in body
+
+    # 全员 401 时必须判定为 failed（绝不假绿）
+    bad_log = (
+        "👤 [1] 失效号\n"
+        "  ❌ HTTP 401 登录状态失效，请重新登录\n"
+    )
+    parsed_bad = parse_intl_run_output(bad_log, ["uid_bad_1"], mode="full", exit_code=0)
+    assert parsed_bad["overall_status"] == "failed"
+    assert parsed_bad["fail_accounts"] == 1
+    assert parsed_bad["account_results"]["uid_bad_1"]["status"] == "auth_failed"
+
+    # 风控受限同样不能假绿
+    restricted_log = (
+        "👤 [1] 受限号\n"
+        "  🚫 账号触发风控受限，暂无法领取\n"
+    )
+    parsed_rest = parse_intl_run_output(restricted_log, ["uid_rest_1"], mode="full", exit_code=0)
+    assert parsed_rest["overall_status"] == "failed"
+    assert parsed_rest["fail_accounts"] == 1
+    assert "风控受限" in parsed_rest["account_results"]["uid_rest_1"]["message"]
+
+
+def test_intl_bootstrap_and_runner_end_to_end_with_fake_intl_engine(tmp_path):
+    engine_dir = tmp_path / "engine"
+    engine_dir.mkdir(parents=True, exist_ok=True)
+    # 写入一个最小化国内版占位脚本 + 模拟国际版脚本
+    (engine_dir / "workbuddy_daily.py").write_text('VERSION = "v3.56"\n', encoding="utf-8", newline="\n")
+    new_at = make_fake_intl_jwt(sub="uid_e2e_intl", exp_offset_days=28, tag="newat")
+    new_rt = make_fake_intl_jwt(sub="uid_e2e_intl", exp_offset_days=365, tag="newrt")
+    fake_intl_code = f'''# -*- coding: utf-8 -*-
+import os, json, pathlib, requests
+
+VERSION = "v1.2-fake"
+TOKEN_STORE = pathlib.Path(__file__).resolve().parent / "wb_intl_tokens.json"
+TOKEN_FILE = TOKEN_STORE
+
+def parse_accounts():
+    raw = os.environ.get("WORKBUDDY_INTL_TOKENS", "")
+    parts = raw.split("|")
+    return [{{"name": parts[0], "access_token": parts[1], "uid": parts[2], "refresh_token": parts[3]}}]
+
+def load_saved_tokens():
+    p = pathlib.Path(TOKEN_STORE)
+    if p.exists():
+        return json.loads(p.read_text(encoding="utf-8"))
+    return {{}}
+
+def save_tokens(data):
+    pathlib.Path(TOKEN_STORE).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+def query_credits(acc, session=None):
+    print("  💰 当前剩余积分: 888")
+    print("     ⏰ 12-22 到期 80 分（7 天后）")
+    return {{"total": 888}}
+
+def main():
+    accs = parse_accounts()
+    acc = accs[0]
+    print(f"👤 [1] {{acc['name']}}")
+    print("  PROXY_ENV=" + os.environ.get("WBPANEL_INTL_PROXY", ""))
+    print("  TOKEN_STORE_DIR=" + str(pathlib.Path(TOKEN_STORE).parent))
+    query_credits(acc)
+    print("  ⚡ 活跃上报: ✅ 成功 (连登 9 天)")
+    print("  🤖 保活: ✅ glm-5.0-ioa")
+    # 模拟刷新令牌轮换落盘
+    store_data = load_saved_tokens()
+    store_data[acc["uid"]] = {{
+        "access_token": "{new_at}",
+        "refresh_token": "{new_rt}",
+        "uid": acc["uid"],
+        "name": acc["name"],
+    }}
+    save_tokens(store_data)
+'''
+    (engine_dir / "workbuddy_intl_daily.py").write_text(fake_intl_code, encoding="utf-8", newline="\n")
+
+    store = PanelStore(tmp_path / "data")
+    old_at = make_fake_intl_jwt(sub="uid_e2e_intl", exp_offset_days=10, tag="oldat")
+    old_rt = make_fake_intl_jwt(sub="uid_e2e_intl", exp_offset_days=200, tag="oldrt")
+    store.upsert_intl_account("uid_e2e_intl", old_at, old_rt, remark="国际测试号")
+    store.update_intl_options({"proxy": "http://user_secret:pass_secret@127.0.0.1:7890", "run_timeout_minutes": 10})
+
+    runner = RunManager(store, engine_dir)
+    ok, res, code = runner.start_run("manual", "full", edition="intl")
+    assert ok is True and code == 202
+    run_id = res["run_id"]
+    for _ in range(100):
+        detail = store.get_run_detail(run_id)
+        if detail and detail["status"] != "running":
+            break
+        time.sleep(0.1)
+    runner.shutdown()
+
+    detail = store.get_run_detail(run_id)
+    assert detail["status"] == "success", detail["log_text"]
+    assert detail["edition"] == "intl"
+    assert detail["ok_accounts"] == 1
+    # 代理账密必须在日志中被脱敏
+    assert "pass_secret" not in detail["log_text"]
+    assert "intl_state" in detail["log_text"]
+    # 刷新后的新令牌必须已原子回写国际版保险库
+    vault = store.load_intl_vault()
+    assert vault["uid_e2e_intl"]["access_token"] == new_at
+    assert vault["uid_e2e_intl"]["refresh_token"] == new_rt
+    assert vault["uid_e2e_intl"]["last_summary"]["credits_num"] == 888
+
+
+def test_intl_login_client_proxy_redaction_and_probe():
+    from panel.intl_login_client import probe_intl_connectivity, start_intl_device_login
+
+    with patch("panel.intl_login_client.requests.Session") as mock_sess_cls:
+        sess = MagicMock()
+        mock_sess_cls.return_value = sess
+        sess.__enter__.return_value = sess
+        sess.post.side_effect = requests.exceptions.ProxyError(
+            "Cannot connect to proxy http://alice:super_secret_pw@127.0.0.1:8888"
+        )
+        res = start_intl_device_login(proxy="http://alice:super_secret_pw@127.0.0.1:8888")
+        assert res["ok"] is False
+        assert "super_secret_pw" not in res["message"]
+        assert sess.trust_env is False
+
+    with patch("panel.intl_login_client.requests.Session") as mock_sess_cls:
+        sess = MagicMock()
+        mock_sess_cls.return_value = sess
+        sess.__enter__.return_value = sess
+        resp = MagicMock()
+        resp.status_code = 200
+        sess.get.return_value = resp
+        pr = probe_intl_connectivity(proxy="http://127.0.0.1:7890")
+        assert pr["ok"] is True
+        assert pr["mode"] == "proxy"
+        assert pr["status_code"] == 200
+
+
+def test_intl_http_oauth_import_export_probe_and_account_lifecycle(tmp_path):
+    engine_dir = tmp_path / "engine"
+    engine_dir.mkdir(parents=True, exist_ok=True)
+    (engine_dir / "workbuddy_daily.py").write_text('VERSION = "v3.56"\n', encoding="utf-8", newline="\n")
+    (engine_dir / "workbuddy_intl_daily.py").write_text('VERSION = "v1.0"\n', encoding="utf-8", newline="\n")
+
+    app = PanelApp(data_dir=str(tmp_path / "data"), engine_dir=str(engine_dir))
+    app.auth.set_password("AdminPassword123!")
+    server = create_server(app, "127.0.0.1", 0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    cli = requests.Session()
+    try:
+        # 未登录访问国际版接口必须返回 401
+        assert cli.get(f"{base}/api/intl/accounts", timeout=5).status_code == 401
+        assert cli.post(f"{base}/api/intl/auth/start", json={}, headers={"X-Requested-With": "fetch"}, timeout=5).status_code == 401
+
+        # 登录获取会话
+        login_r = cli.post(
+            f"{base}/api/auth/login",
+            json={"password": "AdminPassword123!"},
+            headers={"X-Requested-With": "fetch"},
+            timeout=5,
+        )
+        assert login_r.status_code == 200
+        hdrs = {"X-Requested-With": "fetch"}
+
+        # 伪造 state 轮询必须被拦截返回 400
+        bad_poll = cli.post(f"{base}/api/intl/auth/poll", json={"state": "forged-state-000"}, headers=hdrs, timeout=5)
+        assert bad_poll.status_code == 400
+
+        # 完整模拟网页一键设备授权 start -> pending -> done
+        oauth_at = make_fake_intl_jwt(sub="uid_oauth_001", exp_offset_days=30, tag="oa")
+        oauth_rt = make_fake_intl_jwt(sub="uid_oauth_001", exp_offset_days=365, tag="or")
+        with patch(
+            "panel.server.start_intl_device_login",
+            return_value={"ok": True, "state": "fake-oauth-state-1234", "auth_url": "https://www.workbuddy.ai/login?state=fake-oauth-state-1234"},
+        ):
+            r_start = cli.post(f"{base}/api/intl/auth/start", json={}, headers=hdrs, timeout=5)
+            assert r_start.status_code == 200
+            st_tok = r_start.json()["state"]
+
+        with patch(
+            "panel.server.poll_intl_device_login",
+            return_value={"ok": True, "status": "pending", "message": "等待确认"},
+        ):
+            r_pend = cli.post(f"{base}/api/intl/auth/poll", json={"state": st_tok, "remark": "电报谷歌号"}, headers=hdrs, timeout=5)
+            assert r_pend.status_code == 200
+            assert r_pend.json()["status"] == "pending"
+
+        with patch(
+            "panel.server.poll_intl_device_login",
+            return_value={
+                "ok": True,
+                "status": "done",
+                "uid": "uid_oauth_001",
+                "nickname": "GoogleNick",
+                "access_token": oauth_at,
+                "refresh_token": oauth_rt,
+            },
+        ):
+            r_done = cli.post(f"{base}/api/intl/auth/poll", json={"state": st_tok, "remark": "电报谷歌号"}, headers=hdrs, timeout=5)
+            assert r_done.status_code == 200
+            assert r_done.json()["status"] == "done"
+            assert r_done.json()["account"]["remark"] == "电报谷歌号"
+
+        # 消费后的 state 不可再次重放
+        r_replay = cli.post(f"{base}/api/intl/auth/poll", json={"state": st_tok}, headers=hdrs, timeout=5)
+        assert r_replay.status_code == 400
+
+        # 导入接口拦截国内版串区令牌
+        cn_at = make_fake_jwt(typ="Bearer", user="13800001234")
+        cn_rt = make_fake_jwt(typ="Offline", user="13800001234")
+        r_cn_reject = cli.post(
+            f"{base}/api/intl/accounts/import",
+            json={"raw_text": f"误粘贴|{cn_at}|uid_cn|{cn_rt}", "dry_run": True},
+            headers=hdrs,
+            timeout=5,
+        )
+        assert r_cn_reject.status_code == 400
+
+        # 国际版导出与总览接口核对
+        r_exp = cli.post(
+            f"{base}/api/intl/accounts/export",
+            json={"format": "intl_lines", "scope": "all", "download": False},
+            headers=hdrs,
+            timeout=5,
+        )
+        assert r_exp.status_code == 200
+        assert r_exp.json()["count"] == 1
+        assert "uid_oauth_001" in r_exp.json()["content"]
+
+        r_ov = cli.get(f"{base}/api/overview", timeout=5)
+        assert r_ov.status_code == 200
+        ov = r_ov.json()
+        assert ov["intl_stats"]["total_accounts"] == 1
+        assert len(ov["intl_accounts"]) == 1
+        assert ov["engine"]["intl_exists"] is True
+
+        # 改备注、暂停、连通性探测与删除
+        r_patch = cli.patch(f"{base}/api/intl/accounts/uid_oauth_001", json={"remark": "改后备注", "enabled": False}, headers=hdrs, timeout=5)
+        assert r_patch.status_code == 200
+        assert r_patch.json()["account"]["enabled"] is False
+        assert r_patch.json()["account"]["remark"] == "改后备注"
+
+        r_cfg = cli.put(
+            f"{base}/api/config/intl-options",
+            json={"proxy": "http://127.0.0.1:7890", "no_keepalive": True, "run_timeout_minutes": 25},
+            headers=hdrs,
+            timeout=5,
+        )
+        assert r_cfg.status_code == 200
+        assert r_cfg.json()["intl_options"]["proxy_configured"] is True
+
+        with patch("panel.server.probe_intl_connectivity", return_value={"ok": True, "mode": "direct", "status_code": 200, "latency_ms": 88, "message": "直连连通正常（88ms）"}) as mock_probe:
+            r_pr = cli.post(f"{base}/api/intl/probe", json={"proxy": "", "force_direct": True}, headers=hdrs, timeout=5)
+            assert r_pr.status_code == 200
+            mock_probe.assert_called_once_with(proxy="")
+
+        r_del = cli.delete(f"{base}/api/intl/accounts/uid_oauth_001", headers=hdrs, timeout=5)
+        assert r_del.status_code == 200
+        assert cli.get(f"{base}/api/intl/accounts", timeout=5).json()["accounts"] == []
+    finally:
+        cli.close()
+        server.shutdown()
+        server.server_close()
+        app.scheduler.stop()
+        app.runner.shutdown()
+        thread.join(timeout=3)
+
