@@ -2758,3 +2758,242 @@ def test_agent2api_export_schema_and_roundtrip_cn_and_intl(tmp_path):
     assert re_intl["items"][0]["refresh_token"] == irt
 
 
+def test_version_compare_and_local_panel_meta_fallback(tmp_path):
+    """核验语义版本号比较、panel_meta 优先读取、install.conf 与 .git 回退及异常仓库过滤。"""
+    from panel.version_checker import compare_versions, read_local_panel_info
+
+    assert compare_versions("v1.10.0", "v1.2.0") == 1
+    assert compare_versions("1.4.0", "v1.4.0") == 0
+    assert compare_versions("v1.3.9", "1.4.0") == -1
+    assert compare_versions("v64", "v63") == 1
+    assert compare_versions("", "1.4.0") == 0
+
+    # 1. 优先读取 panel_meta.json，且自动拦截非法仓库与路径穿越分支
+    install_root = tmp_path / "inst"
+    app_root = install_root / "app"
+    app_root.mkdir(parents=True)
+    (app_root / "panel_meta.json").write_text(
+        json.dumps(
+            {
+                "panel_repo": "bad/repo/with/slash",
+                "panel_ref": "../escape",
+                "commit_sha": "abcdef1234567890abcdef1234567890abcdef12",
+                "script_version": "1.4.0",
+                "installed_at": "2026-12-17 21:50:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    info = read_local_panel_info(app_root, install_root)
+    assert info["repo"] == "yys9253462-gif/workbuddy-checkin-panel"
+    assert info["ref"] == "main"
+    assert info["commit_sha"] == "abcdef12"
+    assert info["script_version"] == "1.4.0"
+
+    # 2. 无 panel_meta.json 时自动回退到 install.conf 与 .git/HEAD
+    (app_root / "panel_meta.json").unlink()
+    (install_root / "install.conf").write_text(
+        "SAVED_APP_REPO=demo-owner/custom-panel\nSAVED_APP_REF=release\nSAVED_SCRIPT_VERSION=1.4.0\n",
+        encoding="utf-8",
+    )
+    git_dir = app_root / ".git" / "refs" / "heads"
+    git_dir.mkdir(parents=True)
+    (app_root / ".git" / "HEAD").write_text("ref: refs/heads/release\n", encoding="utf-8")
+    (git_dir / "release").write_text("11223344556677889900aabbccddeeff00112233\n", encoding="utf-8")
+    info_fb = read_local_panel_info(app_root, install_root)
+    assert info_fb["repo"] == "demo-owner/custom-panel"
+    assert info_fb["ref"] == "release"
+    assert info_fb["commit_sha"] == "11223344"
+
+
+def test_check_panel_upstream_version_commit_ahead_and_rate_limit():
+    """核验面板自身上游检查在更高版本、同版新提交、本地领先与 403 限流下的精准判定。"""
+    from panel.version_checker import check_panel_upstream
+
+    def _make_fake_get(remote_sha, remote_ver, remote_tag="", status=200):
+        def _fake(_self, url, **_kwargs):
+            resp = MagicMock()
+            resp.status_code = status
+            resp.headers = {"Content-Type": "application/json"}
+            if status == 403:
+                resp.headers["X-RateLimit-Remaining"] = "0"
+                resp.headers["X-RateLimit-Reset"] = str(int(time.time()) + 120)
+                resp.json.return_value = {"message": "API rate limit exceeded"}
+                return resp
+            if "/commits/" in url:
+                resp.json.return_value = {
+                    "sha": remote_sha,
+                    "commit": {"message": "优化侧边栏版本检测\n详细说明", "author": {"date": "2026-12-17T13:50:00Z"}},
+                }
+            elif url.endswith("/releases/latest"):
+                if remote_tag:
+                    resp.json.return_value = {"tag_name": remote_tag}
+                else:
+                    resp.status_code = 404
+                    resp.json.return_value = {"message": "Not Found"}
+            else:
+                resp.headers = {"Content-Type": "text/plain; charset=utf-8"}
+                resp.text = f'PANEL_VERSION = "{remote_ver}"\n'
+            return resp
+        return _fake
+
+    base_local = {
+        "version": "1.4.0",
+        "repo": "yys9253462-gif/workbuddy-checkin-panel",
+        "ref": "main",
+        "commit_sha": "aaaaaaaa",
+    }
+
+    # 1. 远端语义版本更高 -> version 更新
+    with patch("panel.version_checker.requests.Session.get", new=_make_fake_get("bbbbbbbb11111111", "1.5.0", "v1.5.0")):
+        res_ver = check_panel_upstream(base_local)
+    assert res_ver["ok"] is True and res_ver["has_update"] is True and res_ver["update_kind"] == "version"
+    assert res_ver["remote"]["version"] == "1.5.0"
+    assert res_ver["remote"]["commit_message"] == "优化侧边栏版本检测"
+
+    # 2. 同语义版但提交不同 -> commit 更新
+    with patch("panel.version_checker.requests.Session.get", new=_make_fake_get("cccccccc22222222", "1.4.0")):
+        res_cmt = check_panel_upstream(base_local)
+    assert res_cmt["ok"] is True and res_cmt["has_update"] is True and res_cmt["update_kind"] == "commit"
+
+    # 3. 本地版本高于远端 -> 判定 ahead，绝不误报可更新
+    with patch("panel.version_checker.requests.Session.get", new=_make_fake_get("dddddddd33333333", "1.3.0")):
+        res_ahead = check_panel_upstream(base_local)
+    assert res_ahead["ok"] is True and res_ahead["has_update"] is False and res_ahead["update_kind"] == "ahead"
+
+    # 4. 同版且同提交 -> latest
+    with patch("panel.version_checker.requests.Session.get", new=_make_fake_get("aaaaaaaa44444444", "1.4.0")):
+        res_latest = check_panel_upstream(base_local)
+    assert res_latest["ok"] is True and res_latest["has_update"] is False and res_latest["update_kind"] == "latest"
+
+    # 5. 403 限流返回中文提示
+    with patch("panel.version_checker.requests.Session.get", new=_make_fake_get("aaaaaaaa44444444", "1.4.0", status=403)):
+        res_rl = check_panel_upstream(base_local)
+    assert res_rl["ok"] is False and res_rl["has_update"] is False and "403" in res_rl["message"] and "限流" in res_rl["message"]
+
+
+def test_version_api_dual_source_throttle_and_engine_update_sync(tmp_path):
+    """核验版本接口鉴权、双源脚本版本解析、手动冷却节流与引擎更新后的实时缓存同步。"""
+    import urllib.error
+    import urllib.request
+
+    data_dir = tmp_path / "data"
+    engine_dir = tmp_path / "engine"
+    engine_dir.mkdir(parents=True)
+    (engine_dir / "workbuddy_daily.py").write_text(
+        '# -*- coding: utf-8 -*-\n"""全能签到脚本 v3.60"""\ndef auto_refresh():\n    pass\ndef main():\n    pass\n',
+        encoding="utf-8",
+    )
+    (engine_dir / "upstream_meta.json").write_text(
+        json.dumps({"upstream_repo": "L0NE-6/WorkBuddy-Daily", "release_tag": "v63", "commit_sha": "11111111aaaa", "synced_at": "2026-12-17 10:00:00"}),
+        encoding="utf-8",
+    )
+
+    app = PanelApp(data_dir=str(data_dir), engine_dir=str(engine_dir), auto_version_check=False)
+    app.auth.set_password("VerCheck2026!", clear_sessions=True)
+    server = create_server(app, "127.0.0.1", 0)
+    port = server.server_address[1]
+    th = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    th.start()
+    base = f"http://127.0.0.1:{port}"
+
+    def _req(method, path, payload=None, cookie="", csrf=True):
+        headers = {}
+        data = None
+        if cookie:
+            headers["Cookie"] = cookie
+        if csrf:
+            headers["X-Requested-With"] = "fetch"
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=8) as r:
+                return r.status, json.loads(r.read().decode("utf-8")), r.headers
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read().decode("utf-8")), e.headers
+            finally:
+                e.close()
+
+    try:
+        # 1. 未登录访问版本接口必须返回 401
+        st_unauth, _, _ = _req("GET", "/api/version/status", csrf=False)
+        assert st_unauth == 401
+
+        # 2. 登录获取会话凭证
+        st_login, _, hdrs = _req("POST", "/api/auth/login", {"password": "VerCheck2026!"})
+        assert st_login == 200
+        cookie = hdrs.get("Set-Cookie", "").split(";", 1)[0]
+
+        # 3. 总览接口自动携带 panel_meta 与 version_check
+        st_ov, ov_data, _ = _req("GET", "/api/overview", cookie=cookie)
+        assert st_ov == 200
+        assert ov_data["panel_meta"]["version"] == ov_data["version"]
+        assert ov_data["version_check"]["status"] == "idle"
+        assert ov_data["version_check"]["engine"]["local"]["script_version"] == "v3.60"
+
+        # 4. 触发双源检查：模拟面板有新版本 1.5.0 且上游引擎更新至 v3.62 / v64
+        def _fake_dual_get(_self, url, **_kwargs):
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.headers = {"Content-Type": "application/json"}
+            if "workbuddy-checkin-panel" in url:
+                if "/commits/" in url:
+                    resp.json.return_value = {"sha": "99999999abcdef01", "commit": {"message": "发布新面板", "author": {"date": "2026-12-17T14:00:00Z"}}}
+                elif url.endswith("/releases/latest"):
+                    resp.json.return_value = {"tag_name": "v1.5.0"}
+                else:
+                    resp.headers = {"Content-Type": "text/plain"}
+                    resp.text = 'PANEL_VERSION = "1.5.0"\n'
+            else:
+                if "/commits/" in url:
+                    resp.json.return_value = {"sha": "22222222bbbbcccc", "commit": {"message": "上游升级 v3.62", "author": {"date": "2026-12-17T14:05:00Z"}}}
+                elif url.endswith("/releases/latest"):
+                    resp.json.return_value = {"tag_name": "v64"}
+                else:
+                    resp.headers = {"Content-Type": "text/plain"}
+                    resp.text = '"""全能签到脚本 v3.62"""\n'
+            return resp
+
+        with patch("panel.version_checker.requests.Session.get", new=_fake_dual_get), \
+             patch("panel.runner.requests.Session.get", new=_fake_dual_get):
+            st_chk, chk_data, _ = _req("POST", "/api/version/check", {"force": True}, cookie=cookie)
+            assert st_chk == 200
+            assert chk_data["status"] == "ready"
+            assert chk_data["any_update"] is True
+            assert chk_data["panel"]["has_update"] is True
+            assert chk_data["panel"]["remote"]["version"] == "1.5.0"
+            assert chk_data["engine"]["has_update"] is True
+            assert chk_data["engine"]["remote"]["script_version"] == "v3.62"
+            assert chk_data["engine"]["remote"]["release_tag"] == "v64"
+
+            # 5. 15 秒内再次手动强制检查必须命中节流保护，避免打爆远端接口限额
+            st_thr, thr_data, _ = _req("POST", "/api/version/check", {"force": True}, cookie=cookie)
+            assert st_thr == 200
+            assert thr_data.get("throttled") is True
+
+        # 6. 模拟引擎升级追平后，notify_engine_updated 立即消除引擎更新标记
+        app.version_checker.notify_engine_updated({
+            "exists": True,
+            "script_version": "v3.62",
+            "intl_exists": False,
+            "intl_version": "未安装",
+            "upstream_repo": "L0NE-6/WorkBuddy-Daily",
+            "release_tag": "v64",
+            "commit_sha": "22222222",
+            "synced_at": "2026-12-17 21:55:00",
+        })
+        st_after, after_data, _ = _req("GET", "/api/version/status", cookie=cookie)
+        assert st_after == 200
+        assert after_data["engine"]["has_update"] is False
+        assert after_data["panel"]["has_update"] is True
+        assert after_data["any_update"] is True
+    finally:
+        app.version_checker.stop()
+        server.shutdown()
+        server.server_close()
+
+
+

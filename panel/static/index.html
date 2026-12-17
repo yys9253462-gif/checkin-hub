@@ -129,6 +129,33 @@
           </div>
           <div id="sidebar-next-run" class="next-run-v">计算中...</div>
         </div>
+        <div id="sidebar-version-card" class="version-status-card" role="button" tabindex="0" title="点击查看版本详情与更新指引" aria-label="查看当前面板与上游版本更新详情">
+          <div class="ver-card-head">
+            <span class="ver-card-k">
+              <svg class="ico-mini" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>
+              <span>版本与上游</span>
+            </span>
+            <span class="ver-card-tools">
+              <span id="sidebar-ver-dot" class="dot-status dot-muted" aria-hidden="true"></span>
+              <button id="btn-sidebar-ver-check" type="button" class="ver-refresh-btn" title="立即检查面板与上游版本" aria-label="立即检查面板与上游版本">
+                <svg class="ico-mini" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              </button>
+            </span>
+          </div>
+          <div class="ver-rows">
+            <div class="ver-row">
+              <span class="ver-lbl">面板</span>
+              <span id="sidebar-ver-panel-val" class="ver-num">v1.4.0</span>
+              <span id="sidebar-ver-panel-tag" class="ver-pill is-muted">待检</span>
+            </div>
+            <div class="ver-row">
+              <span class="ver-lbl">上游</span>
+              <span id="sidebar-ver-engine-val" class="ver-num">读取中</span>
+              <span id="sidebar-ver-engine-tag" class="ver-pill is-muted">待检</span>
+            </div>
+          </div>
+          <div id="sidebar-ver-foot" class="ver-card-foot">自动巡检准备中 · 点击看详情</div>
+        </div>
         <div class="sidebar-footer-actions">
           <button id="btn-theme-toggle" type="button" class="btn btn-ghost btn-sm flex-1" title="切换深浅色主题">
             <svg class="ico ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
@@ -1050,6 +1077,27 @@
         <div id="intl-oauth-feedback" class="alert hidden" role="alert"></div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close-modal="modal-intl-oauth">关闭窗口</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：版本详情与上游更新中心 -->
+  <div id="modal-version-info" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-ver-title">
+    <div class="modal-card modal-card-lg modal-card-ver" tabindex="-1">
+      <div class="modal-header">
+        <div>
+          <h3 id="modal-ver-title">版本信息与上游更新中心</h3>
+          <p class="muted">自动核验当前面板版本与上游双签到引擎，每 30 分钟后台静默巡检一次</p>
+        </div>
+        <button type="button" class="btn-close" data-close-modal="modal-version-info" aria-label="关闭">×</button>
+      </div>
+      <div id="modal-ver-body" class="ver-modal-body"></div>
+      <div class="ver-modal-footer">
+        <span id="modal-ver-checked-meta" class="ver-checked-meta muted">尚未完成远端版本检查</span>
+        <div class="btn-group">
+          <button id="btn-modal-ver-check" type="button" class="btn btn-secondary btn-sm">立即重新检查</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-version-info">关闭</button>
         </div>
       </div>
     </div>

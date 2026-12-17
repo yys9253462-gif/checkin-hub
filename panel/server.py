@@ -25,6 +25,7 @@ from .intl_login_client import (
 from .login_client import login_with_sms, send_sms_code, verify_and_refresh_token
 from .runner import RunManager, send_direct_test_notification
 from .scheduler import ScheduleManager
+from .version_checker import VersionCheckManager
 from .storage import (
     CREDENTIAL_EXPORT_FORMATS,
     INTL_EXPORT_FORMATS,
@@ -116,13 +117,25 @@ def _parse_query_int(query: dict, key: str, default: int, min_val: int, max_val:
 class PanelApp:
     """面板应用容器，统一持有存储、认证、执行器与调度器实例。"""
 
-    def __init__(self, data_dir: str, engine_dir: str, static_dir: str = ""):
+    def __init__(
+        self,
+        data_dir: str,
+        engine_dir: str,
+        static_dir: str = "",
+        auto_version_check: bool = False,
+    ):
         self.started_monotonic = time.monotonic()
+        self.app_root = Path(__file__).resolve().parent.parent
         self.store = PanelStore(data_dir)
         self.store.mark_stale_runs_interrupted()
         self.auth = AuthManager(self.store)
         self.runner = RunManager(self.store, engine_dir)
         self.scheduler = ScheduleManager(self.store, self.runner)
+        self.version_checker = VersionCheckManager(
+            self.runner,
+            app_root=self.app_root,
+            auto_enabled=bool(auto_version_check),
+        )
         self.static_dir = Path(static_dir).resolve() if static_dir else (Path(__file__).resolve().parent / "static")
         self.trusted_proxies = _load_trusted_proxies()
         self._intl_oauth_lock = threading.Lock()
@@ -475,9 +488,17 @@ def make_handler(app: PanelApp):
                         "recent_runs": runs,
                         "daily_trend": app.store.get_daily_trend(days=7),
                         "engine": app.runner.get_engine_info(),
+                        "panel_meta": app.version_checker.get_local_panel_info(),
+                        "version_check": app.version_checker.get_snapshot(trigger_if_stale=True),
                         "notify_configured": pub_cfg["notify"]["configured_channels"],
                     },
                 )
+                return
+
+            if path == "/api/version/status":
+                trig_raw = str((query.get("trigger") or ["0"])[0] or "0").strip().lower()
+                snap = app.version_checker.get_snapshot(trigger_if_stale=(trig_raw in ("1", "true", "yes")))
+                self._send_json(HTTPStatus.OK, snap)
                 return
 
             if path == "/api/diagnostics":
@@ -1309,13 +1330,24 @@ def make_handler(app: PanelApp):
                 self._send_json(HTTPStatus.OK if res["ok"] else HTTPStatus.BAD_REQUEST, res)
                 return
 
+            if path == "/api/version/check":
+                force = body.get("force", True)
+                if not isinstance(force, bool):
+                    force = True
+                res = app.version_checker.check_now(force=force)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             if path == "/api/engine/check-update":
                 res = app.runner.check_upstream_update()
+                app.version_checker.sync_engine_check_result(res)
                 self._send_json(HTTPStatus.OK if res["ok"] else HTTPStatus.BAD_GATEWAY, res)
                 return
 
             if path == "/api/engine/update":
                 res = app.runner.update_upstream_engine()
+                if res.get("ok"):
+                    app.version_checker.notify_engine_updated(res.get("engine"))
                 self._send_json(HTTPStatus.OK if res["ok"] else HTTPStatus.BAD_REQUEST, res)
                 return
 
@@ -1504,7 +1536,13 @@ def main(argv=None) -> int:
     parser.add_argument("--init-if-empty", action="store_true", help="仅在尚未设置密码时生成初始密码并输出")
     args = parser.parse_args(argv)
 
-    app = PanelApp(data_dir=args.data_dir, engine_dir=args.engine_dir)
+    auto_ver_env = str(os.environ.get("WBPANEL_AUTO_VERSION_CHECK", "1") or "1").strip().lower()
+    auto_ver_enabled = auto_ver_env not in ("0", "false", "no", "off")
+    app = PanelApp(
+        data_dir=args.data_dir,
+        engine_dir=args.engine_dir,
+        auto_version_check=auto_ver_enabled,
+    )
 
     if args.init_password:
         try:
@@ -1528,6 +1566,7 @@ def main(argv=None) -> int:
         print(f"首次启动已自动生成随机管理员密码：{pwd}")
 
     app.scheduler.start()
+    app.version_checker.start_background_loop()
     server = create_server(app, args.host, args.port)
     print(f"WorkBuddy 自动签到面板 v{PANEL_VERSION} 已启动：http://{args.host}:{args.port}")
 
@@ -1546,6 +1585,7 @@ def main(argv=None) -> int:
     try:
         server.serve_forever(poll_interval=0.5)
     finally:
+        app.version_checker.stop()
         app.scheduler.stop()
         app.runner.shutdown(timeout=5.0)
         server.server_close()

@@ -1720,6 +1720,23 @@ class RunManager:
                 if r_rel.status_code == 200:
                     latest_tag = str(_safe_json_dict(r_rel).get("tag_name") or "")
 
+                # 顺手读取上游脚本头部解析脚本版本号（走 raw 通道不耗接口小时配额，失败静默忽略）
+                latest_script_ver = ""
+                try:
+                    r_raw = sess.get(
+                        f"https://raw.githubusercontent.com/{repo}/{latest_sha}/workbuddy_daily.py",
+                        headers={"Range": "bytes=0-4095", "User-Agent": "workbuddy-checkin-panel"},
+                        timeout=8,
+                    )
+                    if r_raw.status_code in (200, 206):
+                        raw_ctype = str(r_raw.headers.get("Content-Type") or "").lower()
+                        if "text/html" not in raw_ctype:
+                            m_sv = ENGINE_VERSION_RE.search(str(r_raw.text or "")[:2048])
+                            if m_sv:
+                                latest_script_ver = m_sv.group(1)
+                except Exception:
+                    latest_script_ver = ""
+
             has_update = bool(latest_sha and not latest_sha.startswith(local["commit_sha"] or "NONE"))
             return {
                 "ok": True,
@@ -1727,6 +1744,7 @@ class RunManager:
                 "local": local,
                 "remote": {
                     "release_tag": latest_tag,
+                    "script_version": latest_script_ver,
                     "commit_sha": latest_sha[:8],
                     "commit_message": latest_msg,
                     "commit_date": latest_date,

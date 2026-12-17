@@ -479,6 +479,10 @@
     remarkTargetId: null,
     remarkTargetEdition: "cn",
     notifyBusy: false,
+    versionCheck: null,
+    versionChecking: false,
+    versionPollTimer: null,
+    versionPollTries: 0,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -995,11 +999,20 @@
       : '<span class="edition-badge edition-badge-cn">国内</span>';
   }
 
+  function stopVersionPollTimer() {
+    if (state.versionPollTimer) {
+      clearTimeout(state.versionPollTimer);
+      state.versionPollTimer = null;
+    }
+    state.versionPollTries = 0;
+  }
+
   function stopTimers() {
     stopLiveTimer();
     if (state.overviewTimer) { clearInterval(state.overviewTimer); state.overviewTimer = null; }
     if (state.clockTimer) { clearInterval(state.clockTimer); state.clockTimer = null; }
     if (state.logSearchDebounce) { clearTimeout(state.logSearchDebounce); state.logSearchDebounce = null; }
+    stopVersionPollTimer();
     resetSmsTimer();
     stopIntlOauthPolling();
   }
@@ -1394,6 +1407,13 @@
 
     renderTopActiveBanner(data.active_run);
     renderSidebarInfo(data);
+    if (data.version_check) {
+      state.versionCheck = data.version_check;
+      renderVersionStatus(data.version_check, data);
+      scheduleVersionPollIfNeeded(data.version_check);
+    } else {
+      renderVersionStatus(null, data);
+    }
     renderExpiryAlertBanner(cnAccounts, intlAccounts);
     renderOverviewStats(data);
     renderDayTimeline("overview-timeline", (data.scheduler && data.scheduler.schedules) || []);
@@ -1445,6 +1465,407 @@
       $("sidebar-next-run").textContent = "未启用任何节点";
       if (dot) dot.className = "dot-status dot-muted";
     }
+  }
+
+  // ---------------- 左下角版本信息与双源上游自动检查 ----------------
+
+  function formatShortTimeHm(raw) {
+    const text = String(raw || "").trim();
+    if (!text) return "";
+    const m = text.match(/(\d{2}:\d{2})(?::\d{2})?/);
+    return m ? m[1] : text.slice(0, 16);
+  }
+
+  function formatRemoteIsoDate(raw) {
+    const text = String(raw || "").trim();
+    if (!text) return "未知";
+    const dt = new Date(text);
+    if (Number.isNaN(dt.getTime())) return text.slice(0, 19).replace("T", " ");
+    const bj = new Date(dt.getTime() + 8 * 3600 * 1000);
+    const y = bj.getUTCFullYear();
+    const mo = String(bj.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(bj.getUTCDate()).padStart(2, "0");
+    const h = String(bj.getUTCHours()).padStart(2, "0");
+    const mi = String(bj.getUTCMinutes()).padStart(2, "0");
+    return y + "-" + mo + "-" + d + " " + h + ":" + mi;
+  }
+
+  function renderVersionStatus(vc, fallbackOverview) {
+    const card = $("sidebar-version-card");
+    if (!card) return;
+    const ov = fallbackOverview || state.overview || {};
+    const snap = vc || state.versionCheck || {};
+    const panelPart = snap.panel || {};
+    const enginePart = snap.engine || {};
+    const panelLocal = panelPart.local || ov.panel_meta || { version: ov.version || "1.4.0" };
+    const panelRemote = panelPart.remote || {};
+    const engLocal = enginePart.local || ov.engine || {};
+    const engRemote = enginePart.remote || {};
+
+    const checking = Boolean(state.versionChecking || snap.checking || snap.status === "checking");
+    const panelVer = String(panelLocal.version || ov.version || "1.4.0").replace(/^v/i, "");
+    const engVer = String(engLocal.script_version || engLocal.release_tag || "未知");
+
+    const panelValEl = $("sidebar-ver-panel-val");
+    const engValEl = $("sidebar-ver-engine-val");
+    const panelTagEl = $("sidebar-ver-panel-tag");
+    const engTagEl = $("sidebar-ver-engine-tag");
+    const dotEl = $("sidebar-ver-dot");
+    const footEl = $("sidebar-ver-foot");
+    const refreshBtn = $("btn-sidebar-ver-check");
+
+    if (panelValEl) panelValEl.textContent = "v" + panelVer;
+    if (engValEl) engValEl.textContent = engVer;
+    if (refreshBtn) refreshBtn.classList.toggle("is-spinning", checking);
+
+    // 1. 当前面板状态胶囊
+    if (panelTagEl) {
+      if (checking) {
+        panelTagEl.textContent = "检查中";
+        panelTagEl.className = "ver-pill is-checking";
+      } else if (panelPart.ok === true) {
+        if (panelPart.has_update) {
+          const remVer = String(panelRemote.version || "").replace(/^v/i, "");
+          panelTagEl.textContent = remVer && remVer !== panelVer ? ("新 v" + remVer) : "有新版";
+          panelTagEl.className = "ver-pill is-update";
+        } else if (panelPart.update_kind === "ahead") {
+          panelTagEl.textContent = "领先";
+          panelTagEl.className = "ver-pill is-ok";
+        } else {
+          panelTagEl.textContent = "最新";
+          panelTagEl.className = "ver-pill is-ok";
+        }
+      } else if (panelPart.ok === false) {
+        panelTagEl.textContent = "受限";
+        panelTagEl.className = "ver-pill is-err";
+      } else {
+        panelTagEl.textContent = "待检";
+        panelTagEl.className = "ver-pill is-muted";
+      }
+    }
+
+    // 2. 上游引擎状态胶囊
+    if (engTagEl) {
+      if (checking) {
+        engTagEl.textContent = "检查中";
+        engTagEl.className = "ver-pill is-checking";
+      } else if (enginePart.ok === true) {
+        if (enginePart.has_update) {
+          const remLabel = engRemote.script_version || engRemote.release_tag || "";
+          engTagEl.textContent = remLabel && remLabel !== engVer ? ("新 " + remLabel) : "可更新";
+          engTagEl.className = "ver-pill is-update";
+        } else {
+          engTagEl.textContent = "最新";
+          engTagEl.className = "ver-pill is-ok";
+        }
+      } else if (enginePart.ok === false) {
+        engTagEl.textContent = "受限";
+        engTagEl.className = "ver-pill is-err";
+      } else {
+        engTagEl.textContent = "待检";
+        engTagEl.className = "ver-pill is-muted";
+      }
+    }
+
+    const panelHasUpd = Boolean(panelPart.ok === true && panelPart.has_update);
+    const engHasUpd = Boolean(enginePart.ok === true && enginePart.has_update);
+    const anyUpd = !checking && (panelHasUpd || engHasUpd);
+    const anyErr = !checking && (panelPart.ok === false || enginePart.ok === false);
+    const bothOk = !checking && panelPart.ok === true && enginePart.ok === true;
+
+    card.classList.toggle("has-update", anyUpd);
+    if (dotEl) {
+      if (checking) {
+        dotEl.className = "dot-status dot-muted";
+      } else if (anyUpd) {
+        dotEl.className = "dot-status dot-warn";
+      } else if (anyErr) {
+        dotEl.className = "dot-status dot-danger";
+      } else if (bothOk) {
+        dotEl.className = "dot-status dot-ok";
+      } else {
+        dotEl.className = "dot-status dot-muted";
+      }
+    }
+
+    if (footEl) {
+      if (checking) {
+        footEl.textContent = "正在自动核验面板与上游版本...";
+      } else if (panelHasUpd && engHasUpd) {
+        footEl.textContent = "面板与上游均有新版 · 点击查看";
+      } else if (panelHasUpd) {
+        footEl.textContent = "发现面板新版 · 点击查看升级";
+      } else if (engHasUpd) {
+        footEl.textContent = "发现上游引擎新版 · 点击更新";
+      } else if (anyErr) {
+        footEl.textContent = "自动检查暂受限 · 点击查看或重试";
+      } else if (bothOk) {
+        const hm = formatShortTimeHm(snap.checked_at);
+        footEl.textContent = (hm ? (hm + " 已自动核验") : "均已是最新") + " · 点击看详情";
+      } else {
+        footEl.textContent = "点击立即检查版本与上游更新";
+      }
+    }
+
+    if (state.activeModalId === "modal-version-info") {
+      renderVersionModalBody();
+    }
+  }
+
+  function scheduleVersionPollIfNeeded(vc) {
+    if (!vc) return;
+    const needPoll = vc.status === "checking" || (vc.status === "idle" && vc.auto_enabled);
+    if (!needPoll) {
+      stopVersionPollTimer();
+      return;
+    }
+    if (state.versionPollTimer || state.versionPollTries >= 8) return;
+    state.versionPollTimer = setTimeout(async () => {
+      state.versionPollTimer = null;
+      state.versionPollTries += 1;
+      try {
+        const nextSnap = await api("/api/version/status?trigger=1");
+        state.versionCheck = nextSnap;
+        renderVersionStatus(nextSnap);
+        if (nextSnap.status === "ready") {
+          stopVersionPollTimer();
+        } else {
+          scheduleVersionPollIfNeeded(nextSnap);
+        }
+      } catch (_) {
+        stopVersionPollTimer();
+      }
+    }, 2400);
+  }
+
+  async function refreshVersionSnapshotSilent() {
+    try {
+      const snap = await api("/api/version/status");
+      state.versionCheck = snap;
+      renderVersionStatus(snap);
+    } catch (_) {
+      // 静默同步失败不影响主流程
+    }
+  }
+
+  async function triggerManualVersionCheck(triggerBtn) {
+    if (state.versionChecking) return;
+    state.versionChecking = true;
+    stopVersionPollTimer();
+    renderVersionStatus(state.versionCheck);
+    const run = async () => {
+      try {
+        const res = await api("/api/version/check", { method: "POST", body: { force: true } });
+        state.versionCheck = res;
+        state.versionChecking = false;
+        renderVersionStatus(res);
+        if (res.throttled) {
+          showToast(res.message || "刚刚检查过版本，请稍后再试");
+          return;
+        }
+        const pOk = res.panel && res.panel.ok;
+        const eOk = res.engine && res.engine.ok;
+        if (!pOk || !eOk) {
+          const errMsg = (!pOk && res.panel && res.panel.message) || (!eOk && res.engine && res.engine.message) || "部分远端版本检查受限";
+          showToast(errMsg, true);
+        } else if (res.any_update) {
+          const parts = [];
+          if (res.panel.has_update) parts.push("面板有新版");
+          if (res.engine.has_update) parts.push("上游引擎有新版");
+          showToast("版本核验完成：" + parts.join("、"));
+        } else {
+          showToast("核验完成：当前面板与上游引擎均已是最新版本");
+        }
+      } catch (e) {
+        state.versionChecking = false;
+        renderVersionStatus(state.versionCheck);
+        showToast(e.message || "检查版本更新失败", true);
+      }
+    };
+    if (triggerBtn) {
+      await withBusyButton(triggerBtn, "检查中...", run);
+    } else {
+      await run();
+    }
+  }
+
+  function renderVersionModalBody() {
+    const host = $("modal-ver-body");
+    const metaEl = $("modal-ver-checked-meta");
+    if (!host) return;
+    const ov = state.overview || {};
+    const snap = state.versionCheck || {};
+    const panelPart = snap.panel || {};
+    const enginePart = snap.engine || {};
+    const pLoc = panelPart.local || ov.panel_meta || { version: ov.version || "1.4.0" };
+    const pRem = panelPart.remote || {};
+    const eLoc = enginePart.local || ov.engine || {};
+    const eRem = enginePart.remote || {};
+    const checking = Boolean(state.versionChecking || snap.checking || snap.status === "checking");
+
+    const pLocalVer = "v" + String(pLoc.version || ov.version || "1.4.0").replace(/^v/i, "");
+    const pLocalText = pLoc.commit_sha ? (pLocalVer + " · " + pLoc.commit_sha) : pLocalVer;
+    const pRemVerRaw = String(pRem.version || "").replace(/^v/i, "");
+    const pRemText = panelPart.ok === true
+      ? ((pRemVerRaw ? ("v" + pRemVerRaw) : (pRem.release_tag || "main")) + (pRem.commit_sha ? (" · " + pRem.commit_sha) : ""))
+      : (checking ? "正在查询远端..." : "暂未获取");
+
+    let pBadgeCls = "ver-pill is-muted";
+    let pBadgeTxt = "等待检查";
+    if (checking) {
+      pBadgeCls = "ver-pill is-checking";
+      pBadgeTxt = "检查中";
+    } else if (panelPart.ok === true) {
+      if (panelPart.has_update) {
+        pBadgeCls = "ver-pill is-update";
+        pBadgeTxt = "发现新版本";
+      } else if (panelPart.update_kind === "ahead") {
+        pBadgeCls = "ver-pill is-ok";
+        pBadgeTxt = "本地领先";
+      } else {
+        pBadgeCls = "ver-pill is-ok";
+        pBadgeTxt = "已是最新";
+      }
+    } else if (panelPart.ok === false) {
+      pBadgeCls = "ver-pill is-err";
+      pBadgeTxt = "检查受限";
+    }
+
+    const pNote = panelPart.ok === false
+      ? '<div class="ver-commit-note is-err">' + escapeHtml(panelPart.message || "无法连接面板仓库") + "</div>"
+      : (pRem.commit_message
+        ? '<div class="ver-commit-note"><strong>最新提交：</strong>' + escapeHtml(pRem.commit_message) +
+          (pRem.commit_date ? (' <span class="muted">（' + escapeHtml(formatRemoteIsoDate(pRem.commit_date)) + "）</span>") : "") + "</div>"
+        : '<div class="ver-commit-note muted">' + escapeHtml(panelPart.message || "点击下方「立即重新检查」获取远端面板最新提交") + "</div>");
+
+    const eLocalMain = String(eLoc.script_version || "未知") + (eLoc.release_tag ? (" · " + eLoc.release_tag) : "") + (eLoc.commit_sha ? (" · " + eLoc.commit_sha) : "");
+    const eLocalIntl = eLoc.intl_exists ? (eLoc.intl_version || "已就绪") : "未安装";
+    const eRemParts = [];
+    if (eRem.script_version) eRemParts.push(eRem.script_version);
+    if (eRem.release_tag) eRemParts.push(eRem.release_tag);
+    if (eRem.commit_sha) eRemParts.push(eRem.commit_sha);
+    const eRemText = enginePart.ok === true
+      ? (eRemParts.join(" · ") || "已获取")
+      : (checking ? "正在查询上游..." : "暂未获取");
+
+    let eBadgeCls = "ver-pill is-muted";
+    let eBadgeTxt = "等待检查";
+    if (checking) {
+      eBadgeCls = "ver-pill is-checking";
+      eBadgeTxt = "检查中";
+    } else if (enginePart.ok === true) {
+      if (enginePart.has_update) {
+        eBadgeCls = "ver-pill is-update";
+        eBadgeTxt = "发现新版本";
+      } else {
+        eBadgeCls = "ver-pill is-ok";
+        eBadgeTxt = "已是最新";
+      }
+    } else if (enginePart.ok === false) {
+      eBadgeCls = "ver-pill is-err";
+      eBadgeTxt = "检查受限";
+    }
+
+    const eNote = enginePart.ok === false
+      ? '<div class="ver-commit-note is-err">' + escapeHtml(enginePart.message || "无法连接上游引擎仓库") + "</div>"
+      : (eRem.commit_message
+        ? '<div class="ver-commit-note"><strong>上游提交：</strong>' + escapeHtml(eRem.commit_message) +
+          (eRem.commit_date ? (' <span class="muted">（' + escapeHtml(formatRemoteIsoDate(eRem.commit_date)) + "）</span>") : "") + "</div>"
+        : '<div class="ver-commit-note muted">' + escapeHtml(enginePart.message || "点击下方「立即重新检查」获取上游双引擎最新状态") + "</div>");
+
+    const upgradeCmd = "sudo wbcheckin --upgrade --yes";
+    const panelRepoLabel = (pLoc.repo || "yys9253462-gif/workbuddy-checkin-panel") + " (" + (pLoc.ref || "main") + ")";
+    const engRepoLabel = eLoc.upstream_repo || "L0NE-6/WorkBuddy-Daily";
+    const panelBtnCls = panelPart.ok === true && panelPart.has_update ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
+    const engBtnCls = enginePart.ok === true && enginePart.has_update ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
+    const engBtnTxt = enginePart.ok === true && enginePart.has_update ? "立即安全更新到上游新版" : "重新同步上游双引擎";
+
+    host.innerHTML =
+      '<div class="ver-detail-card' + (panelPart.ok === true && panelPart.has_update ? " is-update" : "") + '">' +
+      '  <div class="ver-detail-head">' +
+      '    <span class="ver-detail-title">当前管理面板</span>' +
+      '    <span class="' + pBadgeCls + '">' + escapeHtml(pBadgeTxt) + "</span>" +
+      "  </div>" +
+      '  <div class="ver-detail-kv">' +
+      '    <div class="ver-kv-row"><span class="ver-kv-k">当前运行</span><span class="ver-kv-v" title="' + escapeHtml(pLocalText) + '">' + escapeHtml(pLocalText) + "</span></div>" +
+      '    <div class="ver-kv-row"><span class="ver-kv-k">远端最新</span><span class="ver-kv-v" title="' + escapeHtml(pRemText) + '">' + escapeHtml(pRemText) + "</span></div>" +
+      '    <div class="ver-kv-row"><span class="ver-kv-k">源码仓库</span><span class="ver-kv-v" title="' + escapeHtml(panelRepoLabel) + '">' + escapeHtml(panelRepoLabel) + "</span></div>" +
+      (pLoc.installed_at ? ('<div class="ver-kv-row"><span class="ver-kv-k">上次部署</span><span class="ver-kv-v">' + escapeHtml(pLoc.installed_at) + "</span></div>") : "") +
+      "  </div>" +
+      pNote +
+      '  <div class="ver-detail-foot">' +
+      '    <code class="ver-cmd-line" title="服务器原地无损热升级命令">' + escapeHtml(upgradeCmd) + "</code>" +
+      '    <button type="button" class="' + panelBtnCls + '" data-ver-action="copy-upgrade">复制服务器升级命令</button>' +
+      "  </div>" +
+      "</div>" +
+      '<div class="ver-detail-card' + (enginePart.ok === true && enginePart.has_update ? " is-update" : "") + '">' +
+      '  <div class="ver-detail-head">' +
+      '    <span class="ver-detail-title">上游双签到引擎</span>' +
+      '    <span class="' + eBadgeCls + '">' + escapeHtml(eBadgeTxt) + "</span>" +
+      "  </div>" +
+      '  <div class="ver-detail-kv">' +
+      '    <div class="ver-kv-row"><span class="ver-kv-k">国内版引擎</span><span class="ver-kv-v" title="' + escapeHtml(eLocalMain) + '">' + escapeHtml(eLocalMain) + "</span></div>" +
+      '    <div class="ver-kv-row"><span class="ver-kv-k">国际版引擎</span><span class="ver-kv-v" title="' + escapeHtml(eLocalIntl) + '">' + escapeHtml(eLocalIntl) + "</span></div>" +
+      '    <div class="ver-kv-row"><span class="ver-kv-k">上游最新</span><span class="ver-kv-v" title="' + escapeHtml(eRemText) + '">' + escapeHtml(eRemText) + "</span></div>" +
+      '    <div class="ver-kv-row"><span class="ver-kv-k">上游仓库</span><span class="ver-kv-v" title="' + escapeHtml(engRepoLabel) + '">' + escapeHtml(engRepoLabel) + "</span></div>" +
+      "  </div>" +
+      eNote +
+      '  <div class="ver-detail-foot">' +
+      '    <button type="button" class="' + engBtnCls + '" data-ver-action="update-engine">' + escapeHtml(engBtnTxt) + "</button>" +
+      "  </div>" +
+      "</div>";
+
+    if (metaEl) {
+      if (checking) {
+        metaEl.textContent = "正在连接远端核验版本，请稍候...";
+      } else if (snap.checked_at) {
+        const nextHint = snap.next_auto_check_at ? (" · 下次自动巡检 " + formatShortTimeHm(snap.next_auto_check_at)) : "";
+        metaEl.textContent = "最近检查：" + snap.checked_at + nextHint;
+      } else {
+        metaEl.textContent = "每 " + (snap.auto_interval_min || 30) + " 分钟后台自动检查一次";
+      }
+    }
+  }
+
+  function openVersionModal() {
+    renderVersionModalBody();
+    openModal("modal-version-info", $("btn-modal-ver-check"));
+    if (!state.versionCheck || state.versionCheck.status === "idle") {
+      triggerManualVersionCheck($("btn-modal-ver-check"));
+    }
+  }
+
+  function promptUpdateUpstreamEngine() {
+    openConfirmModal({
+      title: "安全更新上游双区签到引擎",
+      desc: "确认从上游公开仓库拉取最新国内版与国际版双签到脚本并校验替换吗？",
+      extra: "更新前会自动执行语法编译与关键入口双重门禁校验，任一脚本失败均保留原版本并自动回滚。",
+      confirmText: "确认拉取更新",
+      tone: "info",
+      onConfirm: async () => {
+        const box = $("engine-update-msg");
+        if (box) box.classList.add("hidden");
+        try {
+          const res = await api("/api/engine/update", { method: "POST", body: {} });
+          if (box) {
+            box.className = "alert alert-ok";
+            box.textContent = res.message || "更新成功";
+            box.classList.remove("hidden");
+          }
+          if (res.engine) renderEngineInfo(res.engine);
+          showToast(res.message || "引擎更新成功");
+          await refreshVersionSnapshotSilent();
+          loadOverview(true).catch(() => {});
+        } catch (e) {
+          if (box) {
+            box.className = "alert alert-danger";
+            box.textContent = e.message;
+            box.classList.remove("hidden");
+          }
+          throw e;
+        }
+      },
+    });
   }
 
   function renderExpiryAlertBanner(cnAccounts, intlAccounts) {
@@ -4890,11 +5311,15 @@
         try {
           const res = await api("/api/engine/check-update", { method: "POST", body: {} });
           const rem = res.remote || {};
+          const remVerTxt = rem.script_version
+            ? (rem.script_version + (rem.release_tag ? (" / " + rem.release_tag) : ""))
+            : (rem.release_tag || rem.commit_sha);
           box.className = "alert alert-ok";
           box.textContent = res.has_update
-            ? "发现上游新版本：" + (rem.release_tag || rem.commit_sha) + "（" + (rem.commit_message || "") + "）"
-            : "本地引擎已是上游最新提交（" + (rem.commit_sha || "") + "）";
+            ? "发现上游新版本：" + remVerTxt + "（" + (rem.commit_message || "") + "）"
+            : "本地引擎已是上游最新提交（" + (rem.script_version || rem.commit_sha || "") + "）";
           box.classList.remove("hidden");
+          refreshVersionSnapshotSilent();
         } catch (e) {
           box.className = "alert alert-danger";
           box.textContent = e.message;
@@ -4903,33 +5328,55 @@
       });
     };
 
-    $("btn-update-engine").onclick = () => {
-      openConfirmModal({
-        title: "安全更新上游双区签到引擎",
-        desc: "确认从上游公开仓库拉取最新国内版与国际版双签到脚本并校验替换吗？",
-        extra: "更新前会自动执行语法编译与关键入口双重门禁校验，任一脚本失败均保留原版本并自动回滚。",
-        confirmText: "确认拉取更新",
-        tone: "info",
-        onConfirm: async () => {
-          const box = $("engine-update-msg");
-          box.classList.add("hidden");
-          try {
-            const res = await api("/api/engine/update", { method: "POST", body: {} });
-            box.className = "alert alert-ok";
-            box.textContent = res.message || "更新成功";
-            box.classList.remove("hidden");
-            if (res.engine) renderEngineInfo(res.engine);
-            showToast(res.message || "引擎更新成功");
-            loadOverview(true).catch(() => {});
-          } catch (e) {
-            box.className = "alert alert-danger";
-            box.textContent = e.message;
-            box.classList.remove("hidden");
-            throw e;
-          }
-        },
+    $("btn-update-engine").onclick = () => promptUpdateUpstreamEngine();
+
+    // 左下角版本信息卡片与更新详情弹窗交互
+    const verCard = $("sidebar-version-card");
+    if (verCard) {
+      verCard.addEventListener("click", (ev) => {
+        if (ev.target && ev.target.closest("#btn-sidebar-ver-check")) return;
+        openVersionModal();
       });
-    };
+      verCard.addEventListener("keydown", (ev) => {
+        if (ev.target && ev.target.closest("#btn-sidebar-ver-check")) return;
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          openVersionModal();
+        }
+      });
+    }
+    const verQuickBtn = $("btn-sidebar-ver-check");
+    if (verQuickBtn) {
+      verQuickBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        triggerManualVersionCheck(null);
+      });
+    }
+    const modalVerCheckBtn = $("btn-modal-ver-check");
+    if (modalVerCheckBtn) {
+      modalVerCheckBtn.addEventListener("click", () => {
+        triggerManualVersionCheck(modalVerCheckBtn);
+      });
+    }
+    const modalVerBody = $("modal-ver-body");
+    if (modalVerBody) {
+      modalVerBody.addEventListener("click", async (ev) => {
+        const actBtn = ev.target && ev.target.closest("[data-ver-action]");
+        if (!actBtn) return;
+        const act = actBtn.dataset.verAction;
+        if (act === "copy-upgrade") {
+          try {
+            await copyTextSafe("sudo wbcheckin --upgrade --yes");
+            showToast("已复制服务器原地无损热升级命令");
+          } catch (_) {
+            showToast("复制失败，请手动复制升级命令", true);
+          }
+        } else if (act === "update-engine") {
+          closeModal("modal-version-info");
+          promptUpdateUpstreamEngine();
+        }
+      });
+    }
 
     // 修改密码
     $("password-form").addEventListener("submit", async (ev) => {

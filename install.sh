@@ -5,7 +5,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="1.3.0"
+SCRIPT_VERSION="1.4.0"
 APP_REPO_DEFAULT="yys9253462-gif/workbuddy-checkin-panel"
 APP_REF_DEFAULT="main"
 DEFAULT_INSTALL_DIR="/opt/workbuddy-checkin-panel"
@@ -1102,7 +1102,7 @@ sync_app_code() {
   mkdir -p "$INSTALL_DIR" "$INSTALL_DIR/data"
   chmod 700 "$INSTALL_DIR/data"
 
-  local stage
+  local stage stage_commit_sha="" stage_commit_date=""
   stage="$(mktemp -d)"
   TEMP_STAGE_DIR="$stage"
 
@@ -1110,6 +1110,10 @@ sync_app_code() {
     if [ ! -d "$SOURCE_DIR/panel" ] || [ ! -f "$SOURCE_DIR/engine/workbuddy_daily.py" ] || [ ! -f "$SOURCE_DIR/requirements.txt" ]; then
       cleanup_temp_stage
       die "本地源码目录不完整：${SOURCE_DIR}"
+    fi
+    if command -v git >/dev/null 2>&1 && [ -d "$SOURCE_DIR/.git" ]; then
+      stage_commit_sha="$(git -C "$SOURCE_DIR" rev-parse HEAD 2>/dev/null || true)"
+      stage_commit_date="$(git -C "$SOURCE_DIR" log -1 --format=%cI 2>/dev/null || true)"
     fi
     cp -a "$SOURCE_DIR/panel" "$stage/panel"
     cp -a "$SOURCE_DIR/engine" "$stage/engine"
@@ -1172,6 +1176,10 @@ sync_app_code() {
       cleanup_temp_stage
       die "拉取到的源码缺少核心文件，已中止安装。"
     fi
+    if command -v git >/dev/null 2>&1 && [ -d "$stage/repo/.git" ]; then
+      stage_commit_sha="$(git -C "$stage/repo" rev-parse HEAD 2>/dev/null || true)"
+      stage_commit_date="$(git -C "$stage/repo" log -1 --format=%cI 2>/dev/null || true)"
+    fi
     mv "$stage/repo/panel" "$stage/panel"
     mv "$stage/repo/engine" "$stage/engine"
     mv "$stage/repo/requirements.txt" "$stage/requirements.txt"
@@ -1211,6 +1219,28 @@ PYEOF
   cp -a "$stage/requirements.txt" "${target_app}.new/requirements.txt"
   if [ -f "$stage/LICENSE" ]; then cp -a "$stage/LICENSE" "${target_app}.new/LICENSE"; fi
   if [ -f "$stage/THIRD_PARTY_NOTICES.md" ]; then cp -a "$stage/THIRD_PARTY_NOTICES.md" "${target_app}.new/THIRD_PARTY_NOTICES.md"; fi
+
+  # 写入面板安装版本元数据，供网页界面精准核对当前面板版本与远端更新
+  python3 -B - "${target_app}.new/panel_meta.json" "$APP_REPO" "$APP_REF" "$stage_commit_sha" "$stage_commit_date" "$SCRIPT_VERSION" >/dev/null 2>&1 <<'PYEOF' || true
+import datetime
+import json
+import os
+import sys
+
+out_path, repo, ref, sha, cdate, sver = sys.argv[1:7]
+tz = datetime.timezone(datetime.timedelta(hours=8))
+meta = {
+    "panel_repo": repo,
+    "panel_ref": ref,
+    "commit_sha": sha,
+    "commit_date": cdate,
+    "script_version": sver,
+    "installed_at": datetime.datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S"),
+}
+with open(out_path, "wb") as fp:
+    fp.write((json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+os.chmod(out_path, 0o644)
+PYEOF
 
   # 若随源码附带合法的 install.sh，则暂存以便健康门禁通过后一并刷新管理脚本
   if [ -s "$stage/install.sh" ] && bash -n "$stage/install.sh" >/dev/null 2>&1 && grep -qF -e "WorkBuddy 自动签到管理面板" "$stage/install.sh"; then
