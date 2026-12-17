@@ -321,6 +321,14 @@
       allowRemark: true,
     },
     {
+      id: "agent2api",
+      name: "Agent2API 批量导入",
+      ext: ".json",
+      desc: "直导 Agent2API 网关（含 id/uid/驼峰令牌）",
+      defaultRemark: true,
+      allowRemark: true,
+    },
+    {
       id: "vault",
       name: "上游引擎字典",
       ext: ".json",
@@ -389,6 +397,12 @@
       name: "完整备份 JSON",
       ext: ".json",
       desc: "含昵称、备注与启停状态，跨机迁移首选",
+    },
+    {
+      id: "agent2api",
+      name: "Agent2API 国际版导入",
+      ext: ".json",
+      desc: "直导 Agent2API 国际版组（workbuddy-intl）",
     },
     {
       id: "intl_vault",
@@ -2183,7 +2197,7 @@
         ? [
             "备注|AT|uid|RT",
             "WORKBUDDY_INTL_TOKENS",
-            "JSON / 备份",
+            "JSON / Agent2API",
             "wb_intl_tokens.json",
             "CSV / Excel",
             "YAML 清单",
@@ -2191,7 +2205,7 @@
         : [
             "手机号:AT:RT",
             "WORKBUDDY_REFRESH_TOKEN",
-            "JSON / 保险库",
+            "JSON / Agent2API",
             "CSV / Excel",
             "TSV 制表符",
             "---- 四横杠",
@@ -2316,6 +2330,29 @@
         2
       );
     }
+    if (fmt === "agent2api") {
+      return JSON.stringify(
+        {
+          version: 2,
+          exportedAt: 1797512847000,
+          accounts: [
+            {
+              id: "user-" + uid,
+              provider: "workbuddy-intl",
+              edition: "intl",
+              uid: uid,
+              name: name,
+              nickname: "GoogleUser",
+              accessToken: at,
+              refreshToken: rt,
+              enabled: true,
+            },
+          ],
+        },
+        null,
+        2
+      );
+    }
     if (fmt === "intl_vault") {
       const obj = {};
       obj[uid] = { access_token: at, refresh_token: rt, uid: uid, name: name, remark: name, enabled: true };
@@ -2349,6 +2386,29 @@
         {
           format: "workbuddy-checkin-panel",
           accounts: [{ phone: p, access_token: at, refresh_token: rt, remark: rm, enabled: true }],
+        },
+        null,
+        2
+      );
+    }
+    if (fmt === "agent2api") {
+      return JSON.stringify(
+        {
+          version: 2,
+          exportedAt: 1797512847000,
+          accounts: [
+            {
+              id: "user-uid_示例",
+              provider: "workbuddy",
+              edition: "cn",
+              uid: "uid_示例",
+              name: rm || p,
+              nickname: p,
+              accessToken: at,
+              refreshToken: rt,
+              enabled: true,
+            },
+          ],
         },
         null,
         2
@@ -2486,11 +2546,11 @@
     }
     const titleEl = $("modal-export-title");
     const subEl = $("modal-export-subtitle");
-    if (titleEl) titleEl.textContent = isIntl ? "导出国际版账号凭据（6 种格式）" : "导出账号凭据（多格式）";
+    if (titleEl) titleEl.textContent = isIntl ? "导出国际版账号凭据（7 种格式）" : "导出账号凭据（多格式）";
     if (subEl) {
       subEl.textContent = isIntl
-        ? "仅导出国际版独立保险库，兼容上游 workbuddy_intl_daily.py 与跨机无损恢复"
-        : "按需生成标准文件或复制文本，适配跨机迁移、上游脚本与表格备份";
+        ? "仅导出国际版独立保险库，兼容 Agent2API 国际版、上游脚本与跨机无损恢复"
+        : "按需生成标准文件或复制文本，适配 Agent2API 网关、跨机迁移与上游脚本";
     }
     const counts = getExportScopeCounts();
     if (preferredScope === "selected" && counts.selected > 0) {

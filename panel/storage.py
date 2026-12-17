@@ -63,6 +63,12 @@ CREDENTIAL_EXPORT_FORMATS = {
         "mime": "application/json; charset=utf-8",
         "desc": "跨服务器无损迁移首选，完整保留备注与启用状态",
     },
+    "agent2api": {
+        "label": "Agent2API 批量导入（JSON）",
+        "ext": "json",
+        "mime": "application/json; charset=utf-8",
+        "desc": "直接导入 Agent2API 反代网关（含 id / uid / 驼峰令牌）",
+    },
     "vault": {
         "label": "上游引擎字典（wb_refresh_tokens.json）",
         "ext": "json",
@@ -120,6 +126,12 @@ INTL_EXPORT_FORMATS = {
         "ext": "json",
         "mime": "application/json; charset=utf-8",
         "desc": "跨服务器无损迁移国际版首选格式",
+    },
+    "agent2api": {
+        "label": "Agent2API 国际版导入（JSON）",
+        "ext": "json",
+        "mime": "application/json; charset=utf-8",
+        "desc": "直接导入 Agent2API 国际版组（provider=workbuddy-intl，不串区）",
     },
     "intl_vault": {
         "label": "上游国际版字典（wb_intl_tokens.json）",
@@ -371,13 +383,34 @@ def _extract_intl_from_mapping(obj: dict, fallback_key: str = ""):
         or norm.get("rt")
         or ""
     ).strip()
+    # 兼容 Agent2API / 客户端嵌套的 auth 与 account 对象
+    auth_obj = obj.get("auth") if isinstance(obj.get("auth"), dict) else {}
+    acct_obj = obj.get("account") if isinstance(obj.get("account"), dict) else {}
+    if not at and auth_obj:
+        at = str(auth_obj.get("accessToken") or auth_obj.get("access_token") or auth_obj.get("token") or "").strip()
+    if not rt and auth_obj:
+        rt = str(auth_obj.get("refreshToken") or auth_obj.get("refresh_token") or "").strip()
     if not at and not rt:
         return None
-    uid = str(norm.get("uid") or norm.get("user_id") or norm.get("id") or fallback_key or "").strip()
+    raw_uid = str(
+        norm.get("uid")
+        or (acct_obj.get("uid") if acct_obj else "")
+        or norm.get("user_id")
+        or norm.get("userid")
+        or ""
+    ).strip()
+    if not raw_uid:
+        raw_id = str(norm.get("id") or fallback_key or "").strip()
+        if raw_id.startswith("user-") and len(raw_id) > 5:
+            raw_id = raw_id[5:].strip()
+        raw_uid = raw_id
+    uid = raw_uid
     if uid.startswith("eyJ") or "|" in uid:
         uid = ""
     remark = _clean_import_remark(str(norm.get("remark") or norm.get("note") or norm.get("name") or ""))
-    nickname = _clean_import_remark(str(norm.get("nickname") or norm.get("nick") or ""))
+    nickname = _clean_import_remark(
+        str(norm.get("nickname") or (acct_obj.get("nickname") if acct_obj else "") or norm.get("nick") or "")
+    )
     enabled_val = _parse_optional_bool(norm.get("enabled"))
     return {
         "uid": uid,
@@ -1193,6 +1226,10 @@ def _extract_from_mapping(obj: dict, fallback_phone: str = "") -> dict:
                 merged[k] = obj[k]
         obj = merged
 
+    # 兼容官方客户端登录态与 Agent2API 嵌套结构：{"auth": {...}, "account": {...}}
+    auth_nested = obj.get("auth") if isinstance(obj.get("auth"), dict) else {}
+    acct_nested = obj.get("account") if isinstance(obj.get("account"), dict) else {}
+
     lower_map = {str(k).strip().lower(): v for k, v in obj.items()}
 
     def _pick(*keys):
@@ -1202,10 +1239,26 @@ def _extract_from_mapping(obj: dict, fallback_phone: str = "") -> dict:
                 return v
         return ""
 
-    phone = _pick("phone", "account", "id", "user", "username", "mobile", "uid_phone", "手机号", "账号", "账号标识")
+    phone = _pick("phone", "account", "user", "username", "mobile", "uid_phone", "手机号", "账号", "账号标识")
+    if not phone or isinstance(phone, dict):
+        raw_id = str(_pick("id") or "").strip()
+        # Agent2API 的合成主键（user-<uid>）不是手机号，留空交由令牌载荷 preferred_username 反推真实手机号
+        is_agent2api_id = raw_id.startswith("user-") and (
+            "uid" in lower_map or "provider" in lower_map or bool(acct_nested.get("uid"))
+        )
+        phone = "" if is_agent2api_id else raw_id
     at = _pick("access_token", "accesstoken", "at", "token", "access", "访问令牌")
     rt = _pick("refresh_token", "refreshtoken", "rt", "refresh", "刷新令牌")
+    if not at and auth_nested:
+        at = auth_nested.get("accessToken") or auth_nested.get("access_token") or auth_nested.get("token") or ""
+    if not rt and auth_nested:
+        rt = auth_nested.get("refreshToken") or auth_nested.get("refresh_token") or ""
     remark = _pick("remark", "note", "memo", "label", "name", "comment", "备注", "说明")
+    # 若仅由 Agent2API 导出填充的脱敏手机号充当 name（无单独 remark），回导时不污染备注栏
+    if remark and "remark" not in lower_map and "note" not in lower_map:
+        nick_val = str(lower_map.get("nickname") or "").strip()
+        if str(remark).strip() == nick_val and "****" in nick_val:
+            remark = ""
     enabled_raw = None
     for k in ("enabled", "enable", "active", "is_enabled", "status", "启用", "启用状态", "状态"):
         if k in lower_map and lower_map[k] is not None and str(lower_map[k]).strip() != "":
@@ -2436,13 +2489,15 @@ class PanelStore:
                 continue
             if scope_key == "selected" and key not in selected_set:
                 continue
-            at = "" if rt_only else str(ent.get("access_token") or "").strip()
+            raw_at = str(ent.get("access_token") or "").strip()
+            at = "" if rt_only else raw_at
             rt = str(ent.get("refresh_token") or "").strip()
             if not at and not rt:
                 continue
             rows.append(
                 {
                     "phone": key,
+                    "raw_access_token": raw_at,
                     "access_token": at,
                     "refresh_token": rt,
                     "remark": str(ent.get("remark") or ""),
@@ -2505,6 +2560,54 @@ class PanelStore:
                     }
                     for r in rows
                 ],
+            }
+            content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        elif fmt_key == "agent2api":
+            # 严格对齐 Agent2API 批量导入协议（version=2 + id/provider/edition/uid/accessToken/refreshToken）
+            seen_ids = set()
+            a2a_accounts = []
+            for r in rows:
+                uid_val = (
+                    str(decode_jwt_payload(r["raw_access_token"]).get("sub") or "").strip()
+                    or str(decode_jwt_payload(r["refresh_token"]).get("sub") or "").strip()
+                    or f"phone-{r['phone']}"
+                )
+                base_id = f"user-{uid_val}"
+                rec_id = base_id
+                seq = 2
+                while rec_id in seen_ids:
+                    rec_id = f"{base_id}-{seq}"
+                    seq += 1
+                seen_ids.add(rec_id)
+                at_meta = inspect_token_meta(r["access_token"]) if r["access_token"] else {}
+                rt_meta = inspect_token_meta(r["refresh_token"]) if r["refresh_token"] else {}
+                masked = mask_phone(r["phone"])
+                disp_name = (r["remark"] if include_remark and r["remark"] else "") or masked
+                a2a_accounts.append(
+                    {
+                        "id": rec_id,
+                        "provider": "workbuddy",
+                        "edition": "cn",
+                        "uid": uid_val,
+                        "name": disp_name,
+                        "nickname": masked,
+                        "accessToken": r["access_token"],
+                        "refreshToken": r["refresh_token"],
+                        "expiresAt": int(at_meta["exp_ts"]) * 1000 if at_meta.get("exp_ts") else None,
+                        "refreshExpiresAt": int(rt_meta["exp_ts"]) * 1000 if rt_meta.get("exp_ts") else None,
+                        "domain": "",
+                        "endpoint": "",
+                        "prefixPath": "",
+                        "platform": "",
+                        "type": "personal",
+                        "enabled": bool(r["enabled"]),
+                        "proxy": None,
+                    }
+                )
+            payload = {
+                "version": 2,
+                "exportedAt": int(time.time() * 1000),
+                "accounts": a2a_accounts,
             }
             content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         elif fmt_key == "vault":
@@ -2956,6 +3059,57 @@ class PanelStore:
                     }
                     for r in rows
                 ],
+            }
+            content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        elif fmt_key == "agent2api":
+            # 严格对齐 Agent2API 国际版批量导入协议（provider=workbuddy-intl + edition=intl，不串入国内版）
+            seen_ids = set()
+            a2a_accounts = []
+            for r in rows:
+                uid_val = str(r["uid"] or "").strip()
+                if uid_val.startswith("intl_"):
+                    jwt_sub = (
+                        str(decode_jwt_payload(r["access_token"]).get("sub") or "").strip()
+                        or str(decode_jwt_payload(r["refresh_token"]).get("sub") or "").strip()
+                    )
+                    if jwt_sub:
+                        uid_val = jwt_sub
+                base_id = f"user-{uid_val}"
+                rec_id = base_id
+                seq = 2
+                while rec_id in seen_ids:
+                    rec_id = f"{base_id}-{seq}"
+                    seq += 1
+                seen_ids.add(rec_id)
+                at_meta = inspect_token_meta(r["access_token"]) if r["access_token"] else {}
+                rt_meta = inspect_token_meta(r["refresh_token"]) if r["refresh_token"] else {}
+                disp_name = r["remark"] or r["nickname"] or mask_intl_uid(uid_val)
+                nick_val = r["nickname"] or r["remark"] or mask_intl_uid(uid_val)
+                a2a_accounts.append(
+                    {
+                        "id": rec_id,
+                        "provider": "workbuddy-intl",
+                        "edition": "intl",
+                        "uid": uid_val,
+                        "name": disp_name,
+                        "nickname": nick_val,
+                        "accessToken": r["access_token"],
+                        "refreshToken": r["refresh_token"],
+                        "expiresAt": int(at_meta["exp_ts"]) * 1000 if at_meta.get("exp_ts") else None,
+                        "refreshExpiresAt": int(rt_meta["exp_ts"]) * 1000 if rt_meta.get("exp_ts") else None,
+                        "domain": "",
+                        "endpoint": "",
+                        "prefixPath": "",
+                        "platform": "",
+                        "type": "personal",
+                        "enabled": bool(r["enabled"]),
+                        "proxy": None,
+                    }
+                )
+            payload = {
+                "version": 2,
+                "exportedAt": int(time.time() * 1000),
+                "accounts": a2a_accounts,
             }
             content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         elif fmt_key == "intl_vault":

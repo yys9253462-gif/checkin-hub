@@ -1523,8 +1523,8 @@ def test_export_all_nine_formats_and_lossless_roundtrip(tmp_path):
     store.upsert_account(p2, at2, rt2, remark="主力二号", enabled=True)
     store.upsert_account(p3, at3, rt3, remark="备用暂停号", enabled=False)
 
-    # 1. 遍历全部 9 种格式：完整导出 -> 解析导回往返验证
-    assert len(CREDENTIAL_EXPORT_FORMATS) == 9
+    # 1. 遍历全部 10 种格式（含 Agent2API 批量导入格式）：完整导出 -> 解析导回往返验证
+    assert len(CREDENTIAL_EXPORT_FORMATS) == 10
     for fmt in CREDENTIAL_EXPORT_FORMATS:
         res = store.export_accounts_credentials(fmt=fmt, scope="all", rt_only=False, include_remark=True)
         assert res["count"] == 3
@@ -1543,12 +1543,12 @@ def test_export_all_nine_formats_and_lossless_roundtrip(tmp_path):
         assert by_phone[p3]["access_token"] == at3 and by_phone[p3]["refresh_token"] == rt3
 
         # 结构化格式必须 100% 无损还原备注（含公式字符与逗号）和暂停状态
-        if fmt in ("json", "vault", "csv", "tsv", "yaml"):
+        if fmt in ("json", "agent2api", "vault", "csv", "tsv", "yaml"):
             assert by_phone[p1]["remark"] == "=SUM(1,2),一区", f"格式 {fmt} 备注未无损还原"
             assert by_phone[p3]["enabled"] is False, f"格式 {fmt} 暂停状态未无损还原"
             assert by_phone[p2]["enabled"] is True
 
-    # 2. 遍历全部 9 种格式：仅导出刷新令牌（rt_only=True）同样全往返无损
+    # 2. 遍历全部 10 种格式：仅导出刷新令牌（rt_only=True）同样全往返无损
     for fmt in CREDENTIAL_EXPORT_FORMATS:
         res_rt = store.export_accounts_credentials(fmt=fmt, scope="all", rt_only=True, include_remark=True)
         assert at1 not in res_rt["content"]
@@ -1611,7 +1611,7 @@ def test_http_accounts_import_preview_conflict_and_multi_format_export(tmp_path)
 
             # 3. 获取支持格式列表
             r_fmts = sess.get(f"{base}/api/accounts/export-formats", timeout=5)
-            assert r_fmts.status_code == 200 and len(r_fmts.json()["formats"]) == 9
+            assert r_fmts.status_code == 200 and len(r_fmts.json()["formats"]) == 10
 
             # 4. dry_run 预检 CSV（含已存在 p1 与新号 p2，conflict_mode=skip）：不写盘且绝不回传令牌明文
             csv_payload = (
@@ -2671,4 +2671,90 @@ def test_intl_http_oauth_import_export_probe_and_account_lifecycle(tmp_path):
         app.scheduler.stop()
         app.runner.shutdown()
         thread.join(timeout=3)
+
+
+def test_agent2api_export_schema_and_roundtrip_cn_and_intl(tmp_path):
+    """验证国内版与国际版 Agent2API 批量导出严格满足反代网关契约（id/uid/provider/驼峰令牌/毫秒过期），且可无损导回本面板。"""
+    from panel.storage import INTL_EXPORT_FORMATS, parse_intl_credential_payload
+
+    assert "agent2api" in CREDENTIAL_EXPORT_FORMATS
+    assert "agent2api" in INTL_EXPORT_FORMATS
+    assert len(INTL_EXPORT_FORMATS) == 7
+
+    store = PanelStore(tmp_path)
+    p1, p2 = "13800001234", "15000005678"
+    at1 = make_fake_jwt(typ="Bearer", user=p1, sub="cn-uid-aaa-001", exp_offset_days=20, tag="a2a1a")
+    rt1 = make_fake_jwt(typ="Offline", user=p1, sub="cn-uid-aaa-001", exp_offset_days=28, tag="a2a1r")
+    at2 = make_fake_jwt(typ="Bearer", user=p2, sub="cn-uid-bbb-002", exp_offset_days=15, tag="a2a2a")
+    rt2 = make_fake_jwt(typ="Offline", user=p2, sub="cn-uid-bbb-002", exp_offset_days=25, tag="a2a2r")
+    store.upsert_account(p1, at1, rt1, remark="国内主力号", enabled=True)
+    store.upsert_account(p2, at2, rt2, remark="", enabled=False)
+
+    # 1. 国内版 Agent2API 批量导出结构校验
+    cn_exp = store.export_accounts_credentials(fmt="agent2api", scope="all", rt_only=False, include_remark=True)
+    assert cn_exp["count"] == 2
+    assert cn_exp["filename"].endswith(".json")
+    cn_doc = json.loads(cn_exp["content"])
+    assert cn_doc["version"] == 2
+    assert isinstance(cn_doc["exportedAt"], int) and cn_doc["exportedAt"] > 10**12
+    assert isinstance(cn_doc["accounts"], list) and len(cn_doc["accounts"]) == 2
+
+    by_uid = {item["uid"]: item for item in cn_doc["accounts"]}
+    assert set(by_uid.keys()) == {"cn-uid-aaa-001", "cn-uid-bbb-002"}
+    rec1 = by_uid["cn-uid-aaa-001"]
+    assert rec1["id"] == "user-cn-uid-aaa-001"
+    assert rec1["provider"] == "workbuddy"
+    assert rec1["edition"] == "cn"
+    assert rec1["name"] == "国内主力号"
+    assert rec1["nickname"] == "138****34"
+    assert rec1["accessToken"] == at1
+    assert rec1["refreshToken"] == rt1
+    assert isinstance(rec1["expiresAt"], int) and rec1["expiresAt"] > 10**12
+    assert isinstance(rec1["refreshExpiresAt"], int) and rec1["refreshExpiresAt"] > 10**12
+    assert rec1["domain"] == "" and rec1["endpoint"] == "" and rec1["prefixPath"] == "" and rec1["platform"] == ""
+    assert rec1["type"] == "personal" and rec1["enabled"] is True and rec1["proxy"] is None
+
+    rec2 = by_uid["cn-uid-bbb-002"]
+    assert rec2["id"] == "user-cn-uid-bbb-002"
+    assert rec2["name"] == "150****78"
+    assert rec2["enabled"] is False
+
+    # 2. 国内版导回本面板：必须反推出真实 11 位手机号，绝不把 user-cn-uid-* 当手机号，且无备注账号不被脱敏号污染
+    re_cn = parse_credential_payload(cn_exp["content"], filename=cn_exp["filename"])
+    assert re_cn["errors"] == []
+    re_by_phone = {x["phone"]: x for x in re_cn["items"]}
+    assert set(re_by_phone.keys()) == {p1, p2}
+    assert re_by_phone[p1]["remark"] == "国内主力号"
+    assert re_by_phone[p2]["remark"] == ""
+    assert re_by_phone[p2]["enabled"] is False
+
+    # 3. 国际版 Agent2API 批量导出结构校验（provider=workbuddy-intl，绝不串入国内版）
+    iat = make_fake_intl_jwt(sub="intl-uid-9901", exp_offset_days=25, tag="ia2a")
+    irt = make_fake_intl_jwt(sub="intl-uid-9901", exp_offset_days=360, tag="ia2r")
+    store.upsert_intl_account("intl-uid-9901", iat, irt, remark="国际谷歌号", nickname="AliceIntl", enabled=True)
+
+    intl_exp = store.export_intl_accounts_credentials(fmt="agent2api", scope="all")
+    assert intl_exp["count"] == 1
+    intl_doc = json.loads(intl_exp["content"])
+    assert intl_doc["version"] == 2
+    irec = intl_doc["accounts"][0]
+    assert irec["id"] == "user-intl-uid-9901"
+    assert irec["provider"] == "workbuddy-intl"
+    assert irec["edition"] == "intl"
+    assert irec["uid"] == "intl-uid-9901"
+    assert irec["name"] == "国际谷歌号"
+    assert irec["nickname"] == "AliceIntl"
+    assert irec["accessToken"] == iat
+    assert irec["refreshToken"] == irt
+    assert isinstance(irec["expiresAt"], int) and irec["expiresAt"] > 10**12
+    assert isinstance(irec["refreshExpiresAt"], int) and irec["refreshExpiresAt"] > 10**12
+
+    # 4. 国际版导回本面板无损还原原始 uid（不带 user- 前缀）
+    re_intl = parse_intl_credential_payload(intl_exp["content"], filename=intl_exp["filename"])
+    assert re_intl["errors"] == []
+    assert len(re_intl["items"]) == 1
+    assert re_intl["items"][0]["uid"] == "intl-uid-9901"
+    assert re_intl["items"][0]["access_token"] == iat
+    assert re_intl["items"][0]["refresh_token"] == irt
+
 
