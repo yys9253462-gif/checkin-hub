@@ -1346,11 +1346,11 @@
     });
     const titleEl = $("accounts-vault-title");
     const descEl = $("accounts-vault-desc");
-    if (titleEl) titleEl.textContent = isIntl ? "国际版账号保险库（workbuddy.ai）" : "国内版账号保险库";
+    if (titleEl) titleEl.textContent = isIntl ? "国际版账号保险库" : "国内版账号保险库";
     if (descEl) {
       descEl.textContent = isIntl
-        ? "独立物理隔离存储（intl_accounts_vault.json，权限 0600），与国内版完全隔离防串区，支持约 1 年长效刷新令牌自动轮换。"
-        : "凭据仅落盘于服务器受限目录（权限 0600），日常列表全程脱敏展示，仅在主动导出时按需生成。";
+        ? "workbuddy.ai · 独立物理隔离存储（权限 0600），与国内版防串区，支持约 1 年长效刷新令牌。"
+        : "workbuddy.cn · 凭据仅落盘于服务器受限目录（权限 0600），日常列表全程脱敏展示。";
     }
     const smsBtn = $("btn-open-sms-modal");
     const oauthBtn = $("btn-open-intl-oauth-modal");
@@ -1363,8 +1363,8 @@
     const searchInp = $("account-search-input");
     if (searchInp) {
       searchInp.placeholder = isIntl
-        ? "搜索国际版昵称、脱敏标识、备注或状态..."
-        : "搜索脱敏手机号、备注、签发域或状态...";
+        ? "搜索国际版昵称、备注或状态..."
+        : "搜索手机号、备注或签发域...";
     }
     const list = getEditionAccounts(state.accountEdition);
     updateAccountFilterPills(list);
@@ -2081,6 +2081,8 @@
 
     const selectedInVisible = visibleIds.filter((id) => selSet.has(id)).length;
     const totalSelected = selSet.size;
+    bar.classList.toggle("has-selection", totalSelected > 0);
+    bar.classList.toggle("is-intl", ed === "intl");
     if (checkAll) {
       checkAll.checked = totalVisible > 0 && selectedInVisible === totalVisible;
       checkAll.indeterminate = selectedInVisible > 0 && selectedInVisible < totalVisible;
@@ -2684,67 +2686,76 @@
 
     updateBatchBar(filtered.map((a) => String(a.id)), ed);
 
-    const renderExpiryChip = (label, iconSvg, meta, warnThreshold) => {
+    const renderLedgerTokenCell = (label, iconSvg, meta, warnThreshold) => {
       const expStr = (meta && meta.exp_str) || "未知";
       const days = meta && meta.days_left != null ? Number(meta.days_left) : null;
       const expired = Boolean(meta && meta.expired);
       let toneCls = "";
-      let valText = expStr;
+      let mainText = expStr;
+      let subBadge = "";
       if (days != null && Number.isFinite(days)) {
         if (expired || days <= 0) {
           toneCls = " is-danger";
-          valText = expStr !== "未知" ? (expStr.slice(0, 10) + " · 已过期") : "已过期";
+          mainText = expStr !== "未知" && expStr.length >= 10 ? expStr.slice(5, 10) : "已过期";
+          subBadge = '<span class="ledger-sub-pill is-danger">已过期</span>';
         } else {
-          const shortDate = expStr.length >= 10 ? expStr.slice(0, 10) : expStr;
-          valText = shortDate + "（剩 " + days + " 天）";
-          if (days <= warnThreshold) toneCls = " is-warn";
+          mainText = expStr.length >= 10 ? expStr.slice(5, 10) : expStr;
+          const isWarn = days <= warnThreshold;
+          if (isWarn) toneCls = " is-warn";
+          subBadge = '<span class="ledger-sub-pill' + (isWarn ? " is-warn" : "") + '">剩 ' + escapeHtml(days) + " 天</span>";
         }
       }
       return (
-        '<span class="meta-chip' + toneCls + '" title="' + escapeHtml(label + "：" + expStr) + '">' +
-        iconSvg +
-        '<span class="mc-k">' + escapeHtml(label) + "</span>" +
-        '<span class="mc-v">' + escapeHtml(valText) + "</span>" +
-        "</span>"
+        '<div class="acc-ledger-cell' + toneCls + '" title="' + escapeHtml(label + "：" + expStr) + '">' +
+        '  <div class="acc-ledger-label">' + iconSvg + "<span>" + escapeHtml(label) + "</span></div>" +
+        '  <div class="acc-ledger-val">' +
+        '    <span class="ledger-main">' + escapeHtml(mainText) + "</span>" +
+        subBadge +
+        "  </div>" +
+        "</div>"
       );
     };
 
-    const renderCreditExpiryManageChip = (sm) => {
-      const ed = getCreditExpiryDetail(sm);
-      const tip = escapeHtml(buildCreditExpiryTooltip(ed));
-      if (!ed.has_data) {
+    const renderLedgerCreditExpiryCell = (sm) => {
+      const edInfo = getCreditExpiryDetail(sm);
+      const tip = escapeHtml(buildCreditExpiryTooltip(edInfo));
+      if (!edInfo.has_data) {
         return (
-          '<span class="meta-chip" title="' + tip + '">' +
-          UI_ICONS.hourglass +
-          '<span class="mc-k">积分到期</span>' +
-          '<span class="mc-v muted">待同步</span>' +
-          "</span>"
+          '<div class="acc-ledger-cell is-expiry-cell" title="' + tip + '">' +
+          '  <div class="acc-ledger-label">' + UI_ICONS.hourglass + "<span>积分到期</span></div>" +
+          '  <div class="acc-ledger-val"><span class="ledger-main is-muted">待首次同步</span></div>' +
+          "</div>"
         );
       }
-      if (ed.fallback_text || !ed.nearest_points) {
+      if (edInfo.fallback_text || !edInfo.nearest_points) {
         return (
-          '<span class="meta-chip" title="' + tip + '">' +
-          UI_ICONS.hourglass +
-          '<span class="mc-k">积分到期</span>' +
-          '<span class="mc-v">' + escapeHtml(ed.fallback_text || ed.raw || "暂无") + "</span>" +
-          "</span>"
+          '<div class="acc-ledger-cell is-expiry-cell" title="' + tip + '">' +
+          '  <div class="acc-ledger-label">' + UI_ICONS.hourglass + "<span>积分到期</span></div>" +
+          '  <div class="acc-ledger-val"><span class="ledger-main">' + escapeHtml(edInfo.fallback_text || edInfo.raw || "暂无近期到期") + "</span></div>" +
+          "</div>"
         );
       }
-      const toneCls = ed.urgency === "today" ? " is-danger" : (ed.urgency === "soon" ? " is-warn" : "");
-      const verb = ed.nearest_tag === "月包清零" ? "清零" : "到期";
-      const dateStr = ed.nearest_full_date || ed.nearest_date;
-      let valStr = dateStr + " " + verb + " " + formatNumber(ed.nearest_points) + " 分";
-      if (ed.soon_points > 0 && Number(ed.soon_points) > Number(ed.nearest_points)) {
-        valStr += "（" + (ed.soon_days || 7) + "天内 " + formatNumber(ed.soon_points) + " 分）";
-      } else if (ed.nearest_when) {
-        valStr += "（" + ed.nearest_when + "）";
+      const toneCls = edInfo.urgency === "today" ? " is-danger" : (edInfo.urgency === "soon" ? " is-warn" : "");
+      const verb = edInfo.nearest_tag === "月包清零" ? "清零" : "到期";
+      const shortDate = (edInfo.nearest_full_date && edInfo.nearest_full_date.length >= 10)
+        ? edInfo.nearest_full_date.slice(5, 10)
+        : (edInfo.nearest_date || "");
+      const whenPrefix = edInfo.urgency === "today" ? "今天" : (edInfo.nearest_days_left === 1 ? "明天" : (shortDate + " "));
+      const mainLabel = whenPrefix + verb + " " + formatNumber(edInfo.nearest_points) + " 分";
+      let subHtml = "";
+      if (edInfo.soon_points > 0 && Number(edInfo.soon_points) > Number(edInfo.nearest_points)) {
+        subHtml = '<span class="ledger-sub-pill' + toneCls + '">' + (edInfo.soon_days || 7) + "天内 " + escapeHtml(formatNumber(edInfo.soon_points)) + " 分</span>";
+      } else if (edInfo.nearest_when && edInfo.urgency !== "today" && edInfo.nearest_days_left !== 1) {
+        subHtml = '<span class="ledger-sub-pill' + toneCls + '">' + escapeHtml(edInfo.nearest_when) + "</span>";
       }
       return (
-        '<span class="meta-chip' + toneCls + '" title="' + tip + '">' +
-        UI_ICONS.hourglass +
-        '<span class="mc-k">积分到期</span>' +
-        '<span class="mc-v">' + escapeHtml(valStr) + "</span>" +
-        "</span>"
+        '<div class="acc-ledger-cell is-expiry-cell' + toneCls + '" title="' + tip + '">' +
+        '  <div class="acc-ledger-label">' + UI_ICONS.hourglass + "<span>积分到期</span></div>" +
+        '  <div class="acc-ledger-val">' +
+        '    <span class="ledger-main' + toneCls + '">' + escapeHtml(mainLabel) + "</span>" +
+        subHtml +
+        "  </div>" +
+        "</div>"
       );
     };
 
@@ -2768,67 +2779,79 @@
           : acc.remark;
         const remarkChipHtml = remarkLabel
           ? '<span class="remark-chip" title="' + escapeHtml(remarkLabel) + '">' + UI_ICONS.tag + "<span>" + escapeHtml(remarkLabel) + "</span></span>"
-          : '<span class="remark-chip is-empty">' + UI_ICONS.tag + "<span>未设备注</span></span>";
+          : '<span class="acc-remark-muted">未设备注</span>';
         const uidChipHtml = isIntl
           ? '<span class="remark-chip" title="脱敏国际版标识">' + UI_ICONS.globe + "<span>" + escapeHtml(acc.masked_uid) + "</span></span>"
           : "";
 
-        const streakParts = [];
+        const streakBadges = [];
         if (isIntl) {
-          if (sm.checkin_streak != null && sm.checkin_streak !== "?") streakParts.push("连登 " + sm.checkin_streak + " 天");
-          if (sm.report_ok === true) streakParts.push("活跃已上报");
+          if (sm.checkin_streak != null && sm.checkin_streak !== "?") {
+            streakBadges.push('<span class="acc-streak-pill is-intl">连登 ' + escapeHtml(sm.checkin_streak) + " 天</span>");
+          }
+          if (sm.report_ok === true) {
+            streakBadges.push('<span class="acc-streak-pill is-ok">活跃已上报</span>');
+          }
         } else {
-          if (sm.checkin_streak != null && sm.checkin_streak !== "?") streakParts.push("连签 " + sm.checkin_streak + " 天");
+          if (sm.checkin_streak != null && sm.checkin_streak !== "?") {
+            streakBadges.push('<span class="acc-streak-pill">连签 ' + escapeHtml(sm.checkin_streak) + " 天</span>");
+          }
+          if (sm.active_streak != null && sm.active_streak !== "?") {
+            streakBadges.push('<span class="acc-streak-pill is-neutral">活跃 ' + escapeHtml(sm.active_streak) + " 天</span>");
+          }
         }
-        if (acc.last_message) streakParts.push(acc.last_message);
-        const summaryVal = streakParts.length ? streakParts.join(" · ") : "待首次执行";
+        const statusMsg = acc.last_message || "等待首次执行同步";
         const updatedRaw = String(acc.updated || "未知");
         const updatedShort = updatedRaw.length >= 16 ? updatedRaw.slice(5, 16) : updatedRaw;
 
         const rowStateCls =
           (acc.health === "expired" ? " is-expired" : (acc.health === "expiring" ? " is-expiring" : "")) +
-          (isSelected ? " is-selected" : "");
+          (isSelected ? " is-selected" : "") +
+          (isIntl ? " is-intl-row" : "");
         const rtWarnDays = isIntl ? 14 : 7;
 
         return (
           '<div class="account-manage-row' + rowStateCls + '">' +
-          '  <div class="account-identity">' +
-          '    <input type="checkbox" class="acc-select-check" data-acc-select="' + escapeHtml(idStr) + '" aria-label="勾选账号 ' + escapeHtml(primaryTitle) + '"' + checked + ">" +
-          '    <div class="account-avatar ' + (isIntl ? "is-intl-avatar " : "") + escapeHtml(acc.health) + '">' + escapeHtml(avatarTxt) + "</div>" +
-          '    <div class="account-identity-body">' +
-          '      <div class="account-title-row">' +
-          '        <span class="account-phone">' + escapeHtml(primaryTitle) + "</span>" +
-          '        <span class="badge ' + badgeCls + '"><span class="badge-dot"></span>' + escapeHtml(acc.health_label) + "</span>" +
+          '  <div class="acc-row-top">' +
+          '    <div class="acc-row-lead">' +
+          '      <input type="checkbox" class="acc-select-check" data-acc-select="' + escapeHtml(idStr) + '" aria-label="勾选账号 ' + escapeHtml(primaryTitle) + '"' + checked + ">" +
+          '      <div class="account-avatar ' + (isIntl ? "is-intl-avatar " : "") + escapeHtml(acc.health) + '">' + escapeHtml(avatarTxt) + "</div>" +
+          '      <div class="acc-row-title-block">' +
+          '        <div class="account-title-row">' +
+          '          <span class="account-phone">' + escapeHtml(primaryTitle) + "</span>" +
+          '          <span class="badge ' + badgeCls + '"><span class="badge-dot"></span>' + escapeHtml(acc.health_label) + "</span>" +
           uidChipHtml +
           remarkChipHtml +
           creditPillHtml +
-          "      </div>" +
-          '      <div class="account-meta-strip">' +
-          renderCreditExpiryManageChip(sm) +
-          renderExpiryChip("访问到期", UI_ICONS.key, acc.at_meta, 5) +
-          renderExpiryChip("刷新到期", UI_ICONS.shield, acc.rt_meta, rtWarnDays) +
-          '        <span class="meta-chip" title="' + escapeHtml("最近轮换时间：" + updatedRaw) + '">' +
-          UI_ICONS.clock +
-          '          <span class="mc-k">最近轮换</span>' +
-          '          <span class="mc-v">' + escapeHtml(updatedShort) + "</span>" +
-          "        </span>" +
-          '        <span class="meta-chip" title="' + escapeHtml("签发域：" + iss + " ｜ 状态：" + summaryVal) + '">' +
-          UI_ICONS.pulse +
-          '          <span class="mc-k">状态摘要</span>' +
-          '          <span class="mc-v">' + escapeHtml(summaryVal) + "</span>" +
-          "        </span>" +
+          "        </div>" +
           "      </div>" +
           "    </div>" +
-          "  </div>" +
-          '  <div class="account-actions-group">' +
-          '    <button type="button" class="btn btn-xs btn-primary' + (isIntl ? " btn-intl-primary" : "") + '" data-acc-run="full" data-acc-edition="' + ed + '" data-acc-id="' + escapeHtml(idStr) + '">' + (isIntl ? "立即活跃" : "立即签到") + "</button>" +
-          '    <button type="button" class="btn btn-xs btn-secondary" data-acc-refresh="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '">立即续期</button>' +
-          '    <span class="action-divider" aria-hidden="true"></span>' +
-          '    <button type="button" class="btn btn-xs btn-ghost" data-acc-copy="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '">复制摘要</button>' +
-          '    <button type="button" class="btn btn-xs btn-ghost" data-acc-remark="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '" data-cur-remark="' + escapeHtml(acc.remark || "") + '" data-acc-masked="' + escapeHtml(primaryTitle) + '">改备注</button>' +
-          '    <button type="button" class="btn btn-xs btn-ghost" data-acc-toggle="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '" data-cur-enabled="' + (acc.enabled ? "1" : "0") + '">' +
+          '    <div class="account-actions-group">' +
+          '      <button type="button" class="btn btn-xs btn-primary' + (isIntl ? " btn-intl-primary" : "") + '" data-acc-run="full" data-acc-edition="' + ed + '" data-acc-id="' + escapeHtml(idStr) + '">' + (isIntl ? "立即活跃" : "立即签到") + "</button>" +
+          '      <button type="button" class="btn btn-xs btn-secondary" data-acc-refresh="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '">立即续期</button>' +
+          '      <span class="action-divider" aria-hidden="true"></span>' +
+          '      <button type="button" class="btn btn-xs btn-ghost" data-acc-copy="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '">复制摘要</button>' +
+          '      <button type="button" class="btn btn-xs btn-ghost" data-acc-remark="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '" data-cur-remark="' + escapeHtml(acc.remark || "") + '" data-acc-masked="' + escapeHtml(primaryTitle) + '">改备注</button>' +
+          '      <button type="button" class="btn btn-xs btn-ghost" data-acc-toggle="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '" data-cur-enabled="' + (acc.enabled ? "1" : "0") + '">' +
           (acc.enabled ? "暂停" : "启用") + "</button>" +
-          '    <button type="button" class="btn btn-xs btn-danger" data-acc-delete="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '" data-acc-masked="' + escapeHtml(primaryTitle) + '">删除</button>' +
+          '      <button type="button" class="btn btn-xs btn-danger" data-acc-delete="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '" data-acc-masked="' + escapeHtml(primaryTitle) + '">删除</button>' +
+          "    </div>" +
+          "  </div>" +
+          '  <div class="acc-ledger-bar">' +
+          renderLedgerCreditExpiryCell(sm) +
+          renderLedgerTokenCell("访问到期", UI_ICONS.key, acc.at_meta, 5) +
+          renderLedgerTokenCell("刷新到期", UI_ICONS.shield, acc.rt_meta, rtWarnDays) +
+          '    <div class="acc-ledger-cell" title="' + escapeHtml("最近轮换时间：" + updatedRaw) + '">' +
+          '      <div class="acc-ledger-label">' + UI_ICONS.clock + "<span>最近轮换</span></div>" +
+          '      <div class="acc-ledger-val"><span class="ledger-main">' + escapeHtml(updatedShort) + "</span></div>" +
+          "    </div>" +
+          "  </div>" +
+          '  <div class="acc-row-foot" title="' + escapeHtml("签发域：" + iss + " ｜ " + statusMsg) + '">' +
+          '    <div class="acc-row-foot-left">' +
+          streakBadges.join("") +
+          '      <span class="acc-status-text">' + UI_ICONS.pulse + "<span>" + escapeHtml(statusMsg) + "</span></span>" +
+          "    </div>" +
+          '    <span class="acc-iss-hint">' + escapeHtml(iss.replace(/^https?:\/\//, "")) + "</span>" +
           "  </div>" +
           "</div>"
         );

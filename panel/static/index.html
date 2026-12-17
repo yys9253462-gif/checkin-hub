@@ -352,51 +352,50 @@
 
       <!-- 面板 2：账号与凭据 -->
       <section id="tab-accounts" class="tab-panel hidden">
-        <div class="card command-card">
-          <div id="accounts-edition-switch" class="edition-switch-bar" role="tablist" aria-label="账号保险库版区切换">
-            <button type="button" class="edition-tab active" data-acc-edition="cn" role="tab" aria-selected="true">
-              <span class="edition-tab-dot is-cn" aria-hidden="true"></span>
-              <span class="edition-tab-name">国内版保险库</span>
-              <span class="edition-tab-host">workbuddy.cn</span>
-              <span id="acc-tab-cnt-cn" class="edition-tab-cnt">0</span>
-            </button>
-            <button type="button" class="edition-tab is-intl" data-acc-edition="intl" role="tab" aria-selected="false">
-              <span class="edition-tab-dot is-intl" aria-hidden="true"></span>
-              <span class="edition-tab-name">国际版保险库</span>
-              <span class="edition-tab-host">workbuddy.ai</span>
-              <span id="acc-tab-cnt-intl" class="edition-tab-cnt">0</span>
-            </button>
-          </div>
-
-          <div class="action-bar">
-            <div class="action-bar-info">
-              <h3 id="accounts-vault-title">国内版账号保险库</h3>
-              <p id="accounts-vault-desc" class="muted">凭据仅落盘于服务器受限目录（权限 0600），日常列表全程脱敏展示，仅在主动导出时按需生成。</p>
+        <div class="card command-card vault-header-card">
+          <div class="vault-head-block">
+            <div class="vault-head-top">
+              <div class="vault-title-row">
+                <h3 id="accounts-vault-title">国内版账号保险库</h3>
+                <div id="accounts-edition-switch" class="edition-seg-pill" role="tablist" aria-label="账号保险库版区切换">
+                  <button type="button" class="edition-tab active" data-acc-edition="cn" role="tab" aria-selected="true" title="workbuddy.cn 国内版保险库">
+                    <span class="edition-tab-dot is-cn" aria-hidden="true"></span>
+                    <span class="edition-tab-name">国内版</span>
+                    <span id="acc-tab-cnt-cn" class="edition-tab-cnt">0</span>
+                  </button>
+                  <button type="button" class="edition-tab is-intl" data-acc-edition="intl" role="tab" aria-selected="false" title="workbuddy.ai 国际版保险库">
+                    <span class="edition-tab-dot is-intl" aria-hidden="true"></span>
+                    <span class="edition-tab-name">国际版</span>
+                    <span id="acc-tab-cnt-intl" class="edition-tab-cnt">0</span>
+                  </button>
+                </div>
+              </div>
+              <div class="btn-group vault-hero-actions">
+                <button id="btn-open-sms-modal" type="button" class="btn btn-primary btn-vault-primary">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+                  <span>短信验证码登录添加</span>
+                </button>
+                <button id="btn-open-intl-oauth-modal" type="button" class="btn btn-primary btn-intl-primary hidden">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
+                  <span>网页一键授权登录</span>
+                </button>
+                <button id="btn-open-import-modal" type="button" class="btn btn-secondary">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  <span id="btn-import-label">导入凭据</span>
+                </button>
+                <button id="btn-open-export-modal" type="button" class="btn btn-ghost btn-vault-export">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  <span id="btn-export-label">导出凭据</span>
+                </button>
+              </div>
             </div>
-            <div class="btn-group vault-hero-actions">
-              <button id="btn-open-sms-modal" type="button" class="btn btn-primary btn-vault-primary">
-                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
-                <span>短信验证码登录添加</span>
-              </button>
-              <button id="btn-open-intl-oauth-modal" type="button" class="btn btn-primary btn-intl-primary hidden">
-                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
-                <span>网页一键授权登录</span>
-              </button>
-              <button id="btn-open-import-modal" type="button" class="btn btn-secondary">
-                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                <span id="btn-import-label">导入凭据</span>
-              </button>
-              <button id="btn-open-export-modal" type="button" class="btn btn-ghost btn-vault-export">
-                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                <span id="btn-export-label">导出凭据</span>
-              </button>
-            </div>
+            <p id="accounts-vault-desc" class="muted vault-head-desc">workbuddy.cn · 凭据仅落盘于服务器受限目录（权限 0600），日常列表全程脱敏展示。</p>
           </div>
 
           <div class="accounts-toolbar">
             <div class="search-input-wrap accounts-search-wrap">
               <svg class="ico search-leading-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input id="account-search-input" type="text" placeholder="搜索脱敏手机号、备注、签发域或状态..." autocomplete="off">
+              <input id="account-search-input" type="text" placeholder="搜索手机号、备注或签发域..." autocomplete="off">
               <button id="btn-clear-account-search" type="button" class="search-clear-btn hidden" title="清空搜索" aria-label="清空账号搜索">×</button>
             </div>
             <div id="account-status-filters" class="filter-pill-group" role="tablist" aria-label="按健康状态筛选账号">
