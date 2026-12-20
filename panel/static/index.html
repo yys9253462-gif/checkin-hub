@@ -828,11 +828,18 @@
       <div class="modal-header">
         <div>
           <h3 id="modal-sms-title">短信验证码登录（国内版）</h3>
-          <p class="muted">直连官方短信接口，自动校验令牌结构与签发域</p>
+          <p id="modal-sms-subtitle" class="muted">直连官方短信接口，自动校验令牌结构与签发域</p>
         </div>
         <button type="button" class="btn-close" data-close-modal="modal-sms" aria-label="关闭">×</button>
       </div>
       <form id="sms-login-form" class="stack-md" novalidate>
+        <div id="sms-relogin-banner" class="relogin-context-banner hidden" role="status">
+          <div class="relogin-banner-main">
+            <strong id="sms-relogin-target">正在为失效账号重新登录</strong>
+            <span id="sms-relogin-hint" class="muted">原账号备注与历史资产统计完整保留，换发新凭据后自动解除失效预警。</span>
+          </div>
+          <button id="btn-sms-unlock-phone" type="button" class="btn btn-xs btn-ghost">更换号码</button>
+        </div>
         <label class="field">
           <span>国内版手机号</span>
           <div class="inline-input">
@@ -1036,11 +1043,17 @@
       <div class="modal-header">
         <div>
           <h3 id="modal-intl-oauth-title">网页一键授权登录（国际版）</h3>
-          <p class="muted">生成官方设备授权链接，使用 Google / GitHub / X 确认后自动获取约 1 年长效刷新令牌</p>
+          <p id="modal-intl-oauth-subtitle" class="muted">生成官方设备授权链接，使用 Google / GitHub / X 确认后自动获取约 1 年长效刷新令牌</p>
         </div>
         <button type="button" class="btn-close" data-close-modal="modal-intl-oauth" aria-label="关闭">×</button>
       </div>
       <div class="stack-md">
+        <div id="intl-relogin-banner" class="relogin-context-banner is-intl hidden" role="status">
+          <div class="relogin-banner-main">
+            <strong id="intl-relogin-target">正在为国际版账号重新授权</strong>
+            <span id="intl-relogin-hint" class="muted">请在官方授权页登录同一国际版账号，完成后自动覆盖旧凭据并恢复正常状态。</span>
+          </div>
+        </div>
         <label class="field">
           <span>账号备注（可选，留空默认使用国际版昵称）</span>
           <input id="intl-oauth-remark" type="text" maxlength="40" placeholder="例如：国际主力号 / 谷歌号">

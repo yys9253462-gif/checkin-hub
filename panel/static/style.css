@@ -2768,6 +2768,74 @@ h1, h2, h3, p {
   color: #ffffff;
 }
 
+.btn-relogin {
+  background: linear-gradient(180deg, #f43f5e 0%, #e11d48 100%);
+  border-color: rgba(225, 29, 72, 0.55);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(225, 29, 72, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.btn-relogin:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(225, 29, 72, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.btn-relogin-intl {
+  background: linear-gradient(180deg, #0ea5e9 0%, #0284c7 100%);
+  border-color: rgba(2, 132, 199, 0.55);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(2, 132, 199, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.btn-relogin-intl:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(2, 132, 199, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.relogin-context-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+}
+
+.relogin-context-banner.is-intl {
+  background: var(--sky-soft);
+  border-color: var(--sky-border);
+}
+
+.relogin-banner-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.relogin-banner-main strong {
+  font-size: 13px;
+  color: var(--text-primary);
+  font-weight: 650;
+}
+
+.relogin-banner-main span {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+input[readonly].is-locked-phone {
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  cursor: default;
+}
+
 .btn-lg { padding: 10px 18px; font-size: 14px; }
 .btn-sm { padding: 6px 11px; font-size: 12.5px; }
 .btn-xs { padding: 4px 9px; font-size: 12px; border-radius: var(--r-xs); }

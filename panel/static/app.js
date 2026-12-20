@@ -483,6 +483,8 @@
     versionChecking: false,
     versionPollTimer: null,
     versionPollTries: 0,
+    smsReloginAccountId: "",
+    intlReloginAccountId: "",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -2218,6 +2220,14 @@
             : (sm.web_ok === true ? "网页已点亮" : (sm.checkin_note ? sm.checkin_note.slice(0, 14) : "国际版"));
           const levelVal = sm.level && sm.level !== "?" ? "Lv." + sm.level : "国际版";
           const subLine = acc.masked_uid + (acc.nickname && acc.remark && acc.nickname !== acc.remark ? (" · " + acc.nickname) : "");
+          const isExpired = acc.health === "expired";
+          const intlFootBtns = isExpired
+            ? '      <button type="button" class="btn btn-xs btn-relogin-intl" data-acc-relogin="' + escapeHtml(acc.id) + '" data-acc-edition="intl">重新授权</button>' +
+              '      <button type="button" class="btn btn-xs btn-secondary" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="intl">尝试续期</button>' +
+              '      <button type="button" class="btn btn-xs btn-ghost" data-acc-run="query" data-acc-edition="intl" data-acc-id="' + escapeHtml(acc.id) + '">查资产</button>'
+            : '      <button type="button" class="btn btn-xs btn-primary btn-intl-primary" data-acc-run="full" data-acc-edition="intl" data-acc-id="' + escapeHtml(acc.id) + '">活跃签到</button>' +
+              '      <button type="button" class="btn btn-xs btn-secondary" data-acc-run="query" data-acc-edition="intl" data-acc-id="' + escapeHtml(acc.id) + '">查资产</button>' +
+              '      <button type="button" class="btn btn-xs btn-ghost" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="intl">续期</button>';
           return (
             '<article class="account-card' + cardStateCls + '">' +
             '  <div class="account-card-head">' +
@@ -2252,9 +2262,7 @@
             '  <div class="account-card-foot">' +
             '    <span class="account-meta-line">' + escapeHtml(acc.last_message || "尚未执行") + "</span>" +
             '    <div class="btn-group">' +
-            '      <button type="button" class="btn btn-xs btn-primary btn-intl-primary" data-acc-run="full" data-acc-edition="intl" data-acc-id="' + escapeHtml(acc.id) + '">活跃签到</button>' +
-            '      <button type="button" class="btn btn-xs btn-secondary" data-acc-run="query" data-acc-edition="intl" data-acc-id="' + escapeHtml(acc.id) + '">查资产</button>' +
-            '      <button type="button" class="btn btn-xs btn-ghost" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="intl">续期</button>' +
+            intlFootBtns +
             "    </div>" +
             "  </div>" +
             "</article>"
@@ -2266,6 +2274,15 @@
         const cStreak = sm.checkin_streak != null && sm.checkin_streak !== "?" ? "连签 " + sm.checkin_streak + " 天" : "连签 --";
         const aStreak = sm.active_streak != null && sm.active_streak !== "?" ? "活跃 " + sm.active_streak + " 天" : "活跃 --";
         const energy = sm.energy != null && sm.energy !== "?" ? "能量 " + sm.energy : "能量 --";
+
+        const isExpired = acc.health === "expired";
+        const cnFootBtns = isExpired
+          ? '      <button type="button" class="btn btn-xs btn-relogin" data-acc-relogin="' + escapeHtml(acc.id) + '" data-acc-edition="cn">重新登录</button>' +
+            '      <button type="button" class="btn btn-xs btn-secondary" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="cn">尝试续期</button>' +
+            '      <button type="button" class="btn btn-xs btn-ghost" data-acc-run="query" data-acc-edition="cn" data-acc-id="' + escapeHtml(acc.id) + '">查资产</button>'
+          : '      <button type="button" class="btn btn-xs btn-primary" data-acc-run="full" data-acc-edition="cn" data-acc-id="' + escapeHtml(acc.id) + '">签到</button>' +
+            '      <button type="button" class="btn btn-xs btn-secondary" data-acc-run="query" data-acc-edition="cn" data-acc-id="' + escapeHtml(acc.id) + '">查资产</button>' +
+            '      <button type="button" class="btn btn-xs btn-ghost" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="cn">续期</button>';
 
         return (
           '<article class="account-card' + cardStateCls + '">' +
@@ -2301,9 +2318,7 @@
           '  <div class="account-card-foot">' +
           '    <span class="account-meta-line">' + escapeHtml(acc.last_message || "尚未执行") + "</span>" +
           '    <div class="btn-group">' +
-          '      <button type="button" class="btn btn-xs btn-primary" data-acc-run="full" data-acc-edition="cn" data-acc-id="' + escapeHtml(acc.id) + '">签到</button>' +
-          '      <button type="button" class="btn btn-xs btn-secondary" data-acc-run="query" data-acc-edition="cn" data-acc-id="' + escapeHtml(acc.id) + '">查资产</button>' +
-          '      <button type="button" class="btn btn-xs btn-ghost" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="cn">续期</button>' +
+          cnFootBtns +
           "    </div>" +
           "  </div>" +
           "</article>"
@@ -3231,6 +3246,13 @@
           (isIntl ? " is-intl-row" : "");
         const rtWarnDays = isIntl ? 14 : 7;
 
+        const isExpiredRow = acc.health === "expired";
+        const managePrimaryBtn = isExpiredRow
+          ? (isIntl
+            ? '<button type="button" class="btn btn-xs btn-relogin-intl" data-acc-relogin="' + escapeHtml(idStr) + '" data-acc-edition="intl">重新授权</button>'
+            : '<button type="button" class="btn btn-xs btn-relogin" data-acc-relogin="' + escapeHtml(idStr) + '" data-acc-edition="cn">重新登录</button>')
+          : '<button type="button" class="btn btn-xs btn-primary' + (isIntl ? " btn-intl-primary" : "") + '" data-acc-run="full" data-acc-edition="' + ed + '" data-acc-id="' + escapeHtml(idStr) + '">' + (isIntl ? "立即活跃" : "立即签到") + "</button>";
+
         return (
           '<div class="account-manage-row' + rowStateCls + '">' +
           '  <div class="acc-row-top">' +
@@ -3248,8 +3270,8 @@
           "      </div>" +
           "    </div>" +
           '    <div class="account-actions-group">' +
-          '      <button type="button" class="btn btn-xs btn-primary' + (isIntl ? " btn-intl-primary" : "") + '" data-acc-run="full" data-acc-edition="' + ed + '" data-acc-id="' + escapeHtml(idStr) + '">' + (isIntl ? "立即活跃" : "立即签到") + "</button>" +
-          '      <button type="button" class="btn btn-xs btn-secondary" data-acc-refresh="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '">立即续期</button>' +
+          "      " + managePrimaryBtn +
+          '      <button type="button" class="btn btn-xs btn-secondary" data-acc-refresh="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '">' + (isExpiredRow ? "尝试续期" : "立即续期") + "</button>" +
           '      <span class="action-divider" aria-hidden="true"></span>' +
           '      <button type="button" class="btn btn-xs btn-ghost" data-acc-copy="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '">复制摘要</button>' +
           '      <button type="button" class="btn btn-xs btn-ghost" data-acc-remark="' + escapeHtml(idStr) + '" data-acc-edition="' + ed + '" data-cur-remark="' + escapeHtml(acc.remark || "") + '" data-acc-masked="' + escapeHtml(primaryTitle) + '">改备注</button>' +
@@ -4090,9 +4112,83 @@
     if (txtEl) txtEl.textContent = "正在等待你在浏览器中完成授权确认...";
   }
 
-  function openIntlOauthModal() {
+  function openSmsLoginModal(reloginAcc) {
+    const fb = $("sms-feedback");
+    if (fb) fb.classList.add("hidden");
+    const titleEl = $("modal-sms-title");
+    const subEl = $("modal-sms-subtitle");
+    const banner = $("sms-relogin-banner");
+    const targetEl = $("sms-relogin-target");
+    const phoneInp = $("sms-phone");
+    const codeInp = $("sms-code");
+    const remarkInp = $("sms-remark");
+    const submitBtn = $("btn-sms-submit");
+    const sendBtn = $("btn-send-sms");
+    const unlockBtn = $("btn-sms-unlock-phone");
+
+    const acc = reloginAcc && typeof reloginAcc === "object" ? reloginAcc : null;
+    const isRelogin = Boolean(acc && acc.id);
+    state.smsReloginAccountId = isRelogin ? String(acc.id) : "";
+
+    if (codeInp) codeInp.value = "";
+    if (isRelogin) {
+      const normalized = normalizeCnPhone(acc.id);
+      const isCnPhone = /^1[3-9]\d{9}$/.test(normalized);
+      const label = acc.remark ? (acc.masked_phone + "（" + acc.remark + "）") : (acc.masked_phone || String(acc.id));
+      if (titleEl) titleEl.textContent = "重新短信登录（国内版）";
+      if (subEl) subEl.textContent = "重新获取官方短信验证码覆盖失效凭据，原有积分趋势与备注无损保留";
+      if (banner) banner.classList.remove("hidden");
+      if (targetEl) targetEl.textContent = "正在为失效账号 " + label + " 重新登录";
+      if (phoneInp) {
+        phoneInp.value = isCnPhone ? normalized : "";
+        phoneInp.readOnly = isCnPhone;
+        phoneInp.classList.toggle("is-locked-phone", isCnPhone);
+      }
+      if (unlockBtn) unlockBtn.classList.toggle("hidden", !isCnPhone);
+      if (remarkInp) remarkInp.value = acc.remark || "";
+      if (submitBtn) submitBtn.textContent = "验证并恢复账号凭据";
+      openModal("modal-sms", isCnPhone ? (sendBtn || codeInp) : phoneInp);
+    } else {
+      if (titleEl) titleEl.textContent = "短信验证码登录（国内版）";
+      if (subEl) subEl.textContent = "直连官方短信接口，自动校验令牌结构与签发域";
+      if (banner) banner.classList.add("hidden");
+      if (phoneInp) {
+        phoneInp.readOnly = false;
+        phoneInp.classList.remove("is-locked-phone");
+        phoneInp.value = "";
+      }
+      if (unlockBtn) unlockBtn.classList.add("hidden");
+      if (remarkInp) remarkInp.value = "";
+      if (submitBtn) submitBtn.textContent = "提交登录并入库";
+      openModal("modal-sms", phoneInp);
+    }
+  }
+
+  function openIntlOauthModal(reloginAcc) {
     resetIntlOauthModalUI();
-    if ($("intl-oauth-remark")) $("intl-oauth-remark").value = "";
+    const titleEl = $("modal-intl-oauth-title");
+    const subEl = $("modal-intl-oauth-subtitle");
+    const banner = $("intl-relogin-banner");
+    const targetEl = $("intl-relogin-target");
+    const remarkInp = $("intl-oauth-remark");
+
+    const acc = reloginAcc && typeof reloginAcc === "object" ? reloginAcc : null;
+    const isRelogin = Boolean(acc && acc.id);
+    state.intlReloginAccountId = isRelogin ? String(acc.id) : "";
+
+    if (isRelogin) {
+      const disp = acc.display_name || acc.masked_uid || String(acc.id);
+      if (titleEl) titleEl.textContent = "重新网页授权（国际版）";
+      if (subEl) subEl.textContent = "重新生成官方设备授权链接并确认，自动覆盖旧凭据恢复正常托管";
+      if (banner) banner.classList.remove("hidden");
+      if (targetEl) targetEl.textContent = "正在为国际版账号 " + disp + " 重新授权";
+      if (remarkInp) remarkInp.value = acc.remark || "";
+    } else {
+      if (titleEl) titleEl.textContent = "网页一键授权登录（国际版）";
+      if (subEl) subEl.textContent = "生成官方设备授权链接，使用 Google / GitHub / X 确认后自动获取约 1 年长效刷新令牌";
+      if (banner) banner.classList.add("hidden");
+      if (remarkInp) remarkInp.value = "";
+    }
     openModal("modal-intl-oauth", $("btn-intl-oauth-start"));
   }
 
@@ -4424,10 +4520,9 @@
       setAccountEdition(targetEd);
       switchTab("accounts");
       if (targetEd === "intl") {
-        openIntlOauthModal();
+        openIntlOauthModal(null);
       } else {
-        $("sms-feedback").classList.add("hidden");
-        openModal("modal-sms", $("sms-phone"));
+        openSmsLoginModal(null);
       }
     };
     $("btn-goto-logs").onclick = () => switchTab("logs");
@@ -4595,12 +4690,20 @@
       $("account-search-input").focus();
     };
 
-    $("btn-open-sms-modal").onclick = () => {
-      $("sms-feedback").classList.add("hidden");
-      openModal("modal-sms", $("sms-phone"));
-    };
+    $("btn-open-sms-modal").onclick = () => openSmsLoginModal(null);
+    if ($("btn-sms-unlock-phone")) {
+      $("btn-sms-unlock-phone").onclick = () => {
+        const inp = $("sms-phone");
+        if (!inp) return;
+        inp.readOnly = false;
+        inp.classList.remove("is-locked-phone");
+        $("btn-sms-unlock-phone").classList.add("hidden");
+        inp.focus();
+        inp.select();
+      };
+    }
     if ($("btn-open-intl-oauth-modal")) {
-      $("btn-open-intl-oauth-modal").onclick = () => openIntlOauthModal();
+      $("btn-open-intl-oauth-modal").onclick = () => openIntlOauthModal(null);
     }
     if ($("btn-intl-oauth-start")) {
       $("btn-intl-oauth-start").onclick = () => startIntlOauthFlow($("btn-intl-oauth-start"));
@@ -5012,6 +5115,17 @@
         const inp = $("account-search-input");
         if (inp) inp.value = "";
         setAccountManageFilter("all");
+        return;
+      }
+      if (btn.dataset.accRelogin) {
+        const relEd = btn.dataset.accEdition === "intl" ? "intl" : "cn";
+        const accList = getEditionAccounts(relEd);
+        const targetAcc = accList.find((a) => String(a.id) === String(btn.dataset.accRelogin)) || { id: btn.dataset.accRelogin };
+        if (relEd === "intl") {
+          openIntlOauthModal(targetAcc);
+        } else {
+          openSmsLoginModal(targetAcc);
+        }
         return;
       }
       if (btn.dataset.accRun) {

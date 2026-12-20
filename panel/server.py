@@ -752,6 +752,7 @@ def make_handler(app: PanelApp):
                 if not res["ok"]:
                     self._send_json(HTTPStatus.BAD_REQUEST, res)
                     return
+                existed_before = res["phone"] in app.store.load_vault()
                 try:
                     acc = app.store.upsert_account(
                         phone=res["phone"],
@@ -764,7 +765,12 @@ def make_handler(app: PanelApp):
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": str(exc)})
                     return
-                self._send_json(HTTPStatus.OK, {"ok": True, "message": "账号登录并保存成功", "account": acc})
+                msg = (
+                    f"账号 {acc['masked_phone']} 重新登录成功，凭据已恢复正常"
+                    if existed_before
+                    else "账号登录并保存成功"
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "relogin": existed_before, "message": msg, "account": acc})
                 return
 
             if path == "/api/accounts/import":

@@ -2996,4 +2996,96 @@ def test_version_api_dual_source_throttle_and_engine_update_sync(tmp_path):
         server.server_close()
 
 
+def test_sms_relogin_recovers_expired_account_and_preserves_history(tmp_path):
+    """核验凭据失效账号通过短信重新登录后，立即解除失效状态、返回 relogin=True 并保留原备注与历史统计。"""
+    import urllib.error
+    import urllib.request
+
+    data_dir = tmp_path / "data"
+    engine_dir = tmp_path / "engine"
+    engine_dir.mkdir(parents=True)
+    (engine_dir / "workbuddy_daily.py").write_text(
+        '# -*- coding: utf-8 -*-\n"""全能签到脚本 v3.61"""\ndef auto_refresh():\n    pass\ndef main():\n    pass\n',
+        encoding="utf-8",
+    )
+
+    app = PanelApp(data_dir=str(data_dir), engine_dir=str(engine_dir), auto_version_check=False)
+    app.auth.set_password("ReloginTest2026!", clear_sessions=True)
+
+    phone = "13300001184"
+    old_at = make_fake_jwt(typ="Bearer", user=phone, exp_offset_days=22)
+    old_rt = make_fake_jwt(typ="Offline", user=phone, exp_offset_days=24)
+    app.store.upsert_account(phone, old_at, old_rt, remark="主力号", enabled=True)
+    # 模拟运行时服务端吊销触发 auth_failed（与线上 133****84 场景一致）
+    vault = app.store.load_vault()
+    vault[phone]["last_status"] = "auth_failed"
+    vault[phone]["last_message"] = "凭据失效，请重新短信登录"
+    vault[phone]["last_summary"] = {"credits_num": 2916.4, "level": "2", "checkin_streak": 74}
+    app.store.save_vault(vault)
+    before = app.store.list_accounts_public()[0]
+    assert before["health"] == "expired"
+    assert before["health_label"] == "凭据失效"
+
+    server = create_server(app, "127.0.0.1", 0)
+    port = server.server_address[1]
+    th = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    th.start()
+    base = f"http://127.0.0.1:{port}"
+
+    def _req(method, path, payload=None, cookie=""):
+        headers = {"X-Requested-With": "fetch"}
+        data = None
+        if cookie:
+            headers["Cookie"] = cookie
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=8) as r:
+                return r.status, json.loads(r.read().decode("utf-8")), r.headers
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read().decode("utf-8")), e.headers
+            finally:
+                e.close()
+
+    try:
+        st_l, _, hdrs = _req("POST", "/api/auth/login", {"password": "ReloginTest2026!"})
+        assert st_l == 200
+        cookie = hdrs.get("Set-Cookie", "").split(";", 1)[0]
+
+        new_at = make_fake_jwt(typ="Bearer", user=phone, exp_offset_days=28)
+        new_rt = make_fake_jwt(typ="Offline", user=phone, exp_offset_days=30)
+        fake_res = {
+            "ok": True,
+            "phone": phone,
+            "access_token": new_at,
+            "refresh_token": new_rt,
+            "message": "登录成功",
+        }
+        with patch("panel.server.login_with_sms", return_value=fake_res):
+            st_re, re_data, _ = _req(
+                "POST",
+                "/api/accounts/sms/login",
+                {"phone": phone, "sms_code": "123456", "remark": "", "verify_refresh": True},
+                cookie=cookie,
+            )
+        assert st_re == 200
+        assert re_data["ok"] is True
+        assert re_data["relogin"] is True
+        assert "重新登录成功" in re_data["message"]
+        acc_after = re_data["account"]
+        assert acc_after["health"] == "healthy"
+        assert acc_after["health_label"] == "正常"
+        assert acc_after["remark"] == "主力号"
+        assert acc_after["last_summary"]["credits_num"] == 2916.4
+        assert acc_after["last_summary"]["checkin_streak"] == 74
+    finally:
+        app.version_checker.stop()
+        server.shutdown()
+        server.server_close()
+
+
+
 
