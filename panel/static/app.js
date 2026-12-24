@@ -322,9 +322,17 @@
     },
     {
       id: "agent2api",
-      name: "Agent2API 批量导入",
+      name: "Agent2API 批量",
       ext: ".json",
       desc: "直导 Agent2API 网关（含 id/uid/驼峰令牌）",
+      defaultRemark: true,
+      allowRemark: true,
+    },
+    {
+      id: "magpie",
+      name: "Magpie 专用",
+      ext: ".json",
+      desc: "直导 Magpie 国内版（workbuddy · 防串区）",
       defaultRemark: true,
       allowRemark: true,
     },
@@ -400,9 +408,15 @@
     },
     {
       id: "agent2api",
-      name: "Agent2API 国际版导入",
+      name: "Agent2API 国际版",
       ext: ".json",
       desc: "直导 Agent2API 国际版组（workbuddy-intl）",
+    },
+    {
+      id: "magpie",
+      name: "Magpie 国际版专用",
+      ext: ".json",
+      desc: "直导 Magpie 国际版（workbuddy-ai · 防串区）",
     },
     {
       id: "intl_vault",
@@ -2635,7 +2649,7 @@
         ? [
             "备注|AT|uid|RT",
             "WORKBUDDY_INTL_TOKENS",
-            "JSON / Agent2API",
+            "JSON / Agent2API / Magpie",
             "wb_intl_tokens.json",
             "CSV / Excel",
             "YAML 清单",
@@ -2643,7 +2657,7 @@
         : [
             "手机号:AT:RT",
             "WORKBUDDY_REFRESH_TOKEN",
-            "JSON / Agent2API",
+            "JSON / Agent2API / Magpie",
             "CSV / Excel",
             "TSV 制表符",
             "---- 四横杠",
@@ -2791,6 +2805,26 @@
         2
       );
     }
+    if (fmt === "magpie") {
+      return JSON.stringify(
+        [
+          {
+            type: "oauth",
+            access: at,
+            refresh: rt,
+            expires: 1800441314000,
+            refreshExpiresAt: 1831977314000,
+            domain: "www.workbuddy.ai",
+            tokenType: "Bearer",
+            accountId: name,
+            nickname: "GoogleUser",
+            uid: uid,
+          },
+        ],
+        null,
+        2
+      );
+    }
     if (fmt === "intl_vault") {
       const obj = {};
       obj[uid] = { access_token: at, refresh_token: rt, uid: uid, name: name, remark: name, enabled: true };
@@ -2852,6 +2886,26 @@
         2
       );
     }
+    if (fmt === "magpie") {
+      return JSON.stringify(
+        [
+          {
+            type: "oauth",
+            access: at,
+            refresh: rt,
+            expires: 1800441314000,
+            refreshExpiresAt: 1800614114000,
+            domain: "copilot.tencent.com",
+            tokenType: "Bearer",
+            accountId: rm || p,
+            nickname: rm || p,
+            uid: "uid_示例",
+          },
+        ],
+        null,
+        2
+      );
+    }
     if (fmt === "vault") {
       const obj = {};
       obj[p] = { access_token: at, refresh_token: rt, remark: rm, enabled: true };
@@ -2905,10 +2959,19 @@
     const isIntl = state.accountEdition === "intl";
     const checksWrap = $("export-checks-wrap");
     const sampleEl = $("export-sample-code");
+    const fmtHintEl = $("export-format-hint");
     if (isIntl) {
       if (checksWrap) checksWrap.classList.add("hidden");
       const defIntl = INTL_EXPORT_FORMAT_DEFS.find((x) => x.id === state.exportIntlFormat) || INTL_EXPORT_FORMAT_DEFS[0];
       if (sampleEl) sampleEl.textContent = buildIntlExportSample(defIntl.id);
+      if (fmtHintEl) {
+        if (defIntl.id === "magpie") {
+          fmtHintEl.textContent = "Magpie 导入说明：在 Magpie 的「WorkBuddy AI（workbuddy-ai）」分组选择「从文件导入账号」即可批量导入；导入时 Magpie 会向官方续期一次刷新令牌，原面板持有的旧刷新令牌可能随之轮换失效。";
+          fmtHintEl.classList.remove("hidden");
+        } else {
+          fmtHintEl.classList.add("hidden");
+        }
+      }
       return;
     }
     if (checksWrap) checksWrap.classList.remove("hidden");
@@ -2917,6 +2980,15 @@
     const remarkWrap = $("export-remark-option-wrap");
     const remarkLbl = $("export-remark-option-label");
     const rtOnlyCb = $("export-rt-only");
+
+    if (fmtHintEl) {
+      if (def.id === "magpie") {
+        fmtHintEl.textContent = "Magpie 导入说明：在 Magpie 的「WorkBuddy（workbuddy）」国内版分组选择「从文件导入账号」即可批量导入；导入时 Magpie 会立即向官方续期换发新刷新令牌，本面板内对应账号的旧刷新令牌将随即失效，请留意勿两边混用同一刷新令牌。";
+        fmtHintEl.classList.remove("hidden");
+      } else {
+        fmtHintEl.classList.add("hidden");
+      }
+    }
 
     if (remarkCb && remarkWrap) {
       if (!def.allowRemark) {
@@ -2984,11 +3056,15 @@
     }
     const titleEl = $("modal-export-title");
     const subEl = $("modal-export-subtitle");
-    if (titleEl) titleEl.textContent = isIntl ? "导出国际版账号凭据（7 种格式）" : "导出账号凭据（多格式）";
+    if (titleEl) {
+      titleEl.textContent = isIntl
+        ? ("导出国际版账号凭据（" + INTL_EXPORT_FORMAT_DEFS.length + " 种格式）")
+        : ("导出账号凭据（" + EXPORT_FORMAT_DEFS.length + " 种格式）");
+    }
     if (subEl) {
       subEl.textContent = isIntl
-        ? "仅导出国际版独立保险库，兼容 Agent2API 国际版、上游脚本与跨机无损恢复"
-        : "按需生成标准文件或复制文本，适配 Agent2API 网关、跨机迁移与上游脚本";
+        ? "仅导出国际版独立保险库，兼容 Magpie、Agent2API 国际版、上游脚本与跨机无损恢复"
+        : "按需生成标准文件或复制文本，适配 Magpie、Agent2API、跨机迁移与上游脚本";
     }
     const counts = getExportScopeCounts();
     if (preferredScope === "selected" && counts.selected > 0) {

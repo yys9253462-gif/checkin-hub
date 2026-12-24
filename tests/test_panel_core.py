@@ -1523,8 +1523,8 @@ def test_export_all_nine_formats_and_lossless_roundtrip(tmp_path):
     store.upsert_account(p2, at2, rt2, remark="主力二号", enabled=True)
     store.upsert_account(p3, at3, rt3, remark="备用暂停号", enabled=False)
 
-    # 1. 遍历全部 10 种格式（含 Agent2API 批量导入格式）：完整导出 -> 解析导回往返验证
-    assert len(CREDENTIAL_EXPORT_FORMATS) == 10
+    # 1. 遍历全部 11 种格式（含 Agent2API 与 Magpie 专用格式）：完整导出 -> 解析导回往返验证
+    assert len(CREDENTIAL_EXPORT_FORMATS) == 11
     for fmt in CREDENTIAL_EXPORT_FORMATS:
         res = store.export_accounts_credentials(fmt=fmt, scope="all", rt_only=False, include_remark=True)
         assert res["count"] == 3
@@ -1611,7 +1611,7 @@ def test_http_accounts_import_preview_conflict_and_multi_format_export(tmp_path)
 
             # 3. 获取支持格式列表
             r_fmts = sess.get(f"{base}/api/accounts/export-formats", timeout=5)
-            assert r_fmts.status_code == 200 and len(r_fmts.json()["formats"]) == 10
+            assert r_fmts.status_code == 200 and len(r_fmts.json()["formats"]) == 11
 
             # 4. dry_run 预检 CSV（含已存在 p1 与新号 p2，conflict_mode=skip）：不写盘且绝不回传令牌明文
             csv_payload = (
@@ -2679,7 +2679,9 @@ def test_agent2api_export_schema_and_roundtrip_cn_and_intl(tmp_path):
 
     assert "agent2api" in CREDENTIAL_EXPORT_FORMATS
     assert "agent2api" in INTL_EXPORT_FORMATS
-    assert len(INTL_EXPORT_FORMATS) == 7
+    assert "magpie" in CREDENTIAL_EXPORT_FORMATS
+    assert "magpie" in INTL_EXPORT_FORMATS
+    assert len(INTL_EXPORT_FORMATS) == 8
 
     store = PanelStore(tmp_path)
     p1, p2 = "13800001234", "15000005678"
@@ -3142,6 +3144,89 @@ def test_parse_intl_run_output_timestamped_credits_expiry_and_preserve(tmp_path)
     assert pub2["last_summary"]["credits_expiry"].startswith("⏰ 12-25 到期 30 分")
     assert pub2["last_summary"]["credits_expiry_detail"]["has_data"] is True
     assert pub2["last_summary"]["report_ok"] is True
+
+
+def test_magpie_export_and_lossless_reimport_for_cn_and_intl(tmp_path):
+    """核验国内版与国际版 Magpie 专用导出严格对齐 @magpie-community/opencode-workbuddy-auth 协议且支持无损回导。"""
+    from panel.storage import parse_intl_credential_payload
+
+    store = PanelStore(str(tmp_path / "data"))
+
+    # 1. 国内版 Magpie 专用导出校验（domain 必为 copilot.tencent.com，毫秒时间戳，access/refresh/uid 齐全）
+    p1 = "13800131234"
+    p2 = "15000135678"
+    at1 = make_fake_jwt(typ="Bearer", user=p1, sub="cn-magpie-uid-001", exp_offset_days=25)
+    rt1 = make_fake_jwt(typ="Offline", user=p1, sub="cn-magpie-uid-001", exp_offset_days=28)
+    at2 = make_fake_jwt(typ="Bearer", user=p2, sub="cn-magpie-uid-002", exp_offset_days=25)
+    rt2 = make_fake_jwt(typ="Offline", user=p2, sub="cn-magpie-uid-002", exp_offset_days=28)
+    store.upsert_account(p1, at1, rt1, remark="国内主力号", enabled=True)
+    store.upsert_account(p2, at2, rt2, remark="", enabled=True)
+
+    cn_exp = store.export_accounts_credentials(fmt="magpie", scope="all", rt_only=False, include_remark=True)
+    assert cn_exp["count"] == 2
+    assert cn_exp["filename"].endswith(".json") and "-magpie-" in cn_exp["filename"]
+    cn_list = json.loads(cn_exp["content"])
+    assert isinstance(cn_list, list) and len(cn_list) == 2
+
+    by_uid = {item["uid"]: item for item in cn_list}
+    assert set(by_uid.keys()) == {"cn-magpie-uid-001", "cn-magpie-uid-002"}
+    m1 = by_uid["cn-magpie-uid-001"]
+    assert m1["type"] == "oauth"
+    assert m1["access"] == at1
+    assert m1["refresh"] == rt1
+    assert m1["domain"] == "copilot.tencent.com"
+    assert m1["tokenType"] == "Bearer"
+    assert m1["accountId"] == "国内主力号"
+    assert m1["nickname"] == "国内主力号"
+    assert isinstance(m1["expires"], int) and m1["expires"] > 10**12
+    assert isinstance(m1["refreshExpiresAt"], int) and m1["refreshExpiresAt"] > 10**12
+
+    m2 = by_uid["cn-magpie-uid-002"]
+    assert m2["accountId"] == "150****78"
+
+    # 国内版 Magpie JSON 无损回导本面板：自动反推真实手机号且脱敏号不污染备注
+    re_cn = parse_credential_payload(cn_exp["content"], filename=cn_exp["filename"])
+    assert re_cn["errors"] == []
+    re_by_phone = {x["phone"]: x for x in re_cn["items"]}
+    assert set(re_by_phone.keys()) == {p1, p2}
+    assert re_by_phone[p1]["access_token"] == at1
+    assert re_by_phone[p1]["refresh_token"] == rt1
+    assert re_by_phone[p1]["remark"] == "国内主力号"
+    assert re_by_phone[p2]["remark"] == ""
+
+    # 2. 国际版 Magpie 专用导出校验（domain 必为 www.workbuddy.ai，防串区）
+    iat = make_fake_intl_jwt(sub="intl-magpie-uid-8801", exp_offset_days=30, tag="mg1")
+    irt = make_fake_intl_jwt(sub="intl-magpie-uid-8801", exp_offset_days=360, tag="mg2")
+    store.upsert_intl_account(
+        "intl-magpie-uid-8801", iat, irt, remark="teyircom@gmail.com", nickname="TeyirUser", enabled=True
+    )
+
+    intl_exp = store.export_intl_accounts_credentials(fmt="magpie", scope="all")
+    assert intl_exp["count"] == 1
+    assert intl_exp["filename"].endswith(".json") and "-magpie-" in intl_exp["filename"]
+    intl_list = json.loads(intl_exp["content"])
+    assert isinstance(intl_list, list) and len(intl_list) == 1
+    mi = intl_list[0]
+    assert mi["type"] == "oauth"
+    assert mi["access"] == iat
+    assert mi["refresh"] == irt
+    assert mi["domain"] == "www.workbuddy.ai"
+    assert mi["tokenType"] == "Bearer"
+    assert mi["uid"] == "intl-magpie-uid-8801"
+    assert mi["accountId"] == "teyircom@gmail.com"
+    assert mi["nickname"] == "TeyirUser"
+    assert isinstance(mi["expires"], int) and mi["expires"] > 10**12
+    assert isinstance(mi["refreshExpiresAt"], int) and mi["refreshExpiresAt"] > 10**12
+
+    # 国际版 Magpie JSON 无损回导本面板：access/refresh/uid/remark 完整保留
+    re_intl = parse_intl_credential_payload(intl_exp["content"], filename=intl_exp["filename"])
+    assert re_intl["errors"] == []
+    assert len(re_intl["items"]) == 1
+    assert re_intl["items"][0]["uid"] == "intl-magpie-uid-8801"
+    assert re_intl["items"][0]["access_token"] == iat
+    assert re_intl["items"][0]["refresh_token"] == irt
+    assert re_intl["items"][0]["remark"] == "teyircom@gmail.com"
+
 
 
 

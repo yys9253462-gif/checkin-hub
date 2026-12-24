@@ -69,6 +69,12 @@ CREDENTIAL_EXPORT_FORMATS = {
         "mime": "application/json; charset=utf-8",
         "desc": "直接导入 Agent2API 反代网关（含 id / uid / 驼峰令牌）",
     },
+    "magpie": {
+        "label": "Magpie 专用导入（workbuddy）",
+        "ext": "json",
+        "mime": "application/json; charset=utf-8",
+        "desc": "直导 Magpie「从文件导入账号」国内版（带防串区域名与双过期时间）",
+    },
     "vault": {
         "label": "上游引擎字典（wb_refresh_tokens.json）",
         "ext": "json",
@@ -132,6 +138,12 @@ INTL_EXPORT_FORMATS = {
         "ext": "json",
         "mime": "application/json; charset=utf-8",
         "desc": "直接导入 Agent2API 国际版组（provider=workbuddy-intl，不串区）",
+    },
+    "magpie": {
+        "label": "Magpie 专用导入（workbuddy-ai）",
+        "ext": "json",
+        "mime": "application/json; charset=utf-8",
+        "desc": "直导 Magpie「从文件导入账号」国际版（www.workbuddy.ai，防串区）",
     },
     "intl_vault": {
         "label": "上游国际版字典（wb_intl_tokens.json）",
@@ -373,6 +385,7 @@ def _extract_intl_from_mapping(obj: dict, fallback_key: str = ""):
     at = str(
         norm.get("access_token")
         or norm.get("accesstoken")
+        or norm.get("access")
         or norm.get("token")
         or norm.get("at")
         or ""
@@ -380,6 +393,7 @@ def _extract_intl_from_mapping(obj: dict, fallback_key: str = ""):
     rt = str(
         norm.get("refresh_token")
         or norm.get("refreshtoken")
+        or norm.get("refresh")
         or norm.get("rt")
         or ""
     ).strip()
@@ -387,9 +401,9 @@ def _extract_intl_from_mapping(obj: dict, fallback_key: str = ""):
     auth_obj = obj.get("auth") if isinstance(obj.get("auth"), dict) else {}
     acct_obj = obj.get("account") if isinstance(obj.get("account"), dict) else {}
     if not at and auth_obj:
-        at = str(auth_obj.get("accessToken") or auth_obj.get("access_token") or auth_obj.get("token") or "").strip()
+        at = str(auth_obj.get("accessToken") or auth_obj.get("access_token") or auth_obj.get("access") or auth_obj.get("token") or "").strip()
     if not rt and auth_obj:
-        rt = str(auth_obj.get("refreshToken") or auth_obj.get("refresh_token") or "").strip()
+        rt = str(auth_obj.get("refreshToken") or auth_obj.get("refresh_token") or auth_obj.get("refresh") or "").strip()
     if not at and not rt:
         return None
     raw_uid = str(
@@ -407,9 +421,11 @@ def _extract_intl_from_mapping(obj: dict, fallback_key: str = ""):
     uid = raw_uid
     if uid.startswith("eyJ") or "|" in uid:
         uid = ""
-    remark = _clean_import_remark(str(norm.get("remark") or norm.get("note") or norm.get("name") or ""))
+    remark = _clean_import_remark(
+        str(norm.get("remark") or norm.get("note") or norm.get("name") or norm.get("accountid") or "")
+    )
     nickname = _clean_import_remark(
-        str(norm.get("nickname") or (acct_obj.get("nickname") if acct_obj else "") or norm.get("nick") or "")
+        str(norm.get("nickname") or (acct_obj.get("nickname") if acct_obj else "") or norm.get("nick") or norm.get("accountid") or "")
     )
     enabled_val = _parse_optional_bool(norm.get("enabled"))
     return {
@@ -1253,11 +1269,13 @@ def _extract_from_mapping(obj: dict, fallback_phone: str = "") -> dict:
         at = auth_nested.get("accessToken") or auth_nested.get("access_token") or auth_nested.get("token") or ""
     if not rt and auth_nested:
         rt = auth_nested.get("refreshToken") or auth_nested.get("refresh_token") or ""
-    remark = _pick("remark", "note", "memo", "label", "name", "comment", "备注", "说明")
-    # 若仅由 Agent2API 导出填充的脱敏手机号充当 name（无单独 remark），回导时不污染备注栏
+    remark = _pick("remark", "note", "memo", "label", "name", "accountid", "comment", "备注", "说明")
+    # 若仅由 Agent2API / Magpie 导出填充的脱敏手机号充当 name/accountId（无单独 remark），回导时不污染备注栏
     if remark and "remark" not in lower_map and "note" not in lower_map:
         nick_val = str(lower_map.get("nickname") or "").strip()
-        if str(remark).strip() == nick_val and "****" in nick_val:
+        if (str(remark).strip() == nick_val and "****" in nick_val) or (
+            "****" in str(remark) and "accountid" in lower_map and str(remark).strip() == str(lower_map.get("accountid") or "").strip()
+        ):
             remark = ""
     enabled_raw = None
     for k in ("enabled", "enable", "active", "is_enabled", "status", "启用", "启用状态", "状态"):
@@ -2610,6 +2628,33 @@ class PanelStore:
                 "accounts": a2a_accounts,
             }
             content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        elif fmt_key == "magpie":
+            # 严格对齐 Magpie @magpie-community/opencode-workbuddy-auth 插件（workbuddy 国内版）文件导入格式
+            magpie_entries = []
+            for r in rows:
+                uid_val = (
+                    str(decode_jwt_payload(r["raw_access_token"]).get("sub") or "").strip()
+                    or str(decode_jwt_payload(r["refresh_token"]).get("sub") or "").strip()
+                )
+                at_meta = inspect_token_meta(r["access_token"]) if r["access_token"] else {}
+                rt_meta = inspect_token_meta(r["refresh_token"]) if r["refresh_token"] else {}
+                masked = mask_phone(r["phone"])
+                disp_name = (r["remark"] if include_remark and r["remark"] else "") or masked
+                entry = {
+                    "type": "oauth",
+                    "access": r["access_token"],
+                    "refresh": r["refresh_token"],
+                    "expires": int(at_meta["exp_ts"]) * 1000 if at_meta.get("exp_ts") else 0,
+                    "refreshExpiresAt": int(rt_meta["exp_ts"]) * 1000 if rt_meta.get("exp_ts") else 0,
+                    "domain": "copilot.tencent.com",
+                    "tokenType": "Bearer",
+                    "accountId": disp_name,
+                    "nickname": disp_name,
+                }
+                if uid_val:
+                    entry["uid"] = uid_val
+                magpie_entries.append(entry)
+            content = json.dumps(magpie_entries, ensure_ascii=False, indent=2) + "\n"
         elif fmt_key == "vault":
             payload = {}
             for r in rows:
@@ -3119,6 +3164,37 @@ class PanelStore:
                 "accounts": a2a_accounts,
             }
             content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        elif fmt_key == "magpie":
+            # 严格对齐 Magpie @magpie-community/opencode-workbuddy-auth 插件（workbuddy-ai 国际版）文件导入格式
+            magpie_entries = []
+            for r in rows:
+                uid_val = str(r["uid"] or "").strip()
+                if uid_val.startswith("intl_"):
+                    jwt_sub = (
+                        str(decode_jwt_payload(r["access_token"]).get("sub") or "").strip()
+                        or str(decode_jwt_payload(r["refresh_token"]).get("sub") or "").strip()
+                    )
+                    if jwt_sub:
+                        uid_val = jwt_sub
+                at_meta = inspect_token_meta(r["access_token"]) if r["access_token"] else {}
+                rt_meta = inspect_token_meta(r["refresh_token"]) if r["refresh_token"] else {}
+                disp_name = r["remark"] or r["nickname"] or mask_intl_uid(uid_val)
+                nick_val = r["nickname"] or r["remark"] or mask_intl_uid(uid_val)
+                entry = {
+                    "type": "oauth",
+                    "access": r["access_token"],
+                    "refresh": r["refresh_token"],
+                    "expires": int(at_meta["exp_ts"]) * 1000 if at_meta.get("exp_ts") else 0,
+                    "refreshExpiresAt": int(rt_meta["exp_ts"]) * 1000 if rt_meta.get("exp_ts") else 0,
+                    "domain": "www.workbuddy.ai",
+                    "tokenType": "Bearer",
+                    "accountId": disp_name,
+                    "nickname": nick_val,
+                }
+                if uid_val and not uid_val.startswith("intl_"):
+                    entry["uid"] = uid_val
+                magpie_entries.append(entry)
+            content = json.dumps(magpie_entries, ensure_ascii=False, indent=2) + "\n"
         elif fmt_key == "intl_vault":
             obj = {}
             for r in rows:

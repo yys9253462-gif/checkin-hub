@@ -4408,6 +4408,45 @@ textarea {
   max-width: 660px;
 }
 
+.modal-card-export {
+  max-width: 720px;
+  padding: 20px 22px 0;
+  gap: 12px;
+}
+
+.modal-card-export .stack-md {
+  gap: 11px;
+}
+
+.modal-card-export .export-fmt-card {
+  padding: 8px 10px;
+  gap: 3px;
+}
+
+.modal-card-export .export-sample-box {
+  padding: 8px 11px;
+}
+
+.modal-card-export .export-sample-code {
+  max-height: 74px;
+}
+
+.modal-card-export .export-checks {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+.modal-card-export .modal-footer {
+  position: sticky;
+  bottom: 0;
+  margin: 4px -22px 0;
+  padding: 12px 22px 16px;
+  background: var(--surface-1);
+  border-top: 1px solid var(--hairline);
+  z-index: 2;
+}
+
 /* ---------------- 全格式导入导出弹窗 ---------------- */
 .import-dropzone {
   display: flex;
