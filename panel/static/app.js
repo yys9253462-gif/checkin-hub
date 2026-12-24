@@ -2234,7 +2234,7 @@
             '    <div class="account-identity">' +
             '      <div class="account-avatar is-intl-avatar ' + escapeHtml(acc.health) + '">' + escapeHtml(avatarTxt) + "</div>" +
             '      <div class="account-identity-body">' +
-            '        <div class="account-phone">' + escapeHtml(dispName) + "</div>" +
+            '        <div class="account-phone" title="' + escapeHtml(dispName) + '">' + escapeHtml(dispName) + "</div>" +
             '        <div class="account-remark" title="' + escapeHtml(subLine) + '">' +
             UI_ICONS.globe +
             '          <span>' + escapeHtml(subLine) + "</span>" +

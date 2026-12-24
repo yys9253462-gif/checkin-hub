@@ -2767,7 +2767,14 @@ class PanelStore:
                     vault[key]["last_message"] = res.get("message", "")
                     if res.get("summary"):
                         merged_summary = dict(vault[key].get("last_summary") or {})
-                        merged_summary.update(res["summary"])
+                        incoming = dict(res["summary"])
+                        # 若本次运行未回传积分到期（如探测接口临时超时或仅活跃上报），保留上次已查到的到期数据以免被空串覆盖
+                        if not incoming.get("credits_expiry") and merged_summary.get("credits_expiry"):
+                            incoming.pop("credits_expiry", None)
+                            incoming.pop("credits_expiry_detail", None)
+                        if incoming.get("checkin_streak") in (None, "", "?") and merged_summary.get("checkin_streak") not in (None, "", "?"):
+                            incoming.pop("checkin_streak", None)
+                        merged_summary.update(incoming)
                         vault[key]["last_summary"] = merged_summary
                     changed = True
 
@@ -3249,7 +3256,14 @@ class PanelStore:
                     vault[key]["last_message"] = res.get("message", "")
                     if res.get("summary"):
                         merged_summary = dict(vault[key].get("last_summary") or {})
-                        merged_summary.update(res["summary"])
+                        incoming = dict(res["summary"])
+                        # 若本次运行未回传积分到期（如探测接口临时超时或仅活跃上报），保留上次已查到的到期数据以免被空串覆盖
+                        if not incoming.get("credits_expiry") and merged_summary.get("credits_expiry"):
+                            incoming.pop("credits_expiry", None)
+                            incoming.pop("credits_expiry_detail", None)
+                        if incoming.get("checkin_streak") in (None, "", "?") and merged_summary.get("checkin_streak") not in (None, "", "?"):
+                            incoming.pop("checkin_streak", None)
+                        merged_summary.update(incoming)
                         vault[key]["last_summary"] = merged_summary
                     changed = True
 

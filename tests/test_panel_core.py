@@ -3087,5 +3087,63 @@ def test_sms_relogin_recovers_expired_account_and_preserves_history(tmp_path):
         server.server_close()
 
 
+def test_parse_intl_run_output_timestamped_credits_expiry_and_preserve(tmp_path):
+    """核验国际版带 [HH:MM:SS] 时间戳前缀的 ⏰ 积分到期行精准解析，以及空回传不覆盖已有到期数据。"""
+    from panel.runner import parse_intl_run_output
+
+    uid = "f09e-intl-uid-0001"
+    log_text = "\n".join(
+        [
+            "[2026-12-24 11:27:51] 启动国际版任务 #72 | 触发来源：manual | 模式：query | 目标账号数：1",
+            "[11:27:51] 👥 账号数: 1",
+            "[11:27:51] 👤 [1] teyircom@gmail.com  token=<密钥已脱敏>",
+            "[11:27:52]    💰 积分 1105 → 1105（仅查询）",
+            "[11:27:52]    ⏰ 12-25 到期 30 分（1 天后）｜12-26 到期 30 分（2 天后）｜7 天内共 6 批 180 分｜12-31 到期 375 分（7 天后）",
+            "[11:27:53]    探测: 今日已领取",
+            "[11:27:53]    🌱 成长: 连登 24 天",
+        ]
+    )
+    parsed = parse_intl_run_output(log_text, [uid], mode="query", exit_code=0)
+    assert parsed["overall_status"] == "success"
+    summary = parsed["account_results"][uid]["summary"]
+    assert summary["credits_num"] == 1105.0
+    assert summary["credits_expiry"].startswith("⏰ 12-25 到期 30 分")
+    assert "[11:27:52]" not in summary["credits_expiry"]
+    detail = summary["credits_expiry_detail"]
+    assert detail["has_data"] is True
+    assert detail["nearest_date"] == "12-25"
+    assert detail["nearest_points"] == 30
+    # 12-31 恰好在 7 天窗口边界（7 天后），故 7 天内可视分批之和为 30+30+375=435 > 180
+    assert detail["soon_points"] >= 180
+    assert detail["soon_batches"] == 6
+    assert len(detail["buckets"]) == 3
+
+    # 回写国际版保险库后，若后续一次仅活跃上报未返回到期行，不得把已查到的到期数据清空
+    store = PanelStore(str(tmp_path / "data"))
+    iat = make_fake_intl_jwt(sub=uid, exp_offset_days=30, tag="ie1")
+    irt = make_fake_intl_jwt(sub=uid, exp_offset_days=360, tag="ie2")
+    store.upsert_intl_account(uid, iat, irt, remark="teyircom@gmail.com", nickname="teyircom")
+    store.sync_back_from_intl_engine_state([uid], parsed["account_results"])
+
+    pub1 = store.list_intl_accounts_public()[0]
+    assert pub1["last_summary"]["credits_expiry"].startswith("⏰ 12-25 到期 30 分")
+    assert pub1["last_summary"]["credits_expiry_detail"]["has_data"] is True
+
+    # 模拟一次没有查到到期行的后续运行（credits_expiry=""）
+    log_no_exp = "\n".join(
+        [
+            "[12:00:01] 👤 [1] teyircom@gmail.com  token=<密钥已脱敏>",
+            "[12:00:02]    活跃上报: ✅ 活跃上报成功，连登 24 天",
+        ]
+    )
+    parsed2 = parse_intl_run_output(log_no_exp, [uid], mode="report_only", exit_code=0)
+    store.sync_back_from_intl_engine_state([uid], parsed2["account_results"])
+    pub2 = store.list_intl_accounts_public()[0]
+    assert pub2["last_summary"]["credits_expiry"].startswith("⏰ 12-25 到期 30 分")
+    assert pub2["last_summary"]["credits_expiry_detail"]["has_data"] is True
+    assert pub2["last_summary"]["report_ok"] is True
+
+
+
 
 

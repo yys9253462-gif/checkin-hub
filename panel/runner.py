@@ -801,8 +801,19 @@ def parse_intl_run_output(
                     r["has_data"] = True
             continue
 
-        if stripped.startswith("⏰") or "月包清零" in stripped:
-            r["credits_expiry"] = stripped
+        if "⏰" in stripped:
+            # 国际版日志每行带有 [HH:MM:SS] 时间戳前缀，须从 ⏰ 起截取净内容，避免时间戳干扰日期解析
+            r["credits_expiry"] = stripped[stripped.index("⏰"):].strip()
+            r["has_data"] = True
+            continue
+
+        if "月包清零" in stripped or (
+            "到期" in stripped and "⏳" not in stripped and "任务" not in stripped and "令牌" not in stripped
+        ):
+            clean_exp = re.sub(r"^\[\d{2}:\d{2}:\d{2}\]\s*", "", stripped).strip()
+            if clean_exp:
+                r["credits_expiry"] = clean_exp
+                r["has_data"] = True
             continue
 
         if "探测:" in stripped:

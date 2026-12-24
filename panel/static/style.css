@@ -1973,6 +1973,10 @@ h1, h2, h3, p {
   gap: 10px;
 }
 
+.account-card-head .badge {
+  flex-shrink: 0;
+}
+
 .account-identity {
   display: flex;
   align-items: flex-start;
@@ -2095,6 +2099,10 @@ h1, h2, h3, p {
   font-weight: 700;
   letter-spacing: 0.01em;
   color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
 }
 
 .account-remark {
