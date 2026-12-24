@@ -5,12 +5,13 @@
   const PAGE_META = {
     overview: ["总览仪表盘", "8 平台托管态势全景、北京时间调度轨道与最新执行流水"],
     accounts: ["账号与凭据", "8 平台物理隔离保险库、微信扫码与设备授权、多格式导入导出"],
-    schedule: ["定时与策略", "可视化 24 小时跨平台定时编排、任务与代理策略调优"],
+    schedule: ["定时与策略", "可视化 24 小时跨平台定时编排、任务与运行策略调优"],
+    network: ["网络与代理中心", "可复用代理线路池、8 平台与电报统一分流路由与实时接口探针"],
     logs: ["执行日志", "语法高亮脱敏日志终端、全平台历史筛选与运行中实时追踪"],
     system: ["推送与系统", "7 通道多端通知推送、6 大开源上游引擎矩阵与访问安全"],
   };
 
-  const TAB_ORDER = ["overview", "accounts", "schedule", "logs", "system"];
+  const TAB_ORDER = ["overview", "accounts", "schedule", "network", "logs", "system"];
   const MAX_SCHEDULES = 48;
 
   const GENERIC_PLATFORM_IDS = ["raccoon", "qoder_cn", "qoder_global", "minimax", "trae", "doubaowork"];
@@ -595,6 +596,13 @@
     tab: "overview",
     overview: null,
     config: null,
+    network: null,
+    networkRouteFilter: "all",
+    networkProfileProbes: {},
+    networkTargetProbes: {},
+    networkHostProbe: null,
+    editingNetworkProfileId: "",
+    netProfSource: "manual",
     runs: [],
     cmdEdition: "cn",
     overviewEdition: "cn",
@@ -688,13 +696,13 @@
     node.appendChild(dot);
     node.appendChild(text);
     root.appendChild(node);
-    // 控制同时显示的气泡数量，防止连续操作时遮挡屏幕
-    while (root.children.length > 4) {
+    // 控制同时显示的气泡数量（最多 2 条），防止连续操作遮挡表单按钮与窄屏导航
+    while (root.children.length > 2) {
       root.removeChild(root.firstChild);
     }
     setTimeout(() => {
       if (node.parentNode) node.parentNode.removeChild(node);
-    }, 3600);
+    }, 3000);
   }
 
   async function withBusyButton(btn, busyText, fn) {
@@ -1125,6 +1133,7 @@
     $("app-view").classList.remove("hidden");
     startClock();
     startOverviewPolling();
+    loadNetwork(true).catch(() => {});
     switchTab(state.tab);
   }
 
@@ -1345,6 +1354,8 @@
       loadOverview(false).catch((e) => showToast(e.message, true));
     } else if (tabName === "schedule" || tabName === "system") {
       Promise.all([loadConfig(), loadOverview(true)]).catch((e) => showToast(e.message, true));
+    } else if (tabName === "network") {
+      loadNetwork(false).catch((e) => showToast(e.message, true));
     } else if (tabName === "logs") {
       loadRunsList(false).catch((e) => showToast(e.message, true));
     }
@@ -4169,6 +4180,280 @@
     renderNotifyForm(res.config.notify || {});
   }
 
+  // ---------------- 网络与代理中心 ----------------
+
+  const NET_REGION_LABELS = {
+    cn: "中国大陆",
+    global: "海外节点",
+    custom: "自定义",
+  };
+
+  function updateNetworkNavBadge(net) {
+    const badge = $("nav-badge-network");
+    if (!badge) return;
+    const proxied = Number((net && net.summary && net.summary.proxied_count) || 0);
+    badge.textContent = String(proxied);
+    badge.classList.toggle("hidden", proxied <= 0);
+  }
+
+  async function loadNetwork(silent) {
+    const res = await api("/api/network");
+    state.network = res.network || null;
+    updateNetworkNavBadge(state.network);
+    if (!silent || state.tab === "network") {
+      renderNetworkView();
+    }
+    return state.network;
+  }
+
+  function renderNetworkView() {
+    const net = state.network;
+    if (!net) return;
+    const profiles = Array.isArray(net.profiles) ? net.profiles : [];
+    const routes = Array.isArray(net.routes) ? net.routes : [];
+    const sum = net.summary || {};
+    const routeNameMap = {};
+    routes.forEach((r) => {
+      routeNameMap[r.id] = r.short_name || r.name || r.id;
+    });
+
+    if ($("net-kpi-profiles")) $("net-kpi-profiles").textContent = (sum.profile_count || 0) + " 条";
+    if ($("net-kpi-proxied")) $("net-kpi-proxied").textContent = (sum.proxied_count || 0) + " 项";
+    if ($("net-kpi-proxied-sub")) {
+      $("net-kpi-proxied-sub").textContent = sum.custom_count
+        ? ("其中 " + sum.custom_count + " 项为独立自定义代理")
+        : "全部经线路池统一托管";
+    }
+    if ($("net-kpi-direct")) $("net-kpi-direct").textContent = (sum.direct_count || 0) + " 项";
+
+    const hp = state.networkHostProbe;
+    if ($("net-kpi-host-exit") && $("net-kpi-host-loc")) {
+      if (!hp) {
+        $("net-kpi-host-exit").textContent = "点击探测";
+        $("net-kpi-host-loc").textContent = "用于核对直连所处机房地区";
+      } else if (hp.ok) {
+        $("net-kpi-host-exit").textContent = hp.exit_ip || "可达";
+        $("net-kpi-host-loc").textContent = (hp.location || "直连出口") + " · " + hp.latency_ms + " ms";
+      } else {
+        $("net-kpi-host-exit").textContent = "探测失败";
+        $("net-kpi-host-loc").textContent = hp.message || "无法获取出口地址";
+      }
+    }
+
+    const adoptBanner = $("net-adopt-banner");
+    const adoptable = Array.isArray(sum.adoptable_targets) ? sum.adoptable_targets : [];
+    if (adoptBanner) {
+      if (adoptable.length > 0) {
+        const names = adoptable.map((a) => a.name).join("、");
+        if ($("net-adopt-desc")) {
+          $("net-adopt-desc").textContent =
+            "检测到 " + names + " 已配置独立代理，可一键无明文收编为可复用线路（自动关联全部相同代理目标）。";
+        }
+        adoptBanner.classList.remove("hidden");
+      } else {
+        adoptBanner.classList.add("hidden");
+      }
+    }
+
+    const pGrid = $("net-profiles-grid");
+    if (pGrid) {
+      if (!profiles.length) {
+        pGrid.innerHTML =
+          '<div class="net-empty-box">' +
+          "<div>尚未创建可复用代理线路。新建后可在下方总表一键分配给各平台，换代理时改一处全盘生效。</div>" +
+          '<div class="btn-group">' +
+          (adoptable.length
+            ? '<button type="button" class="btn btn-sm btn-primary" data-net-action="adopt-open">一键收编现有独立代理</button>'
+            : "") +
+          '<button type="button" class="btn btn-sm btn-secondary" data-net-action="add-profile">+ 新建代理线路</button>' +
+          "</div></div>";
+      } else {
+        pGrid.innerHTML = profiles
+          .map((p) => {
+            const regCls = p.region === "cn" ? "is-cn" : (p.region === "global" ? "is-global" : "");
+            const regLbl = NET_REGION_LABELS[p.region] || "自定义";
+            const bound = Array.isArray(p.bound_targets) ? p.bound_targets : [];
+            const boundHtml = bound.length
+              ? bound.map((tid) => '<span class="net-bound-chip">' + escapeHtml(routeNameMap[tid] || tid) + "</span>").join("")
+              : '<span class="muted" style="font-size:12px;">暂未绑定平台，点击下方快捷套用或去分流总表选择</span>';
+            const probe = state.networkProfileProbes[p.id];
+            let probeHtml = "";
+            if (probe) {
+              const pOk = Boolean(probe.result && probe.result.ok);
+              let txt = (probe.result && probe.result.message) || "";
+              if (probe.raccoon_check) {
+                txt += " ｜ 小浣熊：" + (probe.raccoon_check.ok ? "放行 200" : "受限 403/失败");
+              }
+              probeHtml = '<div class="net-probe-strip ' + (pOk ? "is-ok" : "is-err") + '">' + escapeHtml(txt) + "</div>";
+            }
+            return (
+              '<div class="net-profile-card" data-profile-id="' + escapeHtml(p.id) + '">' +
+              '  <div class="net-profile-head">' +
+              '    <div class="net-profile-title-wrap">' +
+              '      <div class="net-profile-title-row">' +
+              '        <span class="net-profile-name">' + escapeHtml(p.name) + "</span>" +
+              '        <span class="net-region-pill ' + regCls + '">' + escapeHtml(regLbl) + "</span>" +
+              "      </div>" +
+              '      <div class="net-profile-preview">' + escapeHtml(p.url_preview || "已加密保存") + "</div>" +
+              (p.note ? ('<div class="net-profile-note">' + escapeHtml(p.note) + "</div>") : "") +
+              "    </div>" +
+              "  </div>" +
+              '  <div class="net-bound-list">' + boundHtml + "</div>" +
+              probeHtml +
+              '  <div class="net-profile-actions">' +
+              '    <button type="button" class="btn btn-xs btn-secondary" data-net-action="probe-profile" data-profile-id="' + escapeHtml(p.id) + '">一键测通</button>' +
+              '    <button type="button" class="btn btn-xs btn-ghost" data-net-action="apply-cn" data-profile-id="' + escapeHtml(p.id) + '">套用国内</button>' +
+              '    <button type="button" class="btn btn-xs btn-ghost" data-net-action="apply-global" data-profile-id="' + escapeHtml(p.id) + '">套用海外</button>' +
+              '    <button type="button" class="btn btn-xs btn-ghost" data-net-action="edit-profile" data-profile-id="' + escapeHtml(p.id) + '">编辑</button>' +
+              '    <button type="button" class="btn btn-xs btn-danger-ghost" data-net-action="delete-profile" data-profile-id="' + escapeHtml(p.id) + '">删除</button>' +
+              "  </div>" +
+              "</div>"
+            );
+          })
+          .join("");
+      }
+    }
+
+    const rList = $("net-routes-list");
+    if (rList) {
+      const filt = state.networkRouteFilter || "all";
+      const shown = routes.filter((r) => filt === "all" || r.group === filt);
+      rList.innerHTML = shown
+        .map((r) => {
+          const mode = r.mode || "direct";
+          let badgeCls = "is-direct";
+          let badgeText = "本机直连";
+          if (mode === "profile") {
+            badgeCls = "is-profile";
+            badgeText = "线路：" + (r.profile_name || "已绑定");
+          } else if (mode === "custom") {
+            badgeCls = "is-custom";
+            badgeText = "独立代理：" + (r.proxy_preview || "已配置");
+          } else if (mode === "unsupported") {
+            badgeCls = "is-unsupported";
+            badgeText = "暂不支持代理";
+          }
+
+          let ctrlHtml = "";
+          let actHtml = "";
+          if (r.supports_proxy) {
+            const selectedVal = mode === "profile" ? ("profile:" + r.profile_id) : mode;
+            const optsHtml =
+              '<option value="direct"' + (selectedVal === "direct" ? " selected" : "") + ">本机直连（不走代理）</option>" +
+              profiles
+                .map((p) => {
+                  const v = "profile:" + p.id;
+                  const regTag = NET_REGION_LABELS[p.region] || "";
+                  return (
+                    '<option value="' + escapeHtml(v) + '"' + (selectedVal === v ? " selected" : "") + ">" +
+                    escapeHtml("线路：" + p.name + (regTag ? ("（" + regTag + "）") : "")) +
+                    "</option>"
+                  );
+                })
+                .join("") +
+              '<option value="custom"' + (selectedVal === "custom" ? " selected" : "") + ">独立自定义代理</option>";
+            const showCustom = selectedVal === "custom";
+            const customPh = r.proxy_configured && mode === "custom"
+              ? ("已存独立代理（" + (r.proxy_preview || "***") + "），留空保持不变，填新值覆盖")
+              : "输入独立代理，例如 http://user:pass@127.0.0.1:7890";
+            ctrlHtml =
+              '<div class="net-route-controls">' +
+              '  <select class="net-route-select" data-net-route-select="' + escapeHtml(r.id) + '" aria-label="' + escapeHtml(r.name + "网络模式") + '">' + optsHtml + "</select>" +
+              '  <input type="password" autocomplete="off" class="net-route-custom-input' + (showCustom ? "" : " hidden") + '" data-net-route-custom="' + escapeHtml(r.id) + '" placeholder="' + escapeHtml(customPh) + '">' +
+              "</div>";
+            actHtml =
+              '<div class="net-route-actions">' +
+              '  <button type="button" class="btn btn-xs btn-primary" data-net-action="save-route" data-target="' + escapeHtml(r.id) + '">应用</button>' +
+              '  <button type="button" class="btn btn-xs btn-secondary" data-net-action="probe-target" data-target="' + escapeHtml(r.id) + '">测接口</button>' +
+              "</div>";
+          } else {
+            ctrlHtml = '<div class="muted" style="font-size:12.5px;">' + escapeHtml(r.recommend_label || "跟随本机网络") + "</div>";
+            actHtml = '<div class="net-route-actions"><span class="micro-pill">只读说明</span></div>';
+          }
+
+          const tProbe = state.networkTargetProbes[r.id];
+          const probeBar = tProbe
+            ? '<div class="net-probe-strip ' + (tProbe.ok ? "is-ok" : "is-err") + '">' + escapeHtml(tProbe.message || "") + "</div>"
+            : "";
+
+          return (
+            '<div class="net-route-row" data-route-target="' + escapeHtml(r.id) + '">' +
+            '  <div class="net-route-main">' +
+            '    <div class="net-route-info">' +
+            '      <div class="net-route-name-line">' +
+            '        <span class="net-route-name">' + escapeHtml(r.name) + "</span>" +
+            '        <span class="net-route-domain">' + escapeHtml(r.domain) + "</span>" +
+            '        <span class="net-mode-badge ' + badgeCls + '">' + escapeHtml(badgeText) + "</span>" +
+            "      </div>" +
+            '      <div class="net-route-desc">' + escapeHtml(r.desc || "") + "</div>" +
+            "    </div>" +
+            ctrlHtml +
+            actHtml +
+            "  </div>" +
+            probeBar +
+            "</div>"
+          );
+        })
+        .join("");
+    }
+  }
+
+  function setNetProfileSourceUI(sourceMode) {
+    const mode = sourceMode === "adopt" ? "adopt" : "manual";
+    state.netProfSource = mode;
+    document.querySelectorAll("#net-prof-source-row [data-net-prof-source]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.netProfSource === mode);
+    });
+    if ($("net-prof-manual-wrap")) $("net-prof-manual-wrap").classList.toggle("hidden", mode === "adopt");
+    if ($("net-prof-adopt-wrap")) $("net-prof-adopt-wrap").classList.toggle("hidden", mode !== "adopt");
+    if ($("btn-net-prof-test")) $("btn-net-prof-test").classList.toggle("hidden", mode === "adopt");
+  }
+
+  function openNetworkProfileModal(profileObj, defaultAdopt) {
+    const isEdit = Boolean(profileObj && profileObj.id);
+    state.editingNetworkProfileId = isEdit ? profileObj.id : "";
+    const fb = $("net-prof-feedback");
+    if (fb) fb.classList.add("hidden");
+
+    const adoptable = (state.network && state.network.summary && state.network.summary.adoptable_targets) || [];
+    const srcRow = $("net-prof-source-row");
+    const adoptSel = $("net-prof-adopt-target");
+    if (adoptSel) {
+      adoptSel.innerHTML = adoptable
+        .map((a) => '<option value="' + escapeHtml(a.id) + '">' + escapeHtml(a.name + "（" + a.proxy_preview + "）") + "</option>")
+        .join("");
+    }
+
+    if (isEdit) {
+      if ($("modal-net-prof-title")) $("modal-net-prof-title").textContent = "编辑代理线路 · " + profileObj.name;
+      if ($("net-prof-name")) $("net-prof-name").value = profileObj.name || "";
+      if ($("net-prof-region")) $("net-prof-region").value = profileObj.region || "custom";
+      if ($("net-prof-url")) {
+        $("net-prof-url").value = "";
+        $("net-prof-url").type = "password";
+        $("net-prof-url").placeholder = "已保存（" + (profileObj.url_preview || "***") + "），留空保留原值，输入新地址覆盖";
+      }
+      if ($("net-prof-url-hint")) $("net-prof-url-hint").textContent = "留空保留原值；修改后自动同步全部已绑定平台";
+      if ($("net-prof-note")) $("net-prof-note").value = profileObj.note || "";
+      if (srcRow) srcRow.classList.add("hidden");
+      setNetProfileSourceUI("manual");
+    } else {
+      if ($("modal-net-prof-title")) $("modal-net-prof-title").textContent = defaultAdopt ? "一键收编现有独立代理" : "新建可复用代理线路";
+      if ($("net-prof-name")) $("net-prof-name").value = defaultAdopt ? "中国大陆国内出口" : "";
+      if ($("net-prof-region")) $("net-prof-region").value = "cn";
+      if ($("net-prof-url")) {
+        $("net-prof-url").value = "";
+        $("net-prof-url").type = "password";
+        $("net-prof-url").placeholder = "http://user:pass@host:port 或 socks5h://host:port";
+      }
+      if ($("net-prof-url-hint")) $("net-prof-url-hint").textContent = "必填，如 http://user:pass@127.0.0.1:18443";
+      if ($("net-prof-note")) $("net-prof-note").value = defaultAdopt ? "由已有独立代理无明文收编" : "";
+      if (srcRow) srcRow.classList.toggle("hidden", adoptable.length === 0);
+      setNetProfileSourceUI(defaultAdopt && adoptable.length > 0 ? "adopt" : "manual");
+    }
+    openModal("modal-network-profile", $("net-prof-name"));
+  }
+
   function collectScheduleDraft() {
     const schedules = [];
     document.querySelectorAll("#schedule-rows .schedule-row").forEach((row) => {
@@ -6035,7 +6320,7 @@
       if ($("app-view").classList.contains("hidden")) return;
       const tag = (ev.target && ev.target.tagName || "").toUpperCase();
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || ev.ctrlKey || ev.metaKey || ev.altKey) return;
-      if (ev.key >= "1" && ev.key <= "5") {
+      if (ev.key >= "1" && ev.key <= "6") {
         switchTab(TAB_ORDER[Number(ev.key) - 1]);
       } else if (ev.key === "r" || ev.key === "R") {
         switchTab(state.tab);
@@ -6886,6 +7171,288 @@
         },
       });
     };
+
+    // 网络与代理中心事件绑定（直达跳转、线路池管理、分流总表切换与实时探针）
+    document.addEventListener("click", (ev) => {
+      const gotoNet = ev.target && ev.target.closest ? ev.target.closest("[data-goto-network]") : null;
+      if (gotoNet) {
+        switchTab("network");
+      }
+    });
+
+    if ($("btn-net-refresh")) {
+      $("btn-net-refresh").onclick = () => {
+        withBusyButton($("btn-net-refresh"), "刷新中...", async () => {
+          await loadNetwork(false);
+          showToast("网络与代理状态已刷新");
+        });
+      };
+    }
+    if ($("btn-net-add-profile")) {
+      $("btn-net-add-profile").onclick = () => openNetworkProfileModal(null, false);
+    }
+    if ($("btn-net-adopt-existing")) {
+      $("btn-net-adopt-existing").onclick = () => openNetworkProfileModal(null, true);
+    }
+    if ($("btn-net-probe-host")) {
+      $("btn-net-probe-host").onclick = () => {
+        withBusyButton($("btn-net-probe-host"), "探测中...", async () => {
+          try {
+            const res = await api("/api/network/probe", { method: "POST", body: { mode: "direct" } });
+            state.networkHostProbe = res.result || null;
+            renderNetworkView();
+            showToast((res.result && res.result.message) || "本机出口探测完成", !(res.result && res.result.ok));
+          } catch (e) {
+            showToast(e.message, true);
+          }
+        });
+      };
+    }
+    if ($("btn-net-all-direct")) {
+      $("btn-net-all-direct").onclick = () => {
+        openConfirmModal({
+          title: "全部恢复为本机直连",
+          desc: "确认清除所有签到平台与电报推送通道的代理绑定，全部切换回服务器直连模式吗？",
+          extra: "线路池内已保存的命名线路不会被删除，之后仍可随时一键重新套用。",
+          confirmText: "确认全部直连",
+          danger: true,
+          onConfirm: async () => {
+            const res = await api("/api/network/apply-group", { method: "POST", body: { group: "all", profile_id: "" } });
+            state.network = res.network;
+            updateNetworkNavBadge(state.network);
+            renderNetworkView();
+            showToast(res.message || "已全部恢复本机直连");
+          },
+        });
+      };
+    }
+    document.querySelectorAll("#net-route-filter-pills [data-net-filter]").forEach((btn) => {
+      btn.onclick = () => {
+        state.networkRouteFilter = btn.dataset.netFilter || "all";
+        document.querySelectorAll("#net-route-filter-pills [data-net-filter]").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+        });
+        renderNetworkView();
+      };
+    });
+    document.querySelectorAll("#net-prof-source-row [data-net-prof-source]").forEach((btn) => {
+      btn.onclick = () => setNetProfileSourceUI(btn.dataset.netProfSource || "manual");
+    });
+
+    if ($("net-profiles-grid")) {
+      $("net-profiles-grid").addEventListener("click", (ev) => {
+        const btn = ev.target && ev.target.closest ? ev.target.closest("[data-net-action]") : null;
+        if (!btn) return;
+        const act = btn.dataset.netAction;
+        const pid = btn.dataset.profileId || "";
+        const profiles = (state.network && state.network.profiles) || [];
+        const prof = profiles.find((x) => x.id === pid);
+
+        if (act === "add-profile") {
+          openNetworkProfileModal(null, false);
+          return;
+        }
+        if (act === "adopt-open") {
+          openNetworkProfileModal(null, true);
+          return;
+        }
+        if (act === "edit-profile" && prof) {
+          openNetworkProfileModal(prof, false);
+          return;
+        }
+        if (act === "delete-profile" && prof) {
+          const boundCnt = (prof.bound_targets || []).length;
+          openConfirmModal({
+            title: "删除代理线路「" + prof.name + "」",
+            desc: boundCnt
+              ? ("该线路当前绑定了 " + boundCnt + " 个平台/通道，删除后它们将自动切换回本机直连模式。")
+              : "确认从线路池永久移除该代理线路吗？",
+            confirmText: "确认删除",
+            danger: true,
+            onConfirm: async () => {
+              const res = await api("/api/network/profiles/" + encodeURIComponent(pid), { method: "DELETE" });
+              delete state.networkProfileProbes[pid];
+              state.network = res.network;
+              updateNetworkNavBadge(state.network);
+              renderNetworkView();
+              showToast(res.message || "线路已删除");
+            },
+          });
+          return;
+        }
+        if (act === "probe-profile" && pid) {
+          withBusyButton(btn, "测通中...", async () => {
+            try {
+              const res = await api("/api/network/probe", { method: "POST", body: { profile_id: pid } });
+              state.networkProfileProbes[pid] = res;
+              renderNetworkView();
+              showToast((res.result && res.result.message) || "探测完成", !(res.result && res.result.ok));
+            } catch (e) {
+              showToast(e.message, true);
+            }
+          });
+          return;
+        }
+        if ((act === "apply-cn" || act === "apply-global") && prof) {
+          const grp = act === "apply-cn" ? "cn_platforms" : "global_platforms";
+          const grpLabel = act === "apply-cn" ? "全部国内平台（国内版 / 小浣熊 / Qoder 国内 / MiniMax / 豆包工作）" : "全部海外平台与电报通知（国际版 / Qoder 国际 / 电报）";
+          openConfirmModal({
+            title: "批量套用线路「" + prof.name + "」",
+            desc: "确认将此代理线路一键套用到 " + grpLabel + " 吗？",
+            confirmText: "立即批量套用",
+            onConfirm: async () => {
+              const res = await api("/api/network/apply-group", {
+                method: "POST",
+                body: { group: grp, profile_id: pid },
+              });
+              state.network = res.network;
+              updateNetworkNavBadge(state.network);
+              renderNetworkView();
+              showToast(res.message || "批量套用成功");
+            },
+          });
+        }
+      });
+    }
+
+    if ($("net-routes-list")) {
+      $("net-routes-list").addEventListener("change", (ev) => {
+        const sel = ev.target && ev.target.closest ? ev.target.closest("[data-net-route-select]") : null;
+        if (!sel) return;
+        const tid = sel.dataset.netRouteSelect;
+        const row = sel.closest(".net-route-row");
+        const inp = row && row.querySelector('[data-net-route-custom="' + tid + '"]');
+        if (inp) {
+          inp.classList.toggle("hidden", sel.value !== "custom");
+        }
+      });
+      $("net-routes-list").addEventListener("click", (ev) => {
+        const btn = ev.target && ev.target.closest ? ev.target.closest("[data-net-action]") : null;
+        if (!btn) return;
+        const act = btn.dataset.netAction;
+        const tid = btn.dataset.target || "";
+        const row = btn.closest(".net-route-row");
+        if (!tid || !row) return;
+
+        if (act === "save-route") {
+          const sel = row.querySelector('[data-net-route-select="' + tid + '"]');
+          const inp = row.querySelector('[data-net-route-custom="' + tid + '"]');
+          const val = sel ? sel.value : "direct";
+          const body = { target: tid, mode: "direct" };
+          if (val.startsWith("profile:")) {
+            body.mode = "profile";
+            body.profile_id = val.slice("profile:".length);
+          } else if (val === "custom") {
+            body.mode = "custom";
+            body.proxy = inp ? inp.value.trim() : "";
+          }
+          withBusyButton(btn, "应用中...", async () => {
+            try {
+              const res = await api("/api/network/routes", { method: "PUT", body });
+              state.network = res.network;
+              delete state.networkTargetProbes[tid];
+              updateNetworkNavBadge(state.network);
+              renderNetworkView();
+              showToast(res.message || "网络路由已保存");
+            } catch (e) {
+              showToast(e.message, true);
+            }
+          });
+          return;
+        }
+        if (act === "probe-target") {
+          withBusyButton(btn, "探测中...", async () => {
+            try {
+              const res = await api("/api/network/probe", { method: "POST", body: { target: tid } });
+              state.networkTargetProbes[tid] = res.result || null;
+              renderNetworkView();
+              showToast((res.result && res.result.message) || "接口探测完成", !(res.result && res.result.ok));
+            } catch (e) {
+              showToast(e.message, true);
+            }
+          });
+        }
+      });
+    }
+
+    if ($("btn-net-prof-test")) {
+      $("btn-net-prof-test").onclick = () => {
+        const fb = $("net-prof-feedback");
+        const rawUrl = ($("net-prof-url") && $("net-prof-url").value.trim()) || "";
+        const body = rawUrl
+          ? { proxy: rawUrl }
+          : (state.editingNetworkProfileId ? { profile_id: state.editingNetworkProfileId } : null);
+        if (!body) {
+          if (fb) {
+            fb.className = "alert alert-danger";
+            fb.textContent = "请先填入代理地址再测试连通性";
+            fb.classList.remove("hidden");
+          }
+          return;
+        }
+        withBusyButton($("btn-net-prof-test"), "测通中...", async () => {
+          try {
+            const res = await api("/api/network/probe", { method: "POST", body });
+            const ok = Boolean(res.result && res.result.ok);
+            if (fb) {
+              fb.className = "alert " + (ok ? "alert-ok" : "alert-danger");
+              fb.textContent = (res.result && res.result.message) || "探测完成";
+              fb.classList.remove("hidden");
+            }
+          } catch (e) {
+            if (fb) {
+              fb.className = "alert alert-danger";
+              fb.textContent = e.message;
+              fb.classList.remove("hidden");
+            }
+          }
+        });
+      };
+    }
+
+    if ($("net-profile-form")) {
+      $("net-profile-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fb = $("net-prof-feedback");
+        if (fb) fb.classList.add("hidden");
+        const name = ($("net-prof-name") && $("net-prof-name").value.trim()) || "";
+        const region = ($("net-prof-region") && $("net-prof-region").value) || "cn";
+        const note = ($("net-prof-note") && $("net-prof-note").value.trim()) || "";
+        if (!name) {
+          if (fb) { fb.className = "alert alert-danger"; fb.textContent = "请输入代理线路名称"; fb.classList.remove("hidden"); }
+          return;
+        }
+        const isEdit = Boolean(state.editingNetworkProfileId);
+        const body = { name, region, note };
+        if (isEdit) {
+          const urlVal = ($("net-prof-url") && $("net-prof-url").value.trim()) || "";
+          if (urlVal) body.url = urlVal;
+        } else if (state.netProfSource === "adopt") {
+          body.adopt_from_target = ($("net-prof-adopt-target") && $("net-prof-adopt-target").value) || "";
+          body.auto_bind_matching = true;
+        } else {
+          body.url = ($("net-prof-url") && $("net-prof-url").value.trim()) || "";
+        }
+        await withBusyButton($("btn-net-prof-submit"), "保存中...", async () => {
+          try {
+            const res = isEdit
+              ? await api("/api/network/profiles/" + encodeURIComponent(state.editingNetworkProfileId), { method: "PUT", body })
+              : await api("/api/network/profiles", { method: "POST", body });
+            state.network = res.network;
+            updateNetworkNavBadge(state.network);
+            renderNetworkView();
+            closeModal("modal-network-profile", true);
+            showToast(res.message || "代理线路已保存");
+          } catch (e) {
+            if (fb) {
+              fb.className = "alert alert-danger";
+              fb.textContent = e.message;
+              fb.classList.remove("hidden");
+            }
+          }
+        });
+      });
+    }
 
     // 复制全文日志（含纯 HTTP 降级支持）
     $("btn-copy-log").onclick = async () => {

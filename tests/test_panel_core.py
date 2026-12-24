@@ -3978,6 +3978,182 @@ def test_raccoon_poll_403_and_cn_sms_proxy_http_endpoints(tmp_path):
         server.server_close()
 
 
+def test_network_center_profiles_cascade_adopt_and_group_apply(tmp_path):
+    """核验网络与代理中心的无明文收编、改线路级联同步、分组批量套用、反向防撒谎校验与删除回切直连。"""
+    store = PanelStore(str(tmp_path / "data"))
+    orig_proxy = "http://wbcn:FAKE-TUNNEL-PASS-TEST@127.0.0.1:18443"
+
+    # 1. 先通过旧入口在 cn 与 raccoon 写入同一独立代理 -> 应自动识别为可收编 custom 目标且绝不漏明文
+    store.update_task_options({"cn_proxy": orig_proxy})
+    store.platforms.update_options("raccoon", {"proxy": orig_proxy})
+    net0 = store.get_public_network_config()
+    assert "FAKE-TUNNEL-PASS-TEST" not in json.dumps(net0, ensure_ascii=False)
+    assert net0["summary"]["proxied_count"] == 2
+    assert net0["summary"]["custom_count"] == 2
+    adopt_ids = [a["id"] for a in net0["summary"]["adoptable_targets"]]
+    assert set(adopt_ids) == {"cn", "raccoon"}
+
+    # 2. 无明文一键收编 -> 自动把 cn 与 raccoon 全部绑定到新线路
+    created = store.create_network_profile({
+        "name": "呼和浩特国内出口",
+        "region": "cn",
+        "adopt_from_target": "cn",
+        "note": "加密隧道",
+    })
+    pid = created["profile"]["id"]
+    assert set(created["adopted_targets"]) == {"cn", "raccoon"}
+    assert created["network"]["summary"]["custom_count"] == 0
+    assert created["network"]["summary"]["adoptable_targets"] == []
+    assert set(created["profile"]["bound_targets"]) == {"cn", "raccoon"}
+
+    # 3. 修改线路地址 -> 自动级联同步到 cn 与 raccoon 底层配置，且国际版仍直连
+    new_proxy = "http://wbcn:FAKE-ROTATED-PASS-TEST@127.0.0.1:18444"
+    updated = store.update_network_profile(pid, {"url": new_proxy})
+    assert set(updated["synced_targets"]) == {"cn", "raccoon"}
+    assert store.get_target_proxy("cn") == new_proxy
+    assert store.get_target_proxy("raccoon") == new_proxy
+    assert store.get_target_proxy("intl") == ""
+    assert "FAKE-ROTATED-PASS-TEST" not in json.dumps(updated["network"], ensure_ascii=False)
+
+    # 4. 一键分组套用到全部国内平台 -> 覆盖 5 个国内平台且不影响海外 3 项
+    grp_res = store.apply_network_group("cn_platforms", pid)
+    assert set(grp_res["applied_targets"]) == {"cn", "raccoon", "qoder_cn", "minimax", "doubaowork"}
+    assert store.get_target_proxy("qoder_cn") == new_proxy
+    assert store.get_target_proxy("doubaowork") == new_proxy
+    assert store.get_target_proxy("intl") == ""
+    assert store.get_target_proxy("qoder_global") == ""
+    assert store.get_target_proxy("telegram") == ""
+
+    # 5. 单目标改回直连 + 旧入口单独改写 cn 代理时防状态撒谎（自动降级识别为 custom）
+    store.update_network_route({"target": "qoder_cn", "mode": "direct"})
+    assert store.get_target_proxy("qoder_cn") == ""
+    store.update_task_options({"cn_proxy": "http://other:FAKE-OTHER-TEST@127.0.0.1:7899"})
+    net_drift = store.get_public_network_config()
+    cn_route = next(r for r in net_drift["routes"] if r["id"] == "cn")
+    assert cn_route["mode"] == "custom" and cn_route["profile_id"] == ""
+
+    # 6. 删除线路 -> 仍绑定该线路的目标自动安全回切直连，已脱离的 cn 独立代理不被误清
+    del_res = store.delete_network_profile(pid)
+    assert set(del_res["affected_targets"]) == {"raccoon", "minimax", "doubaowork"}
+    assert store.get_target_proxy("raccoon") == ""
+    assert store.get_target_proxy("doubaowork") == ""
+    assert store.get_target_proxy("cn") == "http://other:FAKE-OTHER-TEST@127.0.0.1:7899"
+
+
+def test_network_center_http_endpoints_and_probes(tmp_path):
+    """端到端 HTTP 验证网络与代理全套接口鉴权、CRUD、分组套用与真实探针（含报错脱敏与 403 地区拦截识别）。"""
+    import urllib.error
+    import urllib.request
+
+    data_dir = tmp_path / "data"
+    engine_dir = tmp_path / "engine"
+    engine_dir.mkdir(parents=True)
+    app = PanelApp(data_dir=str(data_dir), engine_dir=str(engine_dir), auto_version_check=False)
+    app.auth.set_password("NetCenter2026!", clear_sessions=True)
+    server = create_server(app, "127.0.0.1", 0)
+    port = server.server_address[1]
+    th = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    th.start()
+    base = f"http://127.0.0.1:{port}"
+
+    def _req(method, path, payload=None, cookie="", csrf=True):
+        headers = {}
+        data = None
+        if cookie:
+            headers["Cookie"] = cookie
+        if csrf:
+            headers["X-Requested-With"] = "fetch"
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=8) as r:
+                return r.status, json.loads(r.read().decode("utf-8")), r.headers
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read().decode("utf-8")), e.headers
+            finally:
+                e.close()
+
+    try:
+        # 1. 未登录必返 401
+        st_u, _, _ = _req("GET", "/api/network", csrf=False)
+        assert st_u == 401
+
+        st_l, _, hdrs = _req("POST", "/api/auth/login", {"password": "NetCenter2026!"})
+        assert st_l == 200
+        cookie = hdrs.get("Set-Cookie", "").split(";", 1)[0]
+
+        # 2. 创建线路 -> 校验响应脱敏且不泄露密码
+        secret_url = "http://wbcn:FAKE-NET-SECRET-TEST@127.0.0.1:18443"
+        st_c, c_body, _ = _req(
+            "POST",
+            "/api/network/profiles",
+            {"name": "呼和浩特出口", "region": "cn", "url": secret_url, "note": "隧道"},
+            cookie=cookie,
+        )
+        assert st_c == 200 and c_body["ok"] is True
+        pid = c_body["profile"]["id"]
+        assert "FAKE-NET-SECRET-TEST" not in json.dumps(c_body, ensure_ascii=False)
+
+        # 3. 单目标绑定线路
+        st_r, r_body, _ = _req(
+            "PUT",
+            "/api/network/routes",
+            {"target": "raccoon", "mode": "profile", "profile_id": pid},
+            cookie=cookie,
+        )
+        assert st_r == 200 and r_body["ok"] is True
+        rc_row = next(x for x in r_body["network"]["routes"] if x["id"] == "raccoon")
+        assert rc_row["mode"] == "profile" and rc_row["profile_id"] == pid
+
+        # 4. 探测线路出口 + 小浣熊放行状态（验证正常 200 与 403 拦截两种分支）
+        def _fake_get(_self, url, **_kwargs):
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.text = "当前 IP：106.74.26.203  来自于：中国 内蒙古 呼和浩特  联通"
+            resp.content = resp.text.encode("utf-8")
+            return resp
+
+        def _fake_post_ok(_self, url, **_kwargs):
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.content = b'{"code":0,"data":{"status":"pending"}}'
+            resp.headers = {}
+            resp.json.return_value = {"code": 0, "data": {"status": "pending"}}
+            return resp
+
+        with patch("panel.network_probe.requests.Session.get", new=_fake_get), \
+             patch("panel.network_probe.requests.Session.post", new=_fake_post_ok):
+            st_p, p_body, _ = _req("POST", "/api/network/probe", {"profile_id": pid}, cookie=cookie)
+        assert st_p == 200 and p_body["result"]["ok"] is True
+        assert p_body["result"]["exit_ip"] == "106.74.26.203"
+        assert p_body["result"]["is_cn_mainland"] is True
+        assert p_body["raccoon_check"]["ok"] is True
+
+        # 模拟目标探测遇小浣熊 403 地区拦截 -> 必须判失败而非假绿
+        def _fake_post_403(_self, url, **_kwargs):
+            resp = MagicMock()
+            resp.status_code = 403
+            resp.content = b""
+            resp.headers = {"X-TT-System-Error": "3"}
+            return resp
+
+        with patch("panel.network_probe.requests.Session.post", new=_fake_post_403):
+            st_t, t_body, _ = _req("POST", "/api/network/probe", {"target": "raccoon"}, cookie=cookie)
+        assert st_t == 200 and t_body["result"]["ok"] is False and t_body["result"].get("blocked") is True
+
+        # 5. 删除线路 -> 绑定目标自动回切直连
+        st_d, d_body, _ = _req("DELETE", f"/api/network/profiles/{pid}", cookie=cookie)
+        assert st_d == 200 and d_body["ok"] is True
+        assert "raccoon" in d_body["affected_targets"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+
 
 
 

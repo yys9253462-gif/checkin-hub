@@ -95,7 +95,7 @@
   --danger-icon-bg: rgba(225, 29, 72, 0.14);
 
   --night-band: rgba(2, 132, 199, 0.13);
-  --modal-scrim: rgba(15, 23, 42, 0.52);
+  --modal-scrim: rgba(15, 23, 42, 0.58);
 
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.045), 0 2px 5px rgba(15, 23, 42, 0.03);
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 14px -2px rgba(15, 23, 42, 0.055);
@@ -4368,7 +4368,6 @@ textarea {
   justify-content: center;
   padding: 18px;
   z-index: 120;
-  animation: fadeIn 140ms ease-out both;
 }
 
 @keyframes fadeIn {
@@ -5488,11 +5487,299 @@ textarea {
   color: var(--muted);
 }
 
+/* ══════════════════ 网络与代理中心 ══════════════════ */
+.net-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.net-exit-value {
+  font-size: 16px;
+  line-height: 1.35;
+  word-break: break-all;
+}
+.net-adopt-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 16px;
+  margin-bottom: 16px;
+  border-radius: 14px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  box-shadow: var(--shadow-sm);
+}
+.net-adopt-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.net-adopt-copy strong {
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+.net-adopt-copy span {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.net-profiles-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.net-profile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-sm);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.net-profile-card:hover {
+  border-color: var(--accent-border);
+}
+.net-profile-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.net-profile-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.net-profile-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.net-profile-name {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.net-region-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-1);
+  color: var(--text-secondary);
+}
+.net-region-pill.is-cn {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.net-region-pill.is-global {
+  color: var(--sky);
+  border-color: var(--sky-border);
+  background: var(--sky-soft);
+}
+.net-profile-preview {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+.net-profile-note {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.net-bound-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.net-bound-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: var(--surface-1);
+  border: 1px solid var(--hairline-strong);
+  color: var(--text-primary);
+}
+.net-probe-strip {
+  padding: 8px 11px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-1);
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+.net-probe-strip.is-ok {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+}
+.net-probe-strip.is-err {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.net-profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px dashed var(--hairline-strong);
+}
+.net-empty-box {
+  grid-column: 1 / -1;
+  padding: 24px 18px;
+  text-align: center;
+  border-radius: 12px;
+  border: 1px dashed var(--hairline-strong);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.net-routes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.net-route-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 15px;
+  border-radius: 13px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-2);
+}
+.net-route-main {
+  display: grid;
+  grid-template-columns: minmax(210px, 1.25fr) minmax(240px, 1.35fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.net-route-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.net-route-name-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.net-route-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.net-route-domain {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.net-route-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+.net-route-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.net-route-select {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.net-route-custom-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+.net-route-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.net-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--hairline-strong);
+}
+.net-mode-badge.is-profile {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.net-mode-badge.is-custom {
+  color: var(--sky);
+  border-color: var(--sky-border);
+  background: var(--sky-soft);
+}
+.net-mode-badge.is-direct {
+  color: var(--text-secondary);
+  background: var(--surface-1);
+}
+.net-mode-badge.is-unsupported {
+  color: var(--amber);
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+}
+
 @media (max-width: 1080px) {
+  .net-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .net-profiles-grid { grid-template-columns: 1fr; }
+  .net-route-main { grid-template-columns: 1fr; align-items: stretch; }
+  .net-route-actions { justify-content: flex-start; }
   .platform-strip-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .multi-engine-list { grid-template-columns: 1fr; }
 }
 @media (max-width: 680px) {
+  .net-kpi-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .net-kpi-grid .kpi-sub { font-size: 11.5px; }
+  .net-adopt-banner { flex-direction: column; align-items: stretch; }
+  .net-profile-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .net-profile-actions .btn { justify-content: center; }
+  #tab-network .card-header .btn-group { flex-wrap: wrap; width: 100%; }
   .platform-strip-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .plat-qr-stage { grid-template-columns: 1fr; justify-items: center; }
   .schedule-add-plat-group { width: 100%; }
@@ -5516,7 +5803,7 @@ textarea {
   .sidebar-footer { gap: 6px; }
   .next-run-card,
   .version-status-card { display: none; }
-  .toast-root { top: 10px; bottom: auto; left: 12px; right: 12px; }
+  .toast-root { top: auto; bottom: 12px; left: 12px; right: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

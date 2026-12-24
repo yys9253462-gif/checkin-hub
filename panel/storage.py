@@ -242,6 +242,10 @@ DEFAULT_CONFIG = {
         "dingtalk_webhook": "",
         "dingtalk_secret": "",
     },
+    "network": {
+        "profiles": [],
+        "bindings": {},
+    },
 }
 
 # 敏感配置字段名集合（接口返回前端时统一脱敏）
@@ -2317,6 +2321,440 @@ class PanelStore:
             cfg["notify"] = notify
             self.save_config(cfg)
         return self.get_public_config()["notify"]
+
+    # ---------------- 网络与代理中心（线路池、路由绑定与级联同步） ----------------
+
+    def _read_target_proxy_unlocked(self, cfg: dict, target: str) -> str:
+        tid = str(target or "").strip().lower()
+        if tid == "cn":
+            return str((cfg.get("task_options") or {}).get("cn_proxy") or "").strip()
+        if tid == "intl":
+            return str((cfg.get("intl_options") or {}).get("proxy") or "").strip()
+        if tid == "telegram":
+            return str((cfg.get("notify") or {}).get("telegram_proxy") or "").strip()
+        from .platforms import is_generic_platform
+        if is_generic_platform(tid):
+            return str(self.platforms.load_options(tid).get("proxy") or "").strip()
+        return ""
+
+    def _write_target_proxy_unlocked(self, cfg: dict, target: str, proxy_url: str) -> bool:
+        """将代理地址原子写回目标原有存储位；若修改了 cfg 返回 True。"""
+        tid = str(target or "").strip().lower()
+        clean = str(proxy_url or "").strip()
+        if tid == "cn":
+            opts = cfg.setdefault("task_options", {})
+            opts["cn_proxy"] = clean
+            return True
+        if tid == "intl":
+            opts = cfg.setdefault("intl_options", {})
+            opts["proxy"] = clean
+            return True
+        if tid == "telegram":
+            notify = cfg.setdefault("notify", {})
+            notify["telegram_proxy"] = clean
+            return True
+        from .platforms import is_generic_platform
+        if is_generic_platform(tid):
+            if clean:
+                self.platforms.update_options(tid, {"proxy": clean})
+            else:
+                self.platforms.update_options(tid, {"clear_proxy": True})
+            return False
+        raise ValueError(f"不支持代理配置的目标：{tid}")
+
+    def _load_network_section_unlocked(self, cfg: dict) -> tuple:
+        net = cfg.get("network") if isinstance(cfg.get("network"), dict) else {}
+        raw_profiles = net.get("profiles") if isinstance(net.get("profiles"), list) else []
+        profiles = []
+        seen_ids = set()
+        for item in raw_profiles:
+            if not isinstance(item, dict):
+                continue
+            pid = str(item.get("id") or "").strip()
+            url = str(item.get("url") or "").strip()
+            if not pid or pid in seen_ids or not url:
+                continue
+            seen_ids.add(pid)
+            region = str(item.get("region") or "custom").strip().lower()
+            if region not in ("cn", "global", "custom"):
+                region = "custom"
+            profiles.append(
+                {
+                    "id": pid,
+                    "name": CONTROL_CHAR_RE.sub("", str(item.get("name") or pid).strip())[:36] or pid,
+                    "region": region,
+                    "url": url,
+                    "note": CONTROL_CHAR_RE.sub("", str(item.get("note") or "").strip())[:80],
+                    "created_at": str(item.get("created_at") or ""),
+                    "updated_at": str(item.get("updated_at") or ""),
+                }
+            )
+        raw_bindings = net.get("bindings") if isinstance(net.get("bindings"), dict) else {}
+        bindings = {}
+        for k, v in raw_bindings.items():
+            tk = str(k or "").strip().lower()
+            pv = str(v or "").strip()
+            if tk and pv in seen_ids:
+                bindings[tk] = pv
+        return profiles, bindings
+
+    def get_target_proxy(self, target: str) -> str:
+        with self._lock:
+            cfg = self.load_config()
+            return self._read_target_proxy_unlocked(cfg, target)
+
+    def get_network_profile_url(self, profile_id: str) -> str:
+        pid = str(profile_id or "").strip()
+        if not pid:
+            return ""
+        with self._lock:
+            cfg = self.load_config()
+            profiles, _ = self._load_network_section_unlocked(cfg)
+            for item in profiles:
+                if item["id"] == pid:
+                    return item["url"]
+            return ""
+
+    def get_public_network_config(self) -> dict:
+        """返回面向前端的脱敏网络线路池、全平台路由总表与统计摘要（绝不返回任何明文代理密码）。"""
+        from .network_probe import NETWORK_GROUPS, NETWORK_TARGETS
+
+        with self._lock:
+            cfg = self.load_config()
+            profiles, bindings = self._load_network_section_unlocked(cfg)
+            profile_map = {p["id"]: p for p in profiles}
+            bound_by_profile = {p["id"]: [] for p in profiles}
+
+            routes = []
+            proxied_count = 0
+            direct_count = 0
+            custom_count = 0
+            adoptable_targets = []
+
+            for meta in NETWORK_TARGETS:
+                tid = meta["id"]
+                if not meta["supports_proxy"]:
+                    routes.append(
+                        {
+                            **meta,
+                            "mode": "unsupported",
+                            "profile_id": "",
+                            "profile_name": "",
+                            "proxy_configured": False,
+                            "proxy_preview": "",
+                        }
+                    )
+                    continue
+
+                actual_proxy = self._read_target_proxy_unlocked(cfg, tid)
+                bound_pid = bindings.get(tid, "")
+                bound_prof = profile_map.get(bound_pid) if bound_pid else None
+
+                if actual_proxy and bound_prof and bound_prof["url"] == actual_proxy:
+                    mode = "profile"
+                    profile_id = bound_prof["id"]
+                    profile_name = bound_prof["name"]
+                    bound_by_profile[profile_id].append(tid)
+                    proxied_count += 1
+                elif actual_proxy:
+                    mode = "custom"
+                    profile_id = ""
+                    profile_name = ""
+                    proxied_count += 1
+                    custom_count += 1
+                    adoptable_targets.append(
+                        {
+                            "id": tid,
+                            "name": meta["name"],
+                            "proxy_preview": mask_secret_preview(actual_proxy),
+                        }
+                    )
+                else:
+                    mode = "direct"
+                    profile_id = ""
+                    profile_name = ""
+                    direct_count += 1
+
+                routes.append(
+                    {
+                        **meta,
+                        "mode": mode,
+                        "profile_id": profile_id,
+                        "profile_name": profile_name,
+                        "proxy_configured": bool(actual_proxy),
+                        "proxy_preview": mask_secret_preview(actual_proxy) if actual_proxy else "",
+                    }
+                )
+
+            pub_profiles = []
+            for p in profiles:
+                pub_profiles.append(
+                    {
+                        "id": p["id"],
+                        "name": p["name"],
+                        "region": p["region"],
+                        "note": p["note"],
+                        "url_configured": True,
+                        "url_preview": mask_secret_preview(p["url"]),
+                        "bound_targets": list(bound_by_profile.get(p["id"], [])),
+                        "created_at": p["created_at"],
+                        "updated_at": p["updated_at"],
+                    }
+                )
+
+            return {
+                "profiles": pub_profiles,
+                "routes": routes,
+                "groups": [
+                    {"id": g["id"], "label": g["label"], "targets": list(g["targets"])}
+                    for g in NETWORK_GROUPS.values()
+                ],
+                "summary": {
+                    "profile_count": len(pub_profiles),
+                    "proxied_count": proxied_count,
+                    "direct_count": direct_count,
+                    "custom_count": custom_count,
+                    "adoptable_targets": adoptable_targets,
+                },
+            }
+
+    def create_network_profile(self, data: dict) -> dict:
+        """新增一条可复用代理线路（支持填代理地址，或从现有平台已存独立代理无明文收编）。"""
+        from .network_probe import PROXY_SUPPORTED_TARGETS
+
+        if not isinstance(data, dict):
+            raise ValueError("代理线路参数格式无效")
+        name = CONTROL_CHAR_RE.sub("", str(data.get("name") or "").strip())[:36]
+        if not name:
+            raise ValueError("请输入代理线路名称（例如：呼和浩特国内出口）")
+        region = str(data.get("region") or "cn").strip().lower()
+        if region not in ("cn", "global", "custom"):
+            raise ValueError("线路区域分类仅支持 cn / global / custom")
+        note = CONTROL_CHAR_RE.sub("", str(data.get("note") or "").strip())[:80]
+        adopt_target = str(data.get("adopt_from_target") or "").strip().lower()
+        raw_url = str(data.get("url") or "").strip()
+        auto_bind_matching = bool(data.get("auto_bind_matching", True))
+
+        with self._lock:
+            cfg = self.load_config()
+            profiles, bindings = self._load_network_section_unlocked(cfg)
+            if len(profiles) >= 24:
+                raise ValueError("代理线路池最多支持保存 24 条线路")
+
+            if adopt_target:
+                if adopt_target not in PROXY_SUPPORTED_TARGETS:
+                    raise ValueError(f"不支持从目标 {adopt_target} 收编代理")
+                final_url = self._read_target_proxy_unlocked(cfg, adopt_target)
+                if not final_url:
+                    raise ValueError("该目标当前未配置独立代理，无法收编")
+            else:
+                if not raw_url:
+                    raise ValueError("请填写代理地址（例如 http://user:pass@host:port 或 socks5h://...）")
+                if CONTROL_CHAR_RE.search(raw_url) or len(raw_url) > 512:
+                    raise ValueError("代理地址包含非法字符或长度超限")
+                _validate_proxy_url(raw_url, "代理线路地址")
+                final_url = raw_url
+
+            pid = f"pf-{secrets.token_hex(4)}"
+            ts = now_str()
+            profiles.append(
+                {
+                    "id": pid,
+                    "name": name,
+                    "region": region,
+                    "url": final_url,
+                    "note": note,
+                    "created_at": ts,
+                    "updated_at": ts,
+                }
+            )
+            adopted_targets = []
+            if adopt_target or auto_bind_matching:
+                for tid in PROXY_SUPPORTED_TARGETS:
+                    if self._read_target_proxy_unlocked(cfg, tid) == final_url:
+                        bindings[tid] = pid
+                        adopted_targets.append(tid)
+
+            cfg["network"] = {"profiles": profiles, "bindings": bindings}
+            self.save_config(cfg)
+
+        net_pub = self.get_public_network_config()
+        created_pub = next((p for p in net_pub["profiles"] if p["id"] == pid), None)
+        return {
+            "profile": created_pub,
+            "adopted_targets": adopted_targets,
+            "network": net_pub,
+        }
+
+    def update_network_profile(self, profile_id: str, data: dict) -> dict:
+        """修改代理线路元信息或地址；若地址变更，自动级联同步全部已绑定目标。"""
+        from .network_probe import PROXY_SUPPORTED_TARGETS
+
+        pid = str(profile_id or "").strip()
+        if not pid or not isinstance(data, dict):
+            raise ValueError("代理线路标识或参数无效")
+
+        with self._lock:
+            cfg = self.load_config()
+            profiles, bindings = self._load_network_section_unlocked(cfg)
+            target_prof = next((p for p in profiles if p["id"] == pid), None)
+            if not target_prof:
+                raise KeyError(pid)
+
+            if "name" in data:
+                new_name = CONTROL_CHAR_RE.sub("", str(data.get("name") or "").strip())[:36]
+                if not new_name:
+                    raise ValueError("线路名称不能为空")
+                target_prof["name"] = new_name
+            if "region" in data:
+                new_region = str(data.get("region") or "custom").strip().lower()
+                if new_region not in ("cn", "global", "custom"):
+                    raise ValueError("线路区域分类仅支持 cn / global / custom")
+                target_prof["region"] = new_region
+            if "note" in data:
+                target_prof["note"] = CONTROL_CHAR_RE.sub("", str(data.get("note") or "").strip())[:80]
+
+            old_url = target_prof["url"]
+            new_url_raw = str(data.get("url") or "").strip() if "url" in data else ""
+            synced_targets = []
+            if new_url_raw:
+                if CONTROL_CHAR_RE.search(new_url_raw) or len(new_url_raw) > 512:
+                    raise ValueError("代理地址包含非法字符或长度超限")
+                _validate_proxy_url(new_url_raw, "代理线路地址")
+                target_prof["url"] = new_url_raw
+                if new_url_raw != old_url:
+                    for tid in PROXY_SUPPORTED_TARGETS:
+                        if bindings.get(tid) == pid and self._read_target_proxy_unlocked(cfg, tid) == old_url:
+                            self._write_target_proxy_unlocked(cfg, tid, new_url_raw)
+                            synced_targets.append(tid)
+
+            target_prof["updated_at"] = now_str()
+            cfg["network"] = {"profiles": profiles, "bindings": bindings}
+            self.save_config(cfg)
+
+        net_pub = self.get_public_network_config()
+        updated_pub = next((p for p in net_pub["profiles"] if p["id"] == pid), None)
+        return {
+            "profile": updated_pub,
+            "synced_targets": synced_targets,
+            "network": net_pub,
+        }
+
+    def delete_network_profile(self, profile_id: str) -> dict:
+        """删除代理线路，并将仍绑定该线路的目标自动安全回切为直连模式。"""
+        from .network_probe import PROXY_SUPPORTED_TARGETS
+
+        pid = str(profile_id or "").strip()
+        if not pid:
+            raise ValueError("代理线路标识不能为空")
+        with self._lock:
+            cfg = self.load_config()
+            profiles, bindings = self._load_network_section_unlocked(cfg)
+            target_prof = next((p for p in profiles if p["id"] == pid), None)
+            if not target_prof:
+                raise KeyError(pid)
+            old_url = target_prof["url"]
+            profiles = [p for p in profiles if p["id"] != pid]
+            affected_targets = []
+            for tid in PROXY_SUPPORTED_TARGETS:
+                if bindings.get(tid) == pid:
+                    bindings.pop(tid, None)
+                    if self._read_target_proxy_unlocked(cfg, tid) == old_url:
+                        self._write_target_proxy_unlocked(cfg, tid, "")
+                        affected_targets.append(tid)
+            cfg["network"] = {"profiles": profiles, "bindings": bindings}
+            self.save_config(cfg)
+
+        return {
+            "deleted_id": pid,
+            "affected_targets": affected_targets,
+            "network": self.get_public_network_config(),
+        }
+
+    def update_network_route(self, data: dict) -> dict:
+        """切换单个目标的代理模式（direct 直连 / profile 绑定线路 / custom 独立代理）。"""
+        from .network_probe import PROXY_SUPPORTED_TARGETS
+
+        if not isinstance(data, dict):
+            raise ValueError("路由参数格式无效")
+        target = str(data.get("target") or "").strip().lower()
+        if target not in PROXY_SUPPORTED_TARGETS:
+            raise ValueError(f"目标「{target}」不支持配置代理")
+        mode = str(data.get("mode") or "direct").strip().lower()
+        if mode not in ("direct", "profile", "custom"):
+            raise ValueError("路由模式仅支持 direct / profile / custom")
+
+        with self._lock:
+            cfg = self.load_config()
+            profiles, bindings = self._load_network_section_unlocked(cfg)
+            if mode == "direct":
+                bindings.pop(target, None)
+                self._write_target_proxy_unlocked(cfg, target, "")
+            elif mode == "profile":
+                pid = str(data.get("profile_id") or "").strip()
+                prof = next((p for p in profiles if p["id"] == pid), None)
+                if not prof:
+                    raise ValueError("所选代理线路不存在，请先创建或刷新列表")
+                bindings[target] = pid
+                self._write_target_proxy_unlocked(cfg, target, prof["url"])
+            else:
+                raw_proxy = str(data.get("proxy") or "").strip()
+                if raw_proxy:
+                    if CONTROL_CHAR_RE.search(raw_proxy) or len(raw_proxy) > 512:
+                        raise ValueError("独立代理地址包含非法字符或长度超限")
+                    _validate_proxy_url(raw_proxy, "独立代理地址")
+                    bindings.pop(target, None)
+                    self._write_target_proxy_unlocked(cfg, target, raw_proxy)
+                else:
+                    existing = self._read_target_proxy_unlocked(cfg, target)
+                    if not existing:
+                        raise ValueError("选择自定义独立代理时请填写有效代理地址")
+                    bindings.pop(target, None)
+
+            cfg["network"] = {"profiles": profiles, "bindings": bindings}
+            self.save_config(cfg)
+
+        return {"target": target, "network": self.get_public_network_config()}
+
+    def apply_network_group(self, group_id: str, profile_id: str = "") -> dict:
+        """按分组一键套用指定代理线路，或传空 profile_id 一键全部恢复直连。"""
+        from .network_probe import NETWORK_GROUPS
+
+        gid = str(group_id or "").strip().lower()
+        group = NETWORK_GROUPS.get(gid)
+        if not group:
+            raise ValueError(f"不支持的目标分组：{gid}")
+        pid = str(profile_id or "").strip()
+
+        with self._lock:
+            cfg = self.load_config()
+            profiles, bindings = self._load_network_section_unlocked(cfg)
+            target_url = ""
+            if pid:
+                prof = next((p for p in profiles if p["id"] == pid), None)
+                if not prof:
+                    raise ValueError("所选代理线路不存在")
+                target_url = prof["url"]
+
+            applied_targets = []
+            for tid in group["targets"]:
+                if pid:
+                    bindings[tid] = pid
+                    self._write_target_proxy_unlocked(cfg, tid, target_url)
+                else:
+                    bindings.pop(tid, None)
+                    self._write_target_proxy_unlocked(cfg, tid, "")
+                applied_targets.append(tid)
+
+            cfg["network"] = {"profiles": profiles, "bindings": bindings}
+            self.save_config(cfg)
+
+        return {
+            "group": gid,
+            "profile_id": pid,
+            "applied_targets": applied_targets,
+            "network": self.get_public_network_config(),
+        }
 
     # ---------------- 账号令牌保险库 ----------------
 

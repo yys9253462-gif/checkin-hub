@@ -23,6 +23,11 @@ from .intl_login_client import (
     start_intl_device_login,
 )
 from .login_client import login_with_sms, send_sms_code, verify_and_refresh_token
+from .network_probe import (
+    NETWORK_TARGET_MAP,
+    probe_proxy_exit,
+    probe_target_connectivity,
+)
 from .platform_auth import (
     exchange_raccoon_web_callback,
     poll_minimax_device_login,
@@ -781,6 +786,10 @@ def make_handler(app: PanelApp):
                 self._send_json(HTTPStatus.OK, {"ok": True, "config": app.store.get_public_config()})
                 return
 
+            if path == "/api/network":
+                self._send_json(HTTPStatus.OK, {"ok": True, "network": app.store.get_public_network_config()})
+                return
+
             if path == "/api/engine/info":
                 self._send_json(HTTPStatus.OK, {"ok": True, "engine": app.runner.get_engine_info()})
                 return
@@ -858,6 +867,93 @@ def make_handler(app: PanelApp):
                     {"ok": True, "message": "密码修改成功，请使用新密码重新登录"},
                     extra_headers=[("Set-Cookie", clear_hdr)],
                 )
+                return
+
+            if path == "/api/network/profiles":
+                try:
+                    res = app.store.create_network_profile(body)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": str(exc)})
+                    return
+                msg = (
+                    f"已收编现有代理为线路「{res['profile']['name']}」（关联 {len(res['adopted_targets'])} 项）"
+                    if body.get("adopt_from_target")
+                    else f"代理线路「{res['profile']['name']}」已创建"
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "message": msg, **res})
+                return
+
+            if path == "/api/network/apply-group":
+                group_id = str(body.get("group") or "").strip().lower()
+                profile_id = str(body.get("profile_id") or "").strip()
+                try:
+                    res = app.store.apply_network_group(group_id, profile_id)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": str(exc)})
+                    return
+                cnt = len(res["applied_targets"])
+                msg = f"已将线路批量套用至 {cnt} 个目标" if profile_id else f"已将 {cnt} 个目标批量恢复为本机直连"
+                self._send_json(HTTPStatus.OK, {"ok": True, "message": msg, **res})
+                return
+
+            if path == "/api/network/probe":
+                probe_mode = str(body.get("mode") or "").strip().lower()
+                profile_id = str(body.get("profile_id") or "").strip()
+                target = str(body.get("target") or "").strip().lower()
+                raw_proxy = str(body.get("proxy") or "").strip()
+                if raw_proxy:
+                    from .storage import _validate_proxy_url
+                    try:
+                        _validate_proxy_url(raw_proxy, "待测代理地址")
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": str(exc)})
+                        return
+
+                if probe_mode == "direct":
+                    res = probe_proxy_exit("")
+                    self._send_json(HTTPStatus.OK, {"ok": True, "probe_type": "direct", "result": res})
+                    return
+
+                if profile_id:
+                    prof_url = app.store.get_network_profile_url(profile_id)
+                    if not prof_url:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "找不到该代理线路"})
+                        return
+                    exit_res = probe_proxy_exit(prof_url)
+                    rc_res = probe_target_connectivity("raccoon", proxy_url=prof_url) if exit_res.get("ok") else None
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "probe_type": "profile",
+                            "profile_id": profile_id,
+                            "result": exit_res,
+                            "raccoon_check": rc_res,
+                        },
+                    )
+                    return
+
+                if target:
+                    if target not in NETWORK_TARGET_MAP:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": f"不支持的探测目标：{target}"})
+                        return
+                    use_proxy = raw_proxy if raw_proxy else app.store.get_target_proxy(target)
+                    extra_base = ""
+                    if target == "telegram":
+                        extra_base = str((app.store.load_config().get("notify") or {}).get("telegram_api_base") or "")
+                    res = probe_target_connectivity(target, proxy_url=use_proxy, extra_base_url=extra_base)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "probe_type": "target", "target": target, "result": res},
+                    )
+                    return
+
+                if raw_proxy:
+                    res = probe_proxy_exit(raw_proxy)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "probe_type": "proxy", "result": res})
+                    return
+
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "请指定要探测的线路、目标或代理地址"})
                 return
 
             if path == "/api/accounts/sms/send":
@@ -1902,6 +1998,24 @@ def make_handler(app: PanelApp):
                     res = app.store.update_notify_config(body)
                     self._send_json(HTTPStatus.OK, {"ok": True, "message": "推送告警配置已保存", "notify": res})
                     return
+                if path == "/api/network/routes":
+                    res = app.store.update_network_route(body)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "message": "平台网络路由已更新", **res})
+                    return
+                if path.startswith("/api/network/profiles/"):
+                    pid = urllib.parse.unquote(path[len("/api/network/profiles/"):]).strip("/")
+                    if not pid or "/" in pid:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "代理线路标识无效"})
+                        return
+                    try:
+                        res = app.store.update_network_profile(pid, body)
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "找不到该代理线路"})
+                        return
+                    synced_cnt = len(res.get("synced_targets") or [])
+                    extra_tip = f"（已自动同步 {synced_cnt} 个已绑定目标）" if synced_cnt else ""
+                    self._send_json(HTTPStatus.OK, {"ok": True, "message": f"代理线路已保存{extra_tip}", **res})
+                    return
                 if path.startswith("/api/platforms/"):
                     segs = [s for s in path[len("/api/platforms/"):].split("/") if s]
                     if len(segs) == 2 and is_generic_platform(segs[0]) and segs[1] == "options":
@@ -1994,6 +2108,23 @@ def make_handler(app: PanelApp):
                 return
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path
+            if path.startswith("/api/network/profiles/"):
+                pid = urllib.parse.unquote(path[len("/api/network/profiles/"):]).strip("/")
+                if not pid or "/" in pid:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "代理线路标识无效"})
+                    return
+                try:
+                    res = app.store.delete_network_profile(pid)
+                except KeyError:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "找不到该代理线路"})
+                    return
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": str(exc)})
+                    return
+                aff = len(res.get("affected_targets") or [])
+                tip = f"（{aff} 个原绑定目标已自动恢复直连）" if aff else ""
+                self._send_json(HTTPStatus.OK, {"ok": True, "message": f"代理线路已删除{tip}", **res})
+                return
             if path.startswith("/api/platforms/"):
                 segs = [s for s in path[len("/api/platforms/"):].split("/") if s]
                 if len(segs) == 3 and is_generic_platform(segs[0]) and segs[1] == "accounts":
