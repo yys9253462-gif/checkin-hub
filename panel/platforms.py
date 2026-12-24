@@ -114,7 +114,7 @@ PLATFORM_REGISTRY = {
             {"id": "query", "label": "仅查余额与账单", "primary": False},
         ],
         "auth_methods": ["raccoon_qr", "raccoon_web", "import"],
-        "supports_proxy": False,
+        "supports_proxy": True,
         "supports_single_refresh": True,
         "official_url": RACCOON_OFFICIAL_HOME_URL,
         "description": "微信扫码 / 桌面 auth.json 接入、约 30 天滚动续期、余额账单核对、首登双端奖励与 21 天打卡转盘（每日滑块项合规提示人工前往官网领取）",
@@ -282,6 +282,7 @@ UPSTREAM_ENGINE_GROUPS = {
 # 各新平台默认选项（存于 data/platforms/<pid>/options.json，含敏感字段如代理与私钥）
 DEFAULT_PLATFORM_OPTIONS = {
     "raccoon": {
+        "proxy": "",
         "skip_onboarding": False,
         "skip_tasks": False,
         "skip_winter": False,

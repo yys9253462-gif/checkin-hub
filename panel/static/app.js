@@ -1691,6 +1691,7 @@
     };
 
     if (pid === "raccoon") {
+      addSecretInput("proxy", "独立代理地址（海外机房必填中国大陆代理，防 403 地区拦截）", "例如：http://127.0.0.1:7890 或 socks5h://user:pass@host:port");
       addCheck("skip_onboarding", "跳过首次电脑/手机端登录奖励探测");
       addCheck("skip_tasks", "跳过任务中心检查");
       addCheck("skip_winter", "跳过 21 天打卡挑战与转盘抽奖");
@@ -2298,7 +2299,7 @@
         : '<div class="ver-commit-note muted">' + escapeHtml(enginePart.message || "点击下方「立即重新检查」获取上游双引擎最新状态") + "</div>");
 
     const upgradeCmd = "sudo wbcheckin --upgrade --yes";
-    const panelRepoLabel = (pLoc.repo || "yys9253462-gif/workbuddy-checkin-panel") + " (" + (pLoc.ref || "main") + ")";
+    const panelRepoLabel = (pLoc.repo || "yys9253462-gif/checkin-hub") + " (" + (pLoc.ref || "main") + ")";
     const engRepoLabel = eLoc.upstream_repo || "L0NE-6/WorkBuddy-Daily";
     const panelBtnCls = panelPart.ok === true && panelPart.has_update ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
     const engBtnCls = enginePart.ok === true && enginePart.has_update ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
@@ -4277,16 +4278,30 @@
   }
 
   function renderTaskOptionsForm(opts) {
-    $("opt-tasks").value = opts.tasks || "";
-    $("opt-skip-tasks").value = opts.skip_tasks || "";
-    $("opt-mp-gap").value = opts.mp_gap != null ? opts.mp_gap : 45;
-    $("opt-action-gap").value = opts.action_gap != null ? opts.action_gap : 1.5;
-    $("opt-makeup-max").value = opts.makeup_max_per_run != null ? opts.makeup_max_per_run : 0;
-    $("opt-timeout").value = opts.run_timeout_minutes != null ? opts.run_timeout_minutes : 45;
-    $("opt-keep-runs").value = opts.keep_runs != null ? opts.keep_runs : 120;
-    $("opt-activity-fallback").checked = opts.activity_chat_fallback !== false;
-    $("opt-activity-force").checked = Boolean(opts.activity_force_chat);
-    $("opt-no-desktop").checked = Boolean(opts.no_desktop);
+    const o = opts || {};
+    const statusEl = $("cn-proxy-status");
+    if (statusEl) {
+      statusEl.textContent = o.cn_proxy_configured
+        ? ("已配置国内代理：" + (o.cn_proxy_preview || "已加密保存"))
+        : "当前：直连模式";
+    }
+    if ($("opt-cn-proxy")) {
+      $("opt-cn-proxy").value = "";
+      $("opt-cn-proxy").placeholder = o.cn_proxy_configured
+        ? ("已存国内版代理（" + (o.cn_proxy_preview || "***") + "），留空保留原值，输入新地址覆盖")
+        : "例如：http://127.0.0.1:7890 或 socks5h://user:pass@host:port";
+    }
+    if ($("opt-clear-cn-proxy")) $("opt-clear-cn-proxy").checked = false;
+    $("opt-tasks").value = o.tasks || "";
+    $("opt-skip-tasks").value = o.skip_tasks || "";
+    $("opt-mp-gap").value = o.mp_gap != null ? o.mp_gap : 45;
+    $("opt-action-gap").value = o.action_gap != null ? o.action_gap : 1.5;
+    $("opt-makeup-max").value = o.makeup_max_per_run != null ? o.makeup_max_per_run : 0;
+    $("opt-timeout").value = o.run_timeout_minutes != null ? o.run_timeout_minutes : 45;
+    $("opt-keep-runs").value = o.keep_runs != null ? o.keep_runs : 120;
+    $("opt-activity-fallback").checked = o.activity_chat_fallback !== false;
+    $("opt-activity-force").checked = Boolean(o.activity_force_chat);
+    $("opt-no-desktop").checked = Boolean(o.no_desktop);
   }
 
   function setNotifyPolicyUI(policy) {
@@ -5166,6 +5181,8 @@
     return {
       ok: true,
       payload: {
+        cn_proxy: ($("opt-cn-proxy") && $("opt-cn-proxy").value.trim()) || "",
+        clear_cn_proxy: Boolean($("opt-clear-cn-proxy") && $("opt-clear-cn-proxy").checked),
         tasks: $("opt-tasks").value.trim(),
         skip_tasks: $("opt-skip-tasks").value.trim(),
         mp_gap: mpGap,
@@ -5383,7 +5400,7 @@
         if ($("plat-auth-qr-img")) $("plat-auth-qr-img").src = res.qr_data_uri || "";
         if ($("plat-auth-qr-text")) $("plat-auth-qr-text").textContent = "等待微信扫码确认...";
         state.platAuthDeadline = Date.now() + Number(res.expires_in || 300) * 1000;
-        state.platAuthTimer = setInterval(async () => {
+        const pollOnce = async () => {
           if (state.platAuthPolling || !state.platAuthId) return;
           if (Date.now() > state.platAuthDeadline) {
             stopPlatformAuthPolling();
@@ -5405,20 +5422,32 @@
             } else if (pr.status === "expired") {
               stopPlatformAuthPolling();
               if ($("plat-auth-qr-text")) $("plat-auth-qr-text").textContent = pr.message || "二维码已过期，请刷新";
+            } else if (pr.status === "error" || pr.ok === false) {
+              stopPlatformAuthPolling();
+              if ($("plat-auth-qr-text")) $("plat-auth-qr-text").textContent = "扫码轮询已中止（详见下方提示）";
+              if (fb) {
+                fb.className = "alert alert-danger";
+                fb.textContent = pr.message || "商汤小浣熊扫码状态查询失败";
+                fb.classList.remove("hidden");
+              }
             } else if ($("plat-auth-qr-text")) {
               $("plat-auth-qr-text").textContent = pr.message || "等待微信扫码...";
             }
           } catch (err) {
+            stopPlatformAuthPolling();
+            if ($("plat-auth-qr-text")) $("plat-auth-qr-text").textContent = "扫码轮询已中止（详见下方提示）";
             if (fb) {
               fb.className = "alert alert-danger";
               fb.textContent = err.message;
               fb.classList.remove("hidden");
             }
-            stopPlatformAuthPolling();
           } finally {
             state.platAuthPolling = false;
           }
-        }, 2200);
+        };
+        // 启动后立即探测一次：若海外机房出口 IP 被商汤 403 地区拦截，1 秒内立刻醒目提示
+        setTimeout(pollOnce, 350);
+        state.platAuthTimer = setInterval(pollOnce, 2200);
       } catch (e) {
         if (fb) {
           fb.className = "alert alert-danger";
@@ -6511,7 +6540,19 @@
       });
     };
 
-    // 任务策略保存
+    // 任务策略保存（含国内版专属代理输入框与清空开关互斥）
+    if ($("opt-cn-proxy") && $("opt-clear-cn-proxy")) {
+      $("opt-cn-proxy").addEventListener("input", () => {
+        if ($("opt-cn-proxy").value.trim() && $("opt-clear-cn-proxy").checked) {
+          $("opt-clear-cn-proxy").checked = false;
+        }
+      });
+      $("opt-clear-cn-proxy").addEventListener("change", () => {
+        if ($("opt-clear-cn-proxy").checked) {
+          $("opt-cn-proxy").value = "";
+        }
+      });
+    }
     $("task-options-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const check = validateTaskOptions();
@@ -6526,6 +6567,7 @@
             body: check.payload,
           });
           showToast(res.message || "任务策略已保存");
+          if (res.task_options) renderTaskOptionsForm(res.task_options);
         } catch (e) {
           showToast(e.message, true);
         }

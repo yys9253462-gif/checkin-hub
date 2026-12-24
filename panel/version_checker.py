@@ -187,7 +187,7 @@ def check_panel_upstream(local_info: dict) -> dict:
     """查询面板自身公开仓库最新提交与版本号，与本地当前面板版本精准比对。"""
     repo = _clean_repo_slug(local_info.get("repo"), PANEL_REPO_DEFAULT)
     ref = _clean_ref_name(local_info.get("ref"), PANEL_REF_DEFAULT)
-    gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "workbuddy-checkin-panel"}
+    gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "checkin-hub"}
 
     try:
         with requests.Session() as sess:
@@ -239,7 +239,7 @@ def check_panel_upstream(local_info: dict) -> dict:
             try:
                 r_init = sess.get(
                     f"https://raw.githubusercontent.com/{repo}/{latest_sha}/panel/__init__.py",
-                    headers={"User-Agent": "workbuddy-checkin-panel"},
+                    headers={"User-Agent": "checkin-hub"},
                     timeout=8,
                 )
                 if r_init.status_code == 200 and "text/html" not in str(r_init.headers.get("Content-Type") or "").lower():

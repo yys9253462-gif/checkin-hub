@@ -237,6 +237,10 @@ class PanelApp:
         with self._intl_oauth_lock:
             self._intl_oauth_states.pop(state_token, None)
 
+    def get_cn_proxy(self) -> str:
+        cfg = self.store.load_config()
+        return str((cfg.get("task_options") or {}).get("cn_proxy") or "").strip()
+
     def get_intl_proxy(self) -> str:
         cfg = self.store.load_config()
         return str((cfg.get("intl_options") or {}).get("proxy") or "").strip()
@@ -857,7 +861,7 @@ def make_handler(app: PanelApp):
                 return
 
             if path == "/api/accounts/sms/send":
-                res = send_sms_code(str(body.get("phone") or ""))
+                res = send_sms_code(str(body.get("phone") or ""), proxy=app.get_cn_proxy())
                 status = HTTPStatus.OK if res["ok"] else HTTPStatus.BAD_REQUEST
                 self._send_json(status, res)
                 return
@@ -867,7 +871,7 @@ def make_handler(app: PanelApp):
                 sms_code = str(body.get("sms_code") or "").strip()
                 remark = str(body.get("remark") or "").strip()
                 verify_ref = bool(body.get("verify_refresh", False))
-                res = login_with_sms(phone, sms_code, verify_refresh=verify_ref)
+                res = login_with_sms(phone, sms_code, verify_refresh=verify_ref, proxy=app.get_cn_proxy())
                 if not res["ok"]:
                     self._send_json(HTTPStatus.BAD_REQUEST, res)
                     return
@@ -1108,7 +1112,11 @@ def make_handler(app: PanelApp):
                 if not ent:
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "账号不存在"})
                     return
-                ref = verify_and_refresh_token(ent.get("refresh_token", ""), ent.get("access_token", ""))
+                ref = verify_and_refresh_token(
+                    ent.get("refresh_token", ""),
+                    ent.get("access_token", ""),
+                    proxy=app.get_cn_proxy(),
+                )
                 if not ref["ok"]:
                     self._send_json(HTTPStatus.BAD_REQUEST, ref)
                     return
@@ -1650,7 +1658,7 @@ def make_handler(app: PanelApp):
                         c = ent.get("credentials") or {}
                         opts = app.store.platforms.load_options(pid)
                         if pid == "raccoon":
-                            ref = refresh_raccoon_credential(c.get("refresh_token", ""))
+                            ref = refresh_raccoon_credential(c.get("refresh_token", ""), proxy=opts.get("proxy", ""))
                             if not ref.get("ok"):
                                 self._send_json(HTTPStatus.BAD_REQUEST, ref)
                                 return
@@ -1769,7 +1777,7 @@ def make_handler(app: PanelApp):
                             return
                         opts = app.store.platforms.load_options(pid)
                         if pid == "raccoon":
-                            res = poll_raccoon_qr_login(sess_data["qrcode_code"])
+                            res = poll_raccoon_qr_login(sess_data["qrcode_code"], proxy=opts.get("proxy", ""))
                             if res.get("status") == "done":
                                 app.consume_platform_auth_session(auth_id)
                                 norm = _normalize_platform_entry(pid, {
@@ -1781,7 +1789,11 @@ def make_handler(app: PanelApp):
                                 acc = app.store.platforms.upsert_account(pid, norm, source="qr")
                                 self._send_json(HTTPStatus.OK, {"ok": True, "status": "done", "message": f"商汤小浣熊账号「{acc['display_name']}」扫码入库成功", "account": acc})
                                 return
-                            if res.get("status") in ("expired", "error"):
+                            if res.get("status") == "error":
+                                app.consume_platform_auth_session(auth_id)
+                                self._send_json(HTTPStatus.BAD_REQUEST, res)
+                                return
+                            if res.get("status") == "expired":
                                 app.consume_platform_auth_session(auth_id)
                             self._send_json(HTTPStatus.OK, res)
                             return
@@ -1831,7 +1843,8 @@ def make_handler(app: PanelApp):
                         remark = str(body.get("remark") or "").strip()
                         sess_data = app.get_platform_auth_session(auth_id) if auth_id else {}
                         expected_state = str((sess_data or {}).get("state") or "")
-                        res = exchange_raccoon_web_callback(callback_url, expected_state)
+                        opts = app.store.platforms.load_options("raccoon")
+                        res = exchange_raccoon_web_callback(callback_url, expected_state, proxy=opts.get("proxy", ""))
                         if not res.get("ok"):
                             self._send_json(HTTPStatus.BAD_REQUEST, res)
                             return

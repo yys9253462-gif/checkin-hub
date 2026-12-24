@@ -53,17 +53,24 @@ def _new_request_id() -> str:
     return ts_hex + secrets.token_hex(10)
 
 
-def _new_session() -> requests.Session:
+def _new_session(proxy: str = "") -> requests.Session:
     sess = requests.Session()
     sess.trust_env = False
+    clean_proxy = str(proxy or "").strip()
+    if clean_proxy:
+        sess.proxies = {"http": clean_proxy, "https": clean_proxy}
     return sess
 
 
-def _format_net_error(exc: Exception) -> str:
+def _format_net_error(exc: Exception, has_proxy: bool = False) -> str:
     """将网络层异常转换为易读的简体中文提示。"""
+    if isinstance(exc, requests.exceptions.ProxyError):
+        return "国内版代理连接失败，请核对代理地址、端口或鉴权信息"
     if isinstance(exc, requests.Timeout):
-        return "请求超时，请稍后重试"
+        return "请求超时，请检查网络或代理连通性后重试"
     if isinstance(exc, requests.ConnectionError):
+        if has_proxy:
+            return "通过国内版代理连接官方认证服务失败，请确认代理可用"
         return "网络连接失败，无法访问官方认证服务"
     return str(exc)[:100]
 
@@ -79,13 +86,14 @@ def _parse_json_dict(resp: requests.Response) -> tuple:
     return data, ""
 
 
-def send_sms_code(phone: str) -> dict:
-    """向国内版手机号发送短信验证码。"""
+def send_sms_code(phone: str, proxy: str = "") -> dict:
+    """向国内版手机号发送短信验证码（可选透传国内版专属代理）。"""
     clean_phone = normalize_phone(phone)
+    clean_proxy = str(proxy or "").strip()
     if not PHONE_RE.match(clean_phone):
         return {"ok": False, "message": "手机号格式不正确，请输入 11 位国内手机号"}
     try:
-        with _new_session() as sess:
+        with _new_session(clean_proxy) as sess:
             resp = sess.post(
                 SEND_SMS_URL,
                 headers=_headers(),
@@ -96,7 +104,7 @@ def send_sms_code(phone: str) -> dict:
         if parse_err:
             return {"ok": False, "message": f"发送短信失败：{parse_err}"}
     except Exception as exc:
-        return {"ok": False, "message": f"发送短信请求异常：{_format_net_error(exc)}"}
+        return {"ok": False, "message": f"发送短信请求异常：{_format_net_error(exc, has_proxy=bool(clean_proxy))}"}
 
     if data.get("code") == 0:
         inner = data.get("data") if isinstance(data.get("data"), dict) else {}
@@ -112,15 +120,22 @@ def send_sms_code(phone: str) -> dict:
     hint = raw_msg
     if "keycloak spi" in low or "400" in low:
         hint = f"{raw_msg}（手机号格式可能有误或暂不支持短信登录）"
-    elif "频繁" in raw_msg or "frequent" in low or "too many" in low:
-        hint = f"{raw_msg}（发送过于频繁，请稍后再试）"
+    elif "12155" in raw_msg or "频繁" in raw_msg or "frequent" in low or "too many" in low:
+        if clean_proxy:
+            hint = f"{raw_msg}（发送过于频繁或当前代理出口 IP 触发风控，请稍后再试或更换纯净中国大陆出口代理）"
+        else:
+            hint = (
+                f"{raw_msg}（若近期未发送过验证码仍报 12155，通常为海外机房出口 IP 触发国内短信防刷风控；"
+                "可前往「定时与策略 → 签到任务运行策略」为国内版配置中国大陆代理，或在电脑端登录后点击「导入凭据」直接导入）"
+            )
     return {"ok": False, "message": f"发送失败：{hint}"}
 
 
-def verify_and_refresh_token(refresh_token: str, access_token: str = "") -> dict:
-    """用刷新令牌向国内版接口换发一对新凭据并做结构校验。"""
+def verify_and_refresh_token(refresh_token: str, access_token: str = "", proxy: str = "") -> dict:
+    """用刷新令牌向国内版接口换发一对新凭据并做结构校验（可选透传国内版专属代理）。"""
     rt = str(refresh_token or "").strip()
     at = str(access_token or "").strip()
+    clean_proxy = str(proxy or "").strip()
     if not rt:
         return {"ok": False, "message": "缺少刷新令牌，无法续期"}
     headers = {
@@ -143,13 +158,13 @@ def verify_and_refresh_token(refresh_token: str, access_token: str = "") -> dict
     if uid:
         headers["X-User-Id"] = uid
     try:
-        with _new_session() as sess:
+        with _new_session(clean_proxy) as sess:
             resp = sess.post(REFRESH_URL, headers=headers, json={}, timeout=20)
         data, parse_err = _parse_json_dict(resp)
         if parse_err:
             return {"ok": False, "message": f"刷新失败：{parse_err}"}
     except Exception as exc:
-        return {"ok": False, "message": f"刷新请求异常：{_format_net_error(exc)}"}
+        return {"ok": False, "message": f"刷新请求异常：{_format_net_error(exc, has_proxy=bool(clean_proxy))}"}
 
     inner = data.get("data") if isinstance(data.get("data"), dict) else {}
     if data.get("code") == 0 and inner.get("accessToken"):
@@ -167,17 +182,18 @@ def verify_and_refresh_token(refresh_token: str, access_token: str = "") -> dict
     return {"ok": False, "message": f"刷新失败：{str(data.get('msg') or resp.status_code)[:120]}"}
 
 
-def login_with_sms(phone: str, sms_code: str, verify_refresh: bool = False) -> dict:
-    """使用手机号与短信验证码登录国内版，校验结构后返回新令牌对。"""
+def login_with_sms(phone: str, sms_code: str, verify_refresh: bool = False, proxy: str = "") -> dict:
+    """使用手机号与短信验证码登录国内版，校验结构后返回新令牌对（可选透传国内版专属代理）。"""
     clean_phone = normalize_phone(phone)
     clean_code = str(sms_code or "").strip()
+    clean_proxy = str(proxy or "").strip()
     if not PHONE_RE.match(clean_phone):
         return {"ok": False, "message": "手机号格式不正确"}
     if not SMS_CODE_RE.match(clean_code):
         return {"ok": False, "message": "验证码格式不正确，请输入短信中的数字验证码"}
 
     try:
-        with _new_session() as sess:
+        with _new_session(clean_proxy) as sess:
             resp = sess.post(
                 LOGIN_URL,
                 headers=_headers(),
@@ -188,7 +204,7 @@ def login_with_sms(phone: str, sms_code: str, verify_refresh: bool = False) -> d
         if parse_err:
             return {"ok": False, "message": f"登录失败：{parse_err}"}
     except Exception as exc:
-        return {"ok": False, "message": f"登录请求异常：{_format_net_error(exc)}"}
+        return {"ok": False, "message": f"登录请求异常：{_format_net_error(exc, has_proxy=bool(clean_proxy))}"}
 
     if data.get("code") != 0:
         raw_msg = str(data.get("msg") or f"状态码 {resp.status_code}")
@@ -205,7 +221,7 @@ def login_with_sms(phone: str, sms_code: str, verify_refresh: bool = False) -> d
         return {"ok": False, "message": "服务端返回凭据校验未通过：" + "；".join(errs)}
 
     if verify_refresh:
-        ref = verify_and_refresh_token(rt, at)
+        ref = verify_and_refresh_token(rt, at, proxy=clean_proxy)
         if not ref["ok"]:
             return {"ok": False, "message": f"登录成功但刷新自检未通过：{ref['message']}"}
         at = ref["access_token"]

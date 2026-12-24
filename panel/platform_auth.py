@@ -369,6 +369,45 @@ def _raccoon_headers(token: str = "", org_code: str = "") -> dict:
     return h
 
 
+def _raccoon_session(proxy: str = "") -> requests.Session:
+    """构造商汤小浣熊独立请求会话，显式隔离系统代理环境变量并按需注入平台专属代理。"""
+    sess = requests.Session()
+    sess.trust_env = False
+    clean_proxy = str(proxy or "").strip()
+    if clean_proxy:
+        sess.proxies = {"http": clean_proxy, "https": clean_proxy}
+    return sess
+
+
+def _is_raccoon_geo_blocked(resp: requests.Response, payload: dict) -> bool:
+    """识别商汤火山引擎网关对海外出口 IP 的 403 地区拦截（空体或系统拦截响应头，无业务错误码）。"""
+    if resp.status_code != 403:
+        return False
+    if isinstance(payload, dict) and payload.get("code") is not None:
+        return False
+    if resp.headers.get("X-TT-System-Error") or resp.headers.get("Proxy-Status"):
+        return True
+    return not bool(payload)
+
+
+def _raccoon_geo_block_message(scene: str = "登录") -> str:
+    return (
+        f"商汤小浣熊{scene}接口拒绝访问（HTTP 403，海外机房出口 IP 触发地区拦截）："
+        "请先在小浣熊「运行与代理配置」中填入中国大陆代理，"
+        "或点击「导入 小浣熊 凭据」直接上传电脑端 ~/.office-raccoon/agent/config/auth.json"
+    )
+
+
+def _format_raccoon_net_error(exc: Exception, has_proxy: bool = False) -> str:
+    if isinstance(exc, requests.exceptions.ProxyError):
+        return "小浣熊代理连接失败，请核对代理地址、端口或鉴权信息"
+    if isinstance(exc, requests.Timeout):
+        return "请求商汤小浣熊超时，请检查网络或代理连通性"
+    if has_proxy and isinstance(exc, requests.ConnectionError):
+        return "通过小浣熊代理连接商汤接口失败，请确认代理可用且出口为中国大陆"
+    return f"连接商汤小浣熊接口失败（{type(exc).__name__}）"
+
+
 def start_raccoon_qr_login() -> dict:
     code = uuid.uuid4().hex
     query = urllib.parse.urlencode({"code": code, "appname": "商汤小浣熊官网"})
@@ -384,10 +423,10 @@ def start_raccoon_qr_login() -> dict:
     }
 
 
-def poll_raccoon_qr_login(qrcode_code: str) -> dict:
+def poll_raccoon_qr_login(qrcode_code: str, proxy: str = "") -> dict:
+    clean_proxy = str(proxy or "").strip()
     try:
-        with requests.Session() as sess:
-            sess.trust_env = False
+        with _raccoon_session(clean_proxy) as sess:
             resp = sess.post(
                 RACCOON_AUTH_BASE + "/login_with_qrcode_code",
                 headers=_raccoon_headers(),
@@ -395,9 +434,35 @@ def poll_raccoon_qr_login(qrcode_code: str) -> dict:
                 timeout=15,
                 verify=False,
             )
-            payload = resp.json() if resp.content else {}
+            try:
+                payload = resp.json() if resp.content else {}
+            except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
     except Exception as exc:
+        if isinstance(exc, requests.exceptions.ProxyError) or (clean_proxy and isinstance(exc, requests.ConnectionError)):
+            return {
+                "ok": False,
+                "status": "error",
+                "message": _format_raccoon_net_error(exc, has_proxy=bool(clean_proxy)),
+            }
         return {"ok": True, "status": "pending", "message": f"等待微信扫码确认（网络重试中：{type(exc).__name__}）"}
+
+    if _is_raccoon_geo_blocked(resp, payload):
+        return {
+            "ok": False,
+            "status": "error",
+            "blocked": True,
+            "message": _raccoon_geo_block_message("扫码轮询"),
+        }
+    if resp.status_code >= 400:
+        err_msg = str(payload.get("msg") or payload.get("message") or f"HTTP {resp.status_code}").strip()
+        return {
+            "ok": False,
+            "status": "error",
+            "message": f"商汤小浣熊扫码状态查询失败（{err_msg}）",
+        }
 
     data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
     status = str(data.get("status") or "").strip().lower()
@@ -436,7 +501,7 @@ def start_raccoon_web_login() -> dict:
     }
 
 
-def exchange_raccoon_web_callback(callback_url: str, expected_state: str) -> dict:
+def exchange_raccoon_web_callback(callback_url: str, expected_state: str, proxy: str = "") -> dict:
     parsed = urllib.parse.urlsplit(str(callback_url or "").strip())
     if parsed.scheme != "office-raccoon" or (parsed.hostname or "").lower() != "auth" or parsed.path != "/callback":
         return {"ok": False, "message": "回调地址格式不正确，应以 office-raccoon://auth/callback? 开头"}
@@ -447,11 +512,11 @@ def exchange_raccoon_web_callback(callback_url: str, expected_state: str) -> dic
         return {"ok": False, "message": "回调地址缺少授权码 code"}
     if expected_state and state != expected_state:
         return {"ok": False, "message": "回调 state 与本次会话不匹配，请重新发起授权"}
+    clean_proxy = str(proxy or "").strip()
     try:
         headers = _raccoon_headers()
         headers["Content-Type"] = "application/json"
-        with requests.Session() as sess:
-            sess.trust_env = False
+        with _raccoon_session(clean_proxy) as sess:
             resp = sess.post(
                 RACCOON_AUTH_BASE + "/login_with_authorization_code",
                 headers=headers,
@@ -459,9 +524,17 @@ def exchange_raccoon_web_callback(callback_url: str, expected_state: str) -> dic
                 timeout=20,
                 verify=False,
             )
-            payload = resp.json() if resp.content else {}
+            try:
+                payload = resp.json() if resp.content else {}
+            except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
     except Exception as exc:
-        return {"ok": False, "message": f"兑换登录态网络异常：{exc}"}
+        return {"ok": False, "message": f"兑换登录态失败：{_format_raccoon_net_error(exc, has_proxy=bool(clean_proxy))}"}
+
+    if _is_raccoon_geo_blocked(resp, payload):
+        return {"ok": False, "blocked": True, "message": _raccoon_geo_block_message("回调兑换")}
 
     biz = payload.get("code")
     if biz == 200035:
@@ -486,13 +559,13 @@ def exchange_raccoon_web_callback(callback_url: str, expected_state: str) -> dic
     }
 
 
-def refresh_raccoon_credential(refresh_token: str) -> dict:
+def refresh_raccoon_credential(refresh_token: str, proxy: str = "") -> dict:
     rt = str(refresh_token or "").strip()
     if not rt:
         return {"ok": False, "message": "该账号未保存 refresh_token，无法自动续期，请重新微信扫码登录"}
+    clean_proxy = str(proxy or "").strip()
     try:
-        with requests.Session() as sess:
-            sess.trust_env = False
+        with _raccoon_session(clean_proxy) as sess:
             resp = sess.post(
                 RACCOON_AUTH_BASE + "/refresh",
                 headers={"Content-Type": "application/json", "Accept": "application/json"},
@@ -500,9 +573,16 @@ def refresh_raccoon_credential(refresh_token: str) -> dict:
                 timeout=20,
                 verify=False,
             )
-            payload = resp.json() if resp.content else {}
+            try:
+                payload = resp.json() if resp.content else {}
+            except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
     except Exception as exc:
-        return {"ok": False, "message": f"小浣熊续期请求失败：{exc}"}
+        return {"ok": False, "message": f"小浣熊续期失败：{_format_raccoon_net_error(exc, has_proxy=bool(clean_proxy))}"}
+    if _is_raccoon_geo_blocked(resp, payload):
+        return {"ok": False, "blocked": True, "message": _raccoon_geo_block_message("续期")}
     code = payload.get("code")
     if resp.status_code in (401, 403) or code == 200003:
         return {"ok": False, "message": "刷新令牌已失效，请重新微信扫码登录"}

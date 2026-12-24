@@ -8,7 +8,31 @@ import json
 import os
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
+
+import requests
+
+
+def _install_domain_proxy_hook(proxy_url: str, allowed_suffixes: tuple):
+    """仅对指定官方域名（含子域）注入代理，绕过上游脚本硬编码的 trust_env=False。"""
+    clean = str(proxy_url or "").strip()
+    if not clean:
+        return None
+    orig_request = requests.Session.request
+
+    def _wrapped_request(self, method, url, *args, **kwargs):
+        try:
+            host = (urllib.parse.urlsplit(str(url)).hostname or "").lower()
+        except Exception:
+            host = ""
+        if host and any(host == suf or host.endswith("." + suf) for suf in allowed_suffixes):
+            if not kwargs.get("proxies"):
+                kwargs["proxies"] = {"http": clean, "https": clean}
+        return orig_request(self, method, url, *args, **kwargs)
+
+    requests.Session.request = _wrapped_request
+    return orig_request
 
 
 def _load_module_from_path(mod_name: str, file_path: Path):
@@ -101,10 +125,13 @@ def _run_raccoon(engine_dir: Path, state_dir: Path, job: dict, mode: str) -> tup
 
     old_argv = sys.argv
     sys.argv = argv
+    orig_request = _install_domain_proxy_hook(opts.get("proxy", ""), ("xiaohuanxiong.com",))
     try:
         mod = _load_module_from_path("_wb_raccoon_daily", script)
         mod.main()
     finally:
+        if orig_request is not None:
+            requests.Session.request = orig_request
         sys.argv = old_argv
 
     synced = {}

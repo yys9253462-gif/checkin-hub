@@ -208,6 +208,7 @@ DEFAULT_CONFIG = {
         "schedules": DEFAULT_SCHEDULES,
     },
     "task_options": {
+        "cn_proxy": "",
         "tasks": "",
         "skip_tasks": "",
         "mp_gap": 45,
@@ -2108,6 +2109,12 @@ class PanelStore:
                 normalized_s["edition"] = raw_ed if raw_ed in ALL_PLATFORM_IDS else "cn"
                 sched_items.append(normalized_s)
 
+        task_raw = cfg.get("task_options") or {}
+        cn_proxy_val = str(task_raw.get("cn_proxy") or "").strip()
+        task_view = {k: v for k, v in task_raw.items() if k != "cn_proxy"}
+        task_view["cn_proxy_configured"] = bool(cn_proxy_val)
+        task_view["cn_proxy_preview"] = mask_secret_preview(cn_proxy_val)
+
         intl_raw = cfg.get("intl_options") or {}
         intl_proxy_val = str(intl_raw.get("proxy") or "").strip()
         intl_view = {
@@ -2123,7 +2130,7 @@ class PanelStore:
                 "enabled": bool(sched_raw.get("enabled", True)),
                 "schedules": sched_items,
             },
-            "task_options": cfg.get("task_options") or {},
+            "task_options": task_view,
             "intl_options": intl_view,
             "notify": notify_view,
         }
@@ -2215,7 +2222,7 @@ class PanelStore:
         return self.get_public_config()["intl_options"]
 
     def update_task_options(self, data: dict) -> dict:
-        """校验并更新签到任务运行参数。"""
+        """校验并更新国内版签到任务运行参数与可选专属代理（代理留空保留原值，传 clear_cn_proxy 清空）。"""
         if not isinstance(data, dict):
             raise ValueError("任务参数格式无效")
         mp_gap = _parse_int_in_range(data.get("mp_gap"), 45, 5, 180, "小程序对话间隔（秒）")
@@ -2226,9 +2233,24 @@ class PanelStore:
 
         tasks = CONTROL_CHAR_RE.sub("", str(data.get("tasks") or "").strip())[:300]
         skip_tasks = CONTROL_CHAR_RE.sub("", str(data.get("skip_tasks") or "").strip())[:300]
+        clear_cn_proxy = bool(data.get("clear_cn_proxy", False))
+        new_cn_proxy_raw = str(data.get("cn_proxy") or "").strip() if ("cn_proxy" in data and not clear_cn_proxy) else ""
+        if new_cn_proxy_raw:
+            if CONTROL_CHAR_RE.search(new_cn_proxy_raw) or len(new_cn_proxy_raw) > 512:
+                raise ValueError("国内版代理地址包含非法字符或长度超限")
+            _validate_proxy_url(new_cn_proxy_raw, "国内版代理地址")
+
         with self._lock:
             cfg = self.load_config()
+            old_opts = cfg.get("task_options") or {}
+            if clear_cn_proxy:
+                final_cn_proxy = ""
+            elif new_cn_proxy_raw:
+                final_cn_proxy = new_cn_proxy_raw
+            else:
+                final_cn_proxy = str(old_opts.get("cn_proxy") or "")
             cfg["task_options"] = {
+                "cn_proxy": final_cn_proxy,
                 "tasks": tasks,
                 "skip_tasks": skip_tasks,
                 "mp_gap": mp_gap,
@@ -2241,7 +2263,7 @@ class PanelStore:
                 "keep_runs": keep_runs,
             }
             self.save_config(cfg)
-            return cfg["task_options"]
+        return self.get_public_config()["task_options"]
 
     def update_notify_config(self, data: dict) -> dict:
         """更新通知策略与渠道密钥（空字符串保留原值，传 clear_fields 清空指定渠道）。"""

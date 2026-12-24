@@ -2787,7 +2787,7 @@ def test_version_compare_and_local_panel_meta_fallback(tmp_path):
         encoding="utf-8",
     )
     info = read_local_panel_info(app_root, install_root)
-    assert info["repo"] == "yys9253462-gif/workbuddy-checkin-panel"
+    assert info["repo"] == "yys9253462-gif/checkin-hub"
     assert info["ref"] == "main"
     assert info["commit_sha"] == "abcdef12"
     assert info["script_version"] == "1.4.0"
@@ -2841,7 +2841,7 @@ def test_check_panel_upstream_version_commit_ahead_and_rate_limit():
 
     base_local = {
         "version": "1.4.0",
-        "repo": "yys9253462-gif/workbuddy-checkin-panel",
+        "repo": "yys9253462-gif/checkin-hub",
         "ref": "main",
         "commit_sha": "aaaaaaaa",
     }
@@ -2941,7 +2941,7 @@ def test_version_api_dual_source_throttle_and_engine_update_sync(tmp_path):
             resp = MagicMock()
             resp.status_code = 200
             resp.headers = {"Content-Type": "application/json"}
-            if "workbuddy-checkin-panel" in url:
+            if "checkin-hub" in url:
                 if "/commits/" in url:
                     resp.json.return_value = {"sha": "99999999abcdef01", "commit": {"message": "发布新面板", "author": {"date": "2026-12-17T14:00:00Z"}}}
                 elif url.endswith("/releases/latest"):
@@ -3694,6 +3694,289 @@ def test_multi_platform_log_sanitization_and_bootstrap_sync_back(tmp_path):
         target_account="",
         edition="minimax",
     )
+
+
+def test_raccoon_qr_poll_403_geo_block_and_proxy_passthrough(tmp_path):
+    """核验商汤小浣熊遇海外 IP 403 地区拦截立刻报错（绝不假装等待扫码），并验证独立代理脱敏与精准域名注入。"""
+    import requests as _req
+    from panel.platform_auth import (
+        exchange_raccoon_web_callback,
+        poll_raccoon_qr_login,
+        refresh_raccoon_credential,
+    )
+    from panel.platform_bootstrap import _install_domain_proxy_hook
+
+    # 1. 模拟火山引擎 WAF 对海外 IP 返回 HTTP 403 空体 + X-TT-System-Error: 3
+    def _fake_403_post(_self, _url, **_kwargs):
+        resp = MagicMock()
+        resp.status_code = 403
+        resp.content = b""
+        resp.headers = {"X-TT-System-Error": "3", "Proxy-Status": "9999999403061000"}
+        return resp
+
+    with patch("panel.platform_auth.requests.Session.post", new=_fake_403_post):
+        res_poll = poll_raccoon_qr_login("0123456789abcdef0123456789abcdef")
+        assert res_poll["ok"] is False
+        assert res_poll["status"] == "error"
+        assert res_poll.get("blocked") is True
+        assert "HTTP 403" in res_poll["message"]
+        assert "中国大陆代理" in res_poll["message"]
+
+        res_ex = exchange_raccoon_web_callback(
+            "office-raccoon://auth/callback?code=FAKE-CODE-TEST-ONLY&state=s1",
+            "s1",
+        )
+        assert res_ex["ok"] is False and res_ex.get("blocked") is True and "HTTP 403" in res_ex["message"]
+
+        # 续期遇海外 403 拦截时不得误报“刷新令牌已失效”
+        res_ref_403 = refresh_raccoon_credential("FAKE-RT-TEST-ONLY")
+        assert res_ref_403["ok"] is False and res_ref_403.get("blocked") is True
+        assert "已失效" not in res_ref_403["message"]
+
+    # 2. 续期遇真正 401 才报刷新令牌失效
+    def _fake_401_post(_self, _url, **_kwargs):
+        resp = MagicMock()
+        resp.status_code = 401
+        resp.content = b'{"code": 200003, "message": "token invalid"}'
+        resp.headers = {"Content-Type": "application/json"}
+        resp.json.return_value = {"code": 200003, "message": "token invalid"}
+        return resp
+
+    with patch("panel.platform_auth.requests.Session.post", new=_fake_401_post):
+        res_ref_401 = refresh_raccoon_credential("FAKE-RT-TEST-ONLY")
+        assert res_ref_401["ok"] is False and "已失效" in res_ref_401["message"]
+
+    # 3. 核验代理正确透传给 Session.proxies
+    captured_proxies = {}
+
+    def _fake_proxy_post(self_sess, _url, **_kwargs):
+        captured_proxies.update(self_sess.proxies)
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.content = b'{"code": 0, "data": {"status": "logging"}}'
+        resp.headers = {}
+        resp.json.return_value = {"code": 0, "data": {"status": "logging"}}
+        return resp
+
+    with patch("panel.platform_auth.requests.Session.post", new=_fake_proxy_post):
+        res_ok = poll_raccoon_qr_login("0123456789abcdef0123456789abcdef", proxy="http://user:FAKE-PASS-TEST@127.0.0.1:7890")
+        assert res_ok["ok"] is True and res_ok["status"] == "logging"
+    assert captured_proxies["https"] == "http://user:FAKE-PASS-TEST@127.0.0.1:7890"
+
+    # 4. 核验小浣熊选项中的 proxy 脱敏保存与清空
+    store = PanelStore(str(tmp_path / "data"))
+    pub_opts = store.platforms.update_options("raccoon", {"proxy": "http://u:FAKE-SECRET-TEST@10.0.0.2:8080"})
+    assert "proxy" not in pub_opts
+    assert pub_opts["proxy_configured"] is True
+    assert "FAKE-SECRET-TEST" not in pub_opts["proxy_preview"]
+    assert store.platforms.load_options("raccoon")["proxy"] == "http://u:FAKE-SECRET-TEST@10.0.0.2:8080"
+
+    pub_cleared = store.platforms.update_options("raccoon", {"clear_proxy": True})
+    assert pub_cleared["proxy_configured"] is False
+    assert store.platforms.load_options("raccoon")["proxy"] == ""
+
+    # 5. 核验 _install_domain_proxy_hook 仅对 xiaohuanxiong.com 及其子域注入代理，不拦截本地与通知域名
+    seen_calls = []
+
+    def _stub_orig_request(_self, method, url, *args, **kwargs):
+        seen_calls.append((url, kwargs.get("proxies")))
+        return MagicMock(status_code=200)
+
+    with patch.object(_req.Session, "request", new=_stub_orig_request):
+        orig = _install_domain_proxy_hook("http://127.0.0.1:7890", ("xiaohuanxiong.com",))
+        try:
+            s = _req.Session()
+            s.trust_env = False
+            s.get("https://xiaohuanxiong.com/api/web/points/v1/balance")
+            s.get("https://community.xiaohuanxiong.com/api/web/community/v1/test")
+            s.get("http://127.0.0.1:9222/json")
+            s.post("https://qyapi.weixin.qq.com/cgi-bin/webhook/send")
+        finally:
+            if orig is not None:
+                _req.Session.request = orig
+    assert seen_calls[0][1] == {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"}
+    assert seen_calls[1][1] == {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"}
+    assert seen_calls[2][1] is None
+    assert seen_calls[3][1] is None
+
+
+def test_cn_proxy_config_redaction_sms_12155_and_bootstrap_hook(tmp_path):
+    """核验国内版专属代理脱敏保存、12155 海外风控引导文案、启动包装切换与域名精准注入。"""
+    import requests as _req
+    from panel.cn_bootstrap import _install_cn_proxy_hook
+    from panel.login_client import send_sms_code
+
+    data_dir = tmp_path / "data"
+    engine_dir = tmp_path / "engine"
+    engine_dir.mkdir(parents=True)
+    (engine_dir / "workbuddy_daily.py").write_text("# stub\n", encoding="utf-8")
+
+    store = PanelStore(str(data_dir))
+    runner = RunManager(store, str(engine_dir))
+
+    # 1. 默认无代理：直连 workbuddy_daily.py
+    cmd_direct, env_direct, _, _ = runner._build_subprocess_cmd_and_env("full")
+    assert cmd_direct[2].endswith("workbuddy_daily.py")
+    assert "WBPANEL_CN_PROXY" not in env_direct
+
+    # 2. 保存国内版代理后脱敏返回，且自动切换 cn_bootstrap.py 并加入日志脱敏清单
+    secret_proxy = "socks5h://cnuser:FAKE-CN-PASS-TEST@127.0.0.1:10808"
+    pub = store.update_task_options({"cn_proxy": secret_proxy})
+    assert "cn_proxy" not in pub
+    assert pub["cn_proxy_configured"] is True
+    assert "FAKE-CN-PASS-TEST" not in pub["cn_proxy_preview"]
+    assert store.get_public_config()["task_options"]["cn_proxy_configured"] is True
+    assert "cn_proxy" not in store.get_public_config()["task_options"]
+
+    cmd_proxied, env_proxied, _, extra_secrets = runner._build_subprocess_cmd_and_env("full")
+    assert cmd_proxied[2].endswith("cn_bootstrap.py")
+    assert env_proxied["WBPANEL_CN_PROXY"] == secret_proxy
+    assert env_proxied["WBPANEL_CN_SCRIPT"].endswith("workbuddy_daily.py")
+    assert secret_proxy in extra_secrets
+
+    # 3. 留空不覆盖、传 clear_cn_proxy 清空
+    pub_keep = store.update_task_options({"mp_gap": 30})
+    assert pub_keep["cn_proxy_configured"] is True
+    pub_clear = store.update_task_options({"clear_cn_proxy": True})
+    assert pub_clear["cn_proxy_configured"] is False
+    cmd_after_clear, _, _, _ = runner._build_subprocess_cmd_and_env("full")
+    assert cmd_after_clear[2].endswith("workbuddy_daily.py")
+
+    # 4. 非法代理格式被拦截
+    with pytest.raises(ValueError):
+        store.update_task_options({"cn_proxy": "ftp://bad-proxy.local:21"})
+
+    # 5. send_sms_code 遇 12155：无代理时给出海外机房 + 代理/导入引导；有代理时透传 proxies 并提示更换纯净代理
+    captured_proxies = {}
+
+    def _fake_12155_post(self_sess, _url, **_kwargs):
+        captured_proxies.clear()
+        captured_proxies.update(self_sess.proxies)
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {"code": 12155, "msg": "12155:验证码请求频繁，请稍后再试"}
+        return resp
+
+    with patch("panel.login_client.requests.Session.post", new=_fake_12155_post):
+        r_direct = send_sms_code("13800138000")
+        assert r_direct["ok"] is False
+        assert "海外机房" in r_direct["message"]
+        assert "中国大陆代理" in r_direct["message"]
+        assert "导入凭据" in r_direct["message"]
+        assert captured_proxies == {}
+
+        r_proxy = send_sms_code("13800138000", proxy="http://127.0.0.1:7890")
+        assert r_proxy["ok"] is False
+        assert "更换纯净中国大陆出口代理" in r_proxy["message"]
+        assert captured_proxies["https"] == "http://127.0.0.1:7890"
+
+    # 6. cn_bootstrap._install_cn_proxy_hook 仅拦截国内版官方域名，不触碰 127.0.0.1 与推送通知域名
+    seen_cn = []
+
+    def _stub_cn_req(_self, method, url, *args, **kwargs):
+        seen_cn.append((url, kwargs.get("proxies")))
+        return MagicMock(status_code=200)
+
+    with patch.object(_req.Session, "request", new=_stub_cn_req):
+        orig_req = _req.Session.request
+        _install_cn_proxy_hook("http://127.0.0.1:7890")
+        try:
+            s = _req.Session()
+            s.trust_env = False
+            s.post("https://www.workbuddy.cn/v2/plugin/login/send-sms")
+            s.post("https://copilot.tencent.com/v2/plugin/auth/token/refresh")
+            s.get("http://127.0.0.1:9222/json/version")
+            s.post("https://www.pushplus.plus/send")
+        finally:
+            _req.Session.request = orig_req
+    assert seen_cn[0][1] == {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"}
+    assert seen_cn[1][1] == {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"}
+    assert seen_cn[2][1] is None
+    assert seen_cn[3][1] is None
+
+
+def test_raccoon_poll_403_and_cn_sms_proxy_http_endpoints(tmp_path):
+    """端到端 HTTP 验证：小浣熊扫码轮询遇 403 立即返回 400 终止并清理会话；国内版短信发码自动透传已存 cn_proxy。"""
+    import urllib.error
+    import urllib.request
+
+    data_dir = tmp_path / "data"
+    engine_dir = tmp_path / "engine"
+    engine_dir.mkdir(parents=True)
+    app = PanelApp(data_dir=str(data_dir), engine_dir=str(engine_dir), auto_version_check=False)
+    app.auth.set_password("ProxyTest2026!", clear_sessions=True)
+    server = create_server(app, "127.0.0.1", 0)
+    port = server.server_address[1]
+    th = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    th.start()
+    base = f"http://127.0.0.1:{port}"
+
+    def _req(method, path, payload=None, cookie=""):
+        headers = {"X-Requested-With": "fetch"}
+        data = None
+        if cookie:
+            headers["Cookie"] = cookie
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=8) as r:
+                return r.status, json.loads(r.read().decode("utf-8")), r.headers
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read().decode("utf-8")), e.headers
+            finally:
+                e.close()
+
+    try:
+        st_l, _, hdrs = _req("POST", "/api/auth/login", {"password": "ProxyTest2026!"})
+        assert st_l == 200
+        cookie = hdrs.get("Set-Cookie", "").split(";", 1)[0]
+
+        # 1. 小浣熊发起扫码后模拟 403 -> poll 接口立刻返回 400 + status=error 并消费掉会话
+        st_s, start_body, _ = _req("POST", "/api/platforms/raccoon/auth/start", {"method": "qr"}, cookie=cookie)
+        assert st_s == 200 and start_body["ok"] is True
+        auth_id = start_body["auth_id"]
+
+        def _fake_403(_self, _url, **_kwargs):
+            r = MagicMock()
+            r.status_code = 403
+            r.content = b""
+            r.headers = {"X-TT-System-Error": "3"}
+            return r
+
+        with patch("panel.platform_auth.requests.Session.post", new=_fake_403):
+            st_p, poll_body, _ = _req("POST", "/api/platforms/raccoon/auth/poll", {"auth_id": auth_id}, cookie=cookie)
+        assert st_p == 400
+        assert poll_body["ok"] is False and poll_body["status"] == "error" and poll_body.get("blocked") is True
+        assert app.get_platform_auth_session(auth_id) is None
+
+        # 2. 写入国内版代理 -> 调短信发码接口验证自动透传代理且对外脱敏
+        st_opt, opt_body, _ = _req(
+            "PUT",
+            "/api/config/task-options",
+            {"cn_proxy": "http://u:FAKE-CN-HTTP-TEST@127.0.0.1:7891"},
+            cookie=cookie,
+        )
+        assert st_opt == 200
+        assert opt_body["task_options"]["cn_proxy_configured"] is True
+        assert "cn_proxy" not in opt_body["task_options"]
+
+        seen_proxy = []
+
+        def _fake_send_sms(phone, proxy=""):
+            seen_proxy.append((phone, proxy))
+            return {"ok": True, "expires_in": 300, "message": "验证码已发送"}
+
+        with patch("panel.server.send_sms_code", side_effect=_fake_send_sms):
+            st_sms, sms_body, _ = _req("POST", "/api/accounts/sms/send", {"phone": "13800138000"}, cookie=cookie)
+        assert st_sms == 200 and sms_body["ok"] is True
+        assert seen_proxy == [("13800138000", "http://u:FAKE-CN-HTTP-TEST@127.0.0.1:7891")]
+    finally:
+        server.shutdown()
+        server.server_close()
+
 
 
 

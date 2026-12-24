@@ -1785,7 +1785,7 @@ class RunManager:
         repo = str(local.get("upstream_repo") or grp["repo"]).strip()
         if not REPO_SLUG_RE.match(repo):
             repo = grp["repo"]
-        gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "workbuddy-checkin-panel"}
+        gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "checkin-hub"}
         try:
             with requests.Session() as sess:
                 r_commit = sess.get(f"https://api.github.com/repos/{repo}/commits/main", headers=gh_headers, timeout=15)
@@ -1833,7 +1833,7 @@ class RunManager:
 
         target_dir = self.engine_dir / grp["subdir"]
         repo = grp["repo"]
-        gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "workbuddy-checkin-panel"}
+        gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "checkin-hub"}
         staged_tmps = {}
         backups = {}
         replaced_files = []
@@ -1853,7 +1853,7 @@ class RunManager:
                 for fname in grp["files"]:
                     r_code = sess.get(
                         f"https://api.github.com/repos/{repo}/contents/{fname}?ref={commit_sha}",
-                        headers={"Accept": "application/vnd.github.raw", "User-Agent": "workbuddy-checkin-panel"},
+                        headers={"Accept": "application/vnd.github.raw", "User-Agent": "checkin-hub"},
                         timeout=30,
                     )
                     if r_code.status_code != 200:
@@ -1936,7 +1936,7 @@ class RunManager:
         """查询上游仓库最新提交与发行版标签，对比本地版本。"""
         local = self.get_engine_info()
         repo = local["upstream_repo"]
-        gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "workbuddy-checkin-panel"}
+        gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "checkin-hub"}
         try:
             with requests.Session() as sess:
                 r_commit = sess.get(
@@ -1970,7 +1970,7 @@ class RunManager:
                 try:
                     r_raw = sess.get(
                         f"https://raw.githubusercontent.com/{repo}/{latest_sha}/workbuddy_daily.py",
-                        headers={"Range": "bytes=0-4095", "User-Agent": "workbuddy-checkin-panel"},
+                        headers={"Range": "bytes=0-4095", "User-Agent": "checkin-hub"},
                         timeout=8,
                     )
                     if r_raw.status_code in (200, 206):
@@ -2014,7 +2014,7 @@ class RunManager:
         meta_file = self.engine_dir / "upstream_meta.json"
         backup_file = self.engine_dir / "workbuddy_daily.py.bak"
         intl_backup_file = self.engine_dir / "workbuddy_intl_daily.py.bak"
-        gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "workbuddy-checkin-panel"}
+        gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "checkin-hub"}
         replaced_target = False
         replaced_intl = False
         had_original = target_file.exists()
@@ -2044,7 +2044,7 @@ class RunManager:
 
                 r_code = sess.get(
                     f"https://api.github.com/repos/{repo}/contents/workbuddy_daily.py?ref={commit_sha}",
-                    headers={"Accept": "application/vnd.github.raw", "User-Agent": "workbuddy-checkin-panel"},
+                    headers={"Accept": "application/vnd.github.raw", "User-Agent": "checkin-hub"},
                     timeout=30,
                 )
                 if r_code.status_code != 200:
@@ -2058,7 +2058,7 @@ class RunManager:
                 try:
                     r_intl = sess.get(
                         f"https://api.github.com/repos/{repo}/contents/workbuddy_intl_daily.py?ref={commit_sha}",
-                        headers={"Accept": "application/vnd.github.raw", "User-Agent": "workbuddy-checkin-panel"},
+                        headers={"Accept": "application/vnd.github.raw", "User-Agent": "checkin-hub"},
                         timeout=30,
                     )
                     if r_intl.status_code == 200 and "text/html" not in str(r_intl.headers.get("Content-Type") or "").lower():
@@ -2365,7 +2365,12 @@ class RunManager:
         opts = cfg.get("task_options") or {}
         notify = cfg.get("notify") or {}
 
-        cmd = [sys.executable, "-u", str(self.engine_dir / "workbuddy_daily.py")]
+        cn_proxy_val = str(opts.get("cn_proxy") or "").strip()
+        if cn_proxy_val:
+            cn_bootstrap = Path(__file__).resolve().parent / "cn_bootstrap.py"
+            cmd = [sys.executable, "-u", str(cn_bootstrap)]
+        else:
+            cmd = [sys.executable, "-u", str(self.engine_dir / "workbuddy_daily.py")]
         if mode == "query":
             cmd.append("--query")
         elif mode == "refresh":
@@ -2398,6 +2403,12 @@ class RunManager:
         env["PYTHONIOENCODING"] = "utf-8"
         env["TZ"] = "Asia/Shanghai"
         env["WORKBUDDY_STATE_DIR"] = str(self.store.state_dir)
+        if cn_proxy_val:
+            env["WBPANEL_CN_SCRIPT"] = str(self.engine_dir / "workbuddy_daily.py")
+            env["WBPANEL_CN_PROXY"] = cn_proxy_val
+        else:
+            env.pop("WBPANEL_CN_SCRIPT", None)
+            env.pop("WBPANEL_CN_PROXY", None)
 
         if opts.get("tasks"):
             env["WORKBUDDY_TASKS"] = str(opts["tasks"])
@@ -2435,6 +2446,8 @@ class RunManager:
             "DINGTALK_SECRET": notify.get("dingtalk_secret", ""),
         }
         extra_secrets = []
+        if cn_proxy_val and len(cn_proxy_val) >= 8:
+            extra_secrets.append(cn_proxy_val)
         for env_key, val in env_map.items():
             clean_val = str(val or "").strip()
             if clean_val:
