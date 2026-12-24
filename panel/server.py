@@ -1897,8 +1897,19 @@ def make_handler(app: PanelApp):
                                 app.register_platform_auth_session(auth_id, {"platform": pid, "method": "web", "state": res["state"]})
                                 self._send_json(HTTPStatus.OK, {**res, "auth_id": auth_id})
                                 return
-                            res = start_raccoon_qr_login()
-                            app.register_platform_auth_session(auth_id, {"platform": pid, "method": "qr", "qrcode_code": res["qrcode_code"]})
+                            res = start_raccoon_qr_login(proxy=opts.get("proxy", ""))
+                            if not res.get("ok"):
+                                self._send_json(HTTPStatus.BAD_REQUEST, res)
+                                return
+                            app.register_platform_auth_session(
+                                auth_id,
+                                {
+                                    "platform": pid,
+                                    "method": "qr",
+                                    "qrcode_code": res["qrcode_code"],
+                                    "qr_protocol": res.get("qr_protocol", "iam_v1"),
+                                },
+                            )
                             self._send_json(HTTPStatus.OK, {**res, "auth_id": auth_id})
                             return
                         if pid in ("qoder_cn", "qoder_global"):
@@ -1955,7 +1966,11 @@ def make_handler(app: PanelApp):
                             return
                         opts = app.store.platforms.load_options(pid)
                         if pid == "raccoon":
-                            res = poll_raccoon_qr_login(sess_data["qrcode_code"], proxy=opts.get("proxy", ""))
+                            res = poll_raccoon_qr_login(
+                                sess_data["qrcode_code"],
+                                proxy=opts.get("proxy", ""),
+                                protocol=sess_data.get("qr_protocol", ""),
+                            )
                             if res.get("status") == "done":
                                 app.consume_platform_auth_session(auth_id)
                                 norm = _normalize_platform_entry(pid, {

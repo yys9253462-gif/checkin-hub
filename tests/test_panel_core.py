@@ -3436,14 +3436,33 @@ def test_platform_qr_svg_encoder_and_auth_flows(tmp_path):
         start_raccoon_qr_login,
     )
 
-    # 1. 小浣熊扫码链接（约 138 字节，命中 V7 45×45 含版本信息块）
-    qr_start = start_raccoon_qr_login()
+    # 1. 小浣熊新版 IAM 扫码链接（约 150 字节，命中 V7/V8 含版本信息块）
+    def _fake_qr_create(_self, _url, **_kwargs):
+        r = MagicMock()
+        r.status_code = 200
+        body = {
+            "code": "OK",
+            "data": {
+                "qrcode_code": "qr-01a2a825-c6ca-7c72-8545-bd2132cf977c",
+                "scan_path": "/login/mp",
+                "expires_in": 300,
+                "poll_interval": 2,
+            },
+        }
+        r.content = json.dumps(body).encode("utf-8")
+        r.headers = {"Content-Type": "application/json"}
+        r.json.return_value = body
+        return r
+
+    with patch("panel.platform_auth.requests.Session.post", new=_fake_qr_create):
+        qr_start = start_raccoon_qr_login()
     assert qr_start["ok"] is True
-    assert qr_start["qr_url"].startswith("https://xiaohuanxiong.com/login/mp?code=")
+    assert qr_start["qr_url"].startswith("https://xiaohuanxiong.com/login/mp?code=qr-")
+    assert "source=platform" in qr_start["qr_url"]
     assert qr_start["qr_data_uri"].startswith("data:image/svg+xml;base64,")
     mat = encode_qr_matrix(qr_start["qr_url"])
     n = len(mat)
-    assert n == 45 and all(len(row) == 45 for row in mat)
+    assert n in (45, 49) and all(len(row) == n for row in mat)
     # 校验左上角 7×7 定位探测图形黑框与中心 3×3 黑块精确符合标准
     for i in range(7):
         assert mat[0][i] is True and mat[6][i] is True
@@ -3934,9 +3953,24 @@ def test_raccoon_poll_403_and_cn_sms_proxy_http_endpoints(tmp_path):
         assert st_l == 200
         cookie = hdrs.get("Set-Cookie", "").split(";", 1)[0]
 
-        # 1. 小浣熊发起扫码后模拟 403 -> poll 接口立刻返回 400 + status=error 并消费掉会话
-        st_s, start_body, _ = _req("POST", "/api/platforms/raccoon/auth/start", {"method": "qr"}, cookie=cookie)
+        # 1. 小浣熊新版 IAM 建码后模拟 403 -> poll 接口立刻返回 400 + status=error 并消费掉会话
+        def _fake_iam_start(_self, url, **_kwargs):
+            assert "/api/iam/v1/auth/mp/qrcode" in url
+            r = MagicMock()
+            r.status_code = 200
+            r.content = b'{"code":"OK","data":{"qrcode_code":"qr-test-001","scan_path":"/login/mp","expires_in":300,"poll_interval":2}}'
+            r.headers = {"Content-Type": "application/json"}
+            r.json.return_value = {
+                "code": "OK",
+                "data": {"qrcode_code": "qr-test-001", "scan_path": "/login/mp", "expires_in": 300, "poll_interval": 2},
+            }
+            return r
+
+        with patch("panel.platform_auth.requests.Session.post", new=_fake_iam_start):
+            st_s, start_body, _ = _req("POST", "/api/platforms/raccoon/auth/start", {"method": "qr"}, cookie=cookie)
         assert st_s == 200 and start_body["ok"] is True
+        assert start_body["qrcode_code"] == "qr-test-001"
+        assert "source=platform" in start_body["qr_url"]
         auth_id = start_body["auth_id"]
 
         def _fake_403(_self, _url, **_kwargs):
@@ -4262,6 +4296,59 @@ def test_cn_device_oauth_start_poll_relogin_and_validation(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_raccoon_iam_v1_qr_start_poll_confirm_flow():
+    """核验商汤小浣熊新版 /api/iam/v1/auth/mp/qrcode 建码、轮询成功与 iam/confirm 业务会话激活全流程。"""
+    from panel.platform_auth import poll_raccoon_qr_login, start_raccoon_qr_login
+
+    called = []
+
+    def _fake_post(_self, url, **kwargs):
+        called.append(("POST", url, kwargs.get("json")))
+        r = MagicMock()
+        r.status_code = 200
+        r.headers = {"Content-Type": "application/json"}
+        if url.endswith("/api/iam/v1/auth/mp/qrcode"):
+            body = {"code": "OK", "data": {"qrcode_code": "qr-fake-iam-999", "scan_path": "/login/mp", "expires_in": 300, "poll_interval": 2}}
+        elif url.endswith("/api/iam/v1/auth/mp/qrcode/login"):
+            body = {"code": "OK", "data": {"status": "success", "access_token": "FAKE-IAM-AT-TEST", "refresh_token": "FAKE-IAM-RT-TEST"}}
+        elif url.endswith("/api/web/auth/v1/iam/confirm"):
+            body = {"code": 0, "message": "ok"}
+        else:
+            body = {}
+        r.content = json.dumps(body).encode("utf-8")
+        r.json.return_value = body
+        return r
+
+    def _fake_get(_self, url, **_kwargs):
+        called.append(("GET", url, None))
+        r = MagicMock()
+        r.status_code = 200
+        body = {"code": 0, "data": {"code_identity": "org_fake_001"}}
+        r.content = json.dumps(body).encode("utf-8")
+        r.json.return_value = body
+        return r
+
+    with patch("panel.platform_auth.requests.Session.post", new=_fake_post), \
+         patch("panel.platform_auth.requests.Session.get", new=_fake_get):
+        st = start_raccoon_qr_login(proxy="http://127.0.0.1:18443")
+        assert st["ok"] is True
+        assert st["qrcode_code"] == "qr-fake-iam-999"
+        assert "code=qr-fake-iam-999" in st["qr_url"] and "source=platform" in st["qr_url"]
+        assert st["qr_data_uri"].startswith("data:image/svg+xml;base64,")
+
+        polled = poll_raccoon_qr_login(st["qrcode_code"], proxy="http://127.0.0.1:18443", protocol=st["qr_protocol"])
+        assert polled["ok"] is True and polled["status"] == "done"
+        assert polled["access_token"] == "FAKE-IAM-AT-TEST"
+        assert polled["refresh_token"] == "FAKE-IAM-RT-TEST"
+        assert polled["office_identity"] == "org_fake_001"
+
+    urls = [c[1] for c in called]
+    assert any(u.endswith("/api/iam/v1/auth/mp/qrcode") for u in urls)
+    assert any(u.endswith("/api/iam/v1/auth/mp/qrcode/login") for u in urls)
+    assert any(u.endswith("/api/web/auth/v1/iam/confirm") for u in urls)
+
 
 
 

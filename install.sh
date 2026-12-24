@@ -5,7 +5,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2.1.1"
+SCRIPT_VERSION="2.1.2"
 APP_REPO_DEFAULT="yys9253462-gif/checkin-hub"
 APP_REF_DEFAULT="main"
 DEFAULT_INSTALL_DIR="/opt/workbuddy-checkin-panel"

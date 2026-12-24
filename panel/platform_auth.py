@@ -352,6 +352,25 @@ def render_qr_data_uri(text: str) -> str:
 
 RACCOON_ORIGIN = "https://xiaohuanxiong.com"
 RACCOON_AUTH_BASE = RACCOON_ORIGIN + "/api/web/auth/v1"
+RACCOON_IAM_BASE = RACCOON_ORIGIN + "/api/iam/v1"
+RACCOON_WEB_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
+)
+
+
+def _raccoon_iam_headers(token: str = "") -> dict:
+    h = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "Accept-Language": "zh-Hans",
+        "Origin": RACCOON_ORIGIN,
+        "Referer": RACCOON_ORIGIN + "/login",
+        "User-Agent": RACCOON_WEB_UA,
+    }
+    if token:
+        h["Authorization"] = f"Bearer {token}"
+    return h
 
 
 def _raccoon_headers(token: str = "", org_code: str = "") -> dict:
@@ -408,29 +427,15 @@ def _format_raccoon_net_error(exc: Exception, has_proxy: bool = False) -> str:
     return f"连接商汤小浣熊接口失败（{type(exc).__name__}）"
 
 
-def start_raccoon_qr_login() -> dict:
-    code = uuid.uuid4().hex
-    query = urllib.parse.urlencode({"code": code, "appname": "商汤小浣熊官网"})
-    url = f"{RACCOON_ORIGIN}/login/mp?{query}"
-    return {
-        "ok": True,
-        "auth_mode": "qr",
-        "qrcode_code": code,
-        "qr_url": url,
-        "qr_data_uri": render_qr_data_uri(url),
-        "expires_in": 300,
-        "message": "请使用微信扫一扫下方二维码并确认登录「商汤小浣熊」",
-    }
-
-
-def poll_raccoon_qr_login(qrcode_code: str, proxy: str = "") -> dict:
+def start_raccoon_qr_login(proxy: str = "") -> dict:
+    """向商汤小浣熊新版统一认证接口申请扫码会话（服务端下发 qr-... 码，微信扫码可直接激活）。"""
     clean_proxy = str(proxy or "").strip()
     try:
         with _raccoon_session(clean_proxy) as sess:
             resp = sess.post(
-                RACCOON_AUTH_BASE + "/login_with_qrcode_code",
-                headers=_raccoon_headers(),
-                json={"qrcode_code": qrcode_code},
+                RACCOON_IAM_BASE + "/auth/mp/qrcode",
+                headers=_raccoon_iam_headers(),
+                json={},
                 timeout=15,
                 verify=False,
             )
@@ -441,6 +446,140 @@ def poll_raccoon_qr_login(qrcode_code: str, proxy: str = "") -> dict:
             if not isinstance(payload, dict):
                 payload = {}
     except Exception as exc:
+        return {
+            "ok": False,
+            "message": f"申请商汤小浣熊登录二维码失败：{_format_raccoon_net_error(exc, has_proxy=bool(clean_proxy))}",
+        }
+
+    if _is_raccoon_geo_blocked(resp, payload):
+        return {
+            "ok": False,
+            "blocked": True,
+            "message": _raccoon_geo_block_message("创建二维码"),
+        }
+    if resp.status_code >= 400:
+        err_msg = str(payload.get("message") or payload.get("msg") or f"HTTP {resp.status_code}").strip()
+        return {"ok": False, "message": f"商汤小浣熊建码接口返回异常（{err_msg}）"}
+
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    code = str(data.get("qrcode_code") or "").strip()
+    scan_path = str(data.get("scan_path") or "/login/mp").strip()
+    if not code or not scan_path.startswith("/") or scan_path.startswith("//"):
+        err_msg = str(payload.get("message") or payload.get("msg") or "响应缺少 qrcode_code").strip()
+        return {"ok": False, "message": f"商汤小浣熊未返回有效登录二维码（{err_msg}）"}
+
+    expires_in = int(data.get("expires_in") or 300)
+    query = urllib.parse.urlencode({
+        "code": code,
+        "appname": "商汤小浣熊",
+        "source": "platform",
+    })
+    url = f"{RACCOON_ORIGIN}{scan_path}?{query}"
+    return {
+        "ok": True,
+        "auth_mode": "qr",
+        "qr_protocol": "iam_v1",
+        "qrcode_code": code,
+        "qr_url": url,
+        "qr_data_uri": render_qr_data_uri(url),
+        "expires_in": max(60, min(expires_in, 1800)),
+        "message": "请使用微信扫一扫下方二维码并确认登录「商汤小浣熊」",
+    }
+
+
+def _confirm_raccoon_iam_session(sess: requests.Session, access_token: str) -> str:
+    """新版 IAM 扫码拿到令牌后自动触发 /api/web/auth/v1/iam/confirm 激活业务会话，并尝试读取组织身份。"""
+    org = ""
+    try:
+        sess.post(
+            RACCOON_AUTH_BASE + "/iam/confirm",
+            headers=_raccoon_iam_headers(token=access_token),
+            json={},
+            timeout=12,
+            verify=False,
+        )
+    except Exception:
+        pass
+    try:
+        r_info = sess.get(
+            RACCOON_AUTH_BASE + "/user_info",
+            headers=_raccoon_headers(token=access_token),
+            timeout=12,
+            verify=False,
+        )
+        info_pay = r_info.json() if r_info.content else {}
+        info_d = info_pay.get("data") if isinstance(info_pay.get("data"), dict) else info_pay
+        cand = str((info_d or {}).get("officeIdentity") or (info_d or {}).get("office_identity") or (info_d or {}).get("code_identity") or "").strip()
+        if cand and cand != "personal":
+            org = cand
+    except Exception:
+        pass
+    return org
+
+
+def poll_raccoon_qr_login(qrcode_code: str, proxy: str = "", protocol: str = "") -> dict:
+    clean_code = str(qrcode_code or "").strip()
+    clean_proxy = str(proxy or "").strip()
+    use_iam = (str(protocol or "").strip().lower() == "iam_v1") or clean_code.startswith("qr-")
+    endpoint = (RACCOON_IAM_BASE + "/auth/mp/qrcode/login") if use_iam else (RACCOON_AUTH_BASE + "/login_with_qrcode_code")
+    req_headers = _raccoon_iam_headers() if use_iam else _raccoon_headers()
+    try:
+        with _raccoon_session(clean_proxy) as sess:
+            resp = sess.post(
+                endpoint,
+                headers=req_headers,
+                json={"qrcode_code": clean_code},
+                timeout=15,
+                verify=False,
+            )
+            try:
+                payload = resp.json() if resp.content else {}
+            except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+
+            if _is_raccoon_geo_blocked(resp, payload):
+                return {
+                    "ok": False,
+                    "status": "error",
+                    "blocked": True,
+                    "message": _raccoon_geo_block_message("扫码轮询"),
+                }
+            if resp.status_code >= 400:
+                err_msg = str(payload.get("msg") or payload.get("message") or f"HTTP {resp.status_code}").strip()
+                return {
+                    "ok": False,
+                    "status": "error",
+                    "message": f"商汤小浣熊扫码状态查询失败（{err_msg}）",
+                }
+
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+            status = str(data.get("status") or "").strip().lower()
+            if status == "success" and data.get("access_token"):
+                at = str(data.get("access_token") or "").strip()
+                rt = str(data.get("refresh_token") or "").strip()
+                org = str(data.get("officeIdentity") or data.get("office_identity") or "").strip()
+                if org == "personal":
+                    org = ""
+                if use_iam:
+                    confirmed_org = _confirm_raccoon_iam_session(sess, at)
+                    if not org and confirmed_org:
+                        org = confirmed_org
+                return {
+                    "ok": True,
+                    "status": "done",
+                    "access_token": at,
+                    "refresh_token": rt,
+                    "office_identity": org,
+                    "message": "微信扫码确认成功",
+                }
+            if status == "canceled":
+                return {"ok": True, "status": "expired", "message": "二维码已过期或已取消，请重新生成二维码"}
+            if status == "logging":
+                return {"ok": True, "status": "logging", "message": "已扫码，请在微信客户端点击确认登录"}
+            return {"ok": True, "status": "pending", "message": "等待微信扫码..."}
+    except Exception as exc:
         if isinstance(exc, requests.exceptions.ProxyError) or (clean_proxy and isinstance(exc, requests.ConnectionError)):
             return {
                 "ok": False,
@@ -448,41 +587,6 @@ def poll_raccoon_qr_login(qrcode_code: str, proxy: str = "") -> dict:
                 "message": _format_raccoon_net_error(exc, has_proxy=bool(clean_proxy)),
             }
         return {"ok": True, "status": "pending", "message": f"等待微信扫码确认（网络重试中：{type(exc).__name__}）"}
-
-    if _is_raccoon_geo_blocked(resp, payload):
-        return {
-            "ok": False,
-            "status": "error",
-            "blocked": True,
-            "message": _raccoon_geo_block_message("扫码轮询"),
-        }
-    if resp.status_code >= 400:
-        err_msg = str(payload.get("msg") or payload.get("message") or f"HTTP {resp.status_code}").strip()
-        return {
-            "ok": False,
-            "status": "error",
-            "message": f"商汤小浣熊扫码状态查询失败（{err_msg}）",
-        }
-
-    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-    status = str(data.get("status") or "").strip().lower()
-    if status == "success" and data.get("access_token"):
-        org = str(data.get("officeIdentity") or data.get("office_identity") or "").strip()
-        if org == "personal":
-            org = ""
-        return {
-            "ok": True,
-            "status": "done",
-            "access_token": str(data.get("access_token") or "").strip(),
-            "refresh_token": str(data.get("refresh_token") or "").strip(),
-            "office_identity": org,
-            "message": "微信扫码确认成功",
-        }
-    if status == "canceled":
-        return {"ok": True, "status": "expired", "message": "二维码已过期或已取消，请重新生成二维码"}
-    if status == "logging":
-        return {"ok": True, "status": "logging", "message": "已扫码，请在微信客户端点击确认登录"}
-    return {"ok": True, "status": "pending", "message": "等待微信扫码..."}
 
 
 def start_raccoon_web_login() -> dict:
