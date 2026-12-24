@@ -596,6 +596,7 @@
     tab: "overview",
     overview: null,
     config: null,
+    privacyMode: false,
     network: null,
     networkRouteFilter: "all",
     networkProfileProbes: {},
@@ -832,6 +833,77 @@
       saved = localStorage.getItem("wb_panel_theme") || "dark";
     } catch (_) {}
     applyTheme(saved);
+  }
+
+  // ---------------- 全局隐私模式（隐藏全站账号、邮箱、手机号与备注） ----------------
+
+  function isPrivacyOn() {
+    return Boolean(state.privacyMode);
+  }
+
+  function maskPrivacyText(text, placeholder) {
+    if (!state.privacyMode) return String(text == null ? "" : text);
+    return placeholder || "账号已隐藏";
+  }
+
+  function maskPrivacyTarget(targetText) {
+    const raw = String(targetText || "");
+    if (!state.privacyMode) return raw;
+    if (!raw || raw.indexOf("全部") !== -1 || raw === "单账号") return raw;
+    return "指定账号（已隐藏）";
+  }
+
+  function maskPrivacyAccountSlot(idx, fallbackLabel) {
+    if (!state.privacyMode) return String(fallbackLabel || "");
+    return "隐私账号 #" + String(Number(idx) + 1);
+  }
+
+  function applyPrivacyMode(enabled, rerender) {
+    const on = Boolean(enabled);
+    state.privacyMode = on;
+    document.documentElement.setAttribute("data-privacy", on ? "1" : "0");
+    try {
+      localStorage.setItem("wb_panel_privacy", on ? "1" : "0");
+    } catch (_) {}
+    const btn = $("btn-privacy-toggle");
+    const lbl = $("privacy-toggle-text");
+    if (btn) {
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.title = on
+        ? "隐私模式已开启：全站账号已隐藏，点击恢复显示（快捷键 P）"
+        : "开启后隐藏全站账号、邮箱、手机号与备注（快捷键 P）";
+    }
+    if (lbl) lbl.textContent = on ? "隐私已开" : "隐私模式";
+
+    if (rerender) {
+      if (state.overview) {
+        renderExpiryAlertBanner(state.overview.accounts || [], state.overview.intl_accounts || []);
+        renderOverviewAccounts(getEditionAccounts(state.overviewEdition), state.overviewEdition);
+        renderOverviewRuns(state.overview.recent_runs || []);
+        renderAccountsManage(getEditionAccounts(state.accountEdition), state.accountEdition);
+      }
+      if (state.tab === "logs") {
+        loadRunsList(true).catch(() => {});
+      }
+      if (state.tab === "network" && state.network) {
+        renderNetworkView();
+      }
+    }
+  }
+
+  function togglePrivacyMode() {
+    const next = !state.privacyMode;
+    applyPrivacyMode(next, true);
+    showToast(next ? "已开启隐私模式：全站账号信息已隐藏" : "已关闭隐私模式：账号信息已恢复显示");
+  }
+
+  function initPrivacyMode() {
+    let saved = false;
+    try {
+      saved = localStorage.getItem("wb_panel_privacy") === "1";
+    } catch (_) {}
+    applyPrivacyMode(saved, false);
   }
 
   // ---------------- 弹窗与键盘焦点管理 ----------------
@@ -2432,9 +2504,10 @@
     if (expiringList.length) titleParts.push(expiringList.length + " 个账号令牌即将到期");
     $("expiry-banner-title").textContent = "凭据健康预警：" + titleParts.join("，");
 
-    const sampleNames = expiredList.concat(expiringList).slice(0, 4).map((a) => {
+    const sampleNames = expiredList.concat(expiringList).slice(0, 4).map((a, idx) => {
       const edPrefix = a._ed === "intl" ? "[国际] " : "";
-      const baseName = a._ed === "intl" ? (a.display_name || a.masked_uid) : (a.remark ? (a.masked_phone + "（" + a.remark + "）") : a.masked_phone);
+      const rawName = a._ed === "intl" ? (a.display_name || a.masked_uid) : (a.remark ? (a.masked_phone + "（" + a.remark + "）") : a.masked_phone);
+      const baseName = isPrivacyOn() ? maskPrivacyAccountSlot(idx, rawName) : rawName;
       const label = edPrefix + baseName;
       if (a.health === "expired") return label + "已失效";
       const rtDays = a.rt_meta && a.rt_meta.days_left != null ? Number(a.rt_meta.days_left) : null;
@@ -2705,8 +2778,10 @@
     }
     const modes = EDITION_MODE_OPTIONS[pid] || [["full", "立即签到"]];
     const secondMode = modes[1] || null;
-    grid.innerHTML = filtered.map((acc) => {
+    grid.innerHTML = filtered.map((acc, idx) => {
       const hCls = HEALTH_BADGE[acc.health] || "badge-ok";
+      const shownName = maskPrivacyAccountSlot(idx, acc.display_name || acc.id);
+      const shownCredSub = isPrivacyOn() ? (meta.domain || "隐私模式已隐藏") : (acc.cred_summary || meta.domain || "");
       const creditsHtml = acc.last_credits != null
         ? ('<strong>' + escapeHtml(formatNumber(acc.last_credits)) + '</strong><span class="credit-unit">积分/额度</span>')
         : '<span class="muted">等待首次同步</span>';
@@ -2721,9 +2796,9 @@
         '    <div class="account-id-block">' +
         '      <div class="phone-avatar"><span class="plat-dot is-' + escapeHtml(pid) + '"></span></div>' +
         '      <div class="account-id-copy">' +
-        '        <div class="account-phone-row"><strong class="account-phone">' + escapeHtml(acc.display_name || acc.id) + "</strong>" +
+        '        <div class="account-phone-row"><strong class="account-phone' + (isPrivacyOn() ? " privacy-masked" : "") + '">' + escapeHtml(shownName) + "</strong>" +
         '          <span class="badge ' + hCls + '">' + escapeHtml(acc.health_label) + "</span></div>" +
-        '        <div class="account-remark muted">' + escapeHtml(acc.cred_summary || meta.domain || "") + "</div>" +
+        '        <div class="account-remark muted">' + escapeHtml(shownCredSub) + "</div>" +
         "      </div>" +
         "    </div>" +
         "  </div>" +
@@ -2827,7 +2902,7 @@
     }
 
     grid.innerHTML = filtered
-      .map((acc) => {
+      .map((acc, idx) => {
         const sm = acc.last_summary || {};
         const badgeCls = HEALTH_BADGE[acc.health] || "badge-muted";
         const hasNum = sm.credits_num != null && Number.isFinite(Number(sm.credits_num));
@@ -2839,8 +2914,9 @@
           (isIntl ? " is-intl-card" : "");
 
         if (isIntl) {
-          const dispName = acc.display_name || acc.masked_uid || "国际账号";
-          const avatarTxt = dispName.slice(0, 2).toUpperCase();
+          const rawDispName = acc.display_name || acc.masked_uid || "国际账号";
+          const dispName = isPrivacyOn() ? ("国际账号 #" + (idx + 1)) : rawDispName;
+          const avatarTxt = isPrivacyOn() ? ("#" + (idx + 1)) : rawDispName.slice(0, 2).toUpperCase();
           const aStreak = sm.checkin_streak != null && sm.checkin_streak !== "?" ? "连登 " + sm.checkin_streak + " 天" : "连登 --";
           const todayChip = sm.report_ok === true
             ? "活跃已上报"
@@ -2849,7 +2925,8 @@
             ? "保活正常"
             : (sm.web_ok === true ? "网页已点亮" : (sm.checkin_note ? sm.checkin_note.slice(0, 14) : "国际版"));
           const levelVal = sm.level && sm.level !== "?" ? "Lv." + sm.level : "国际版";
-          const subLine = acc.masked_uid + (acc.nickname && acc.remark && acc.nickname !== acc.remark ? (" · " + acc.nickname) : "");
+          const rawSubLine = acc.masked_uid + (acc.nickname && acc.remark && acc.nickname !== acc.remark ? (" · " + acc.nickname) : "");
+          const subLine = isPrivacyOn() ? "隐私模式已隐藏标识" : rawSubLine;
           const isExpired = acc.health === "expired";
           const intlFootBtns = isExpired
             ? '      <button type="button" class="btn btn-xs btn-relogin-intl" data-acc-relogin="' + escapeHtml(acc.id) + '" data-acc-edition="intl">重新授权</button>' +
@@ -2864,7 +2941,7 @@
             '    <div class="account-identity">' +
             '      <div class="account-avatar is-intl-avatar ' + escapeHtml(acc.health) + '">' + escapeHtml(avatarTxt) + "</div>" +
             '      <div class="account-identity-body">' +
-            '        <div class="account-phone" title="' + escapeHtml(dispName) + '">' + escapeHtml(dispName) + "</div>" +
+            '        <div class="account-phone' + (isPrivacyOn() ? " privacy-masked" : "") + '" title="' + escapeHtml(dispName) + '">' + escapeHtml(dispName) + "</div>" +
             '        <div class="account-remark" title="' + escapeHtml(subLine) + '">' +
             UI_ICONS.globe +
             '          <span>' + escapeHtml(subLine) + "</span>" +
@@ -2899,7 +2976,9 @@
           );
         }
 
-        const avatarTxt = (acc.masked_phone || "??").slice(-2);
+        const cnPhoneShown = isPrivacyOn() ? ("国内账号 #" + (idx + 1)) : acc.masked_phone;
+        const cnRemarkShown = isPrivacyOn() ? "隐私模式已隐藏" : (acc.remark || "未设备注");
+        const avatarTxt = isPrivacyOn() ? ("#" + (idx + 1)) : (acc.masked_phone || "??").slice(-2);
         const levelVal = sm.level && sm.level !== "?" ? "Lv." + sm.level : "等级待查";
         const cStreak = sm.checkin_streak != null && sm.checkin_streak !== "?" ? "连签 " + sm.checkin_streak + " 天" : "连签 --";
         const aStreak = sm.active_streak != null && sm.active_streak !== "?" ? "活跃 " + sm.active_streak + " 天" : "活跃 --";
@@ -2920,10 +2999,10 @@
           '    <div class="account-identity">' +
           '      <div class="account-avatar ' + escapeHtml(acc.health) + '">' + escapeHtml(avatarTxt) + "</div>" +
           '      <div class="account-identity-body">' +
-          '        <div class="account-phone">' + escapeHtml(acc.masked_phone) + "</div>" +
-          '        <div class="account-remark" title="' + escapeHtml(acc.remark || "未设备注") + '">' +
+          '        <div class="account-phone' + (isPrivacyOn() ? " privacy-masked" : "") + '">' + escapeHtml(cnPhoneShown) + "</div>" +
+          '        <div class="account-remark" title="' + escapeHtml(cnRemarkShown) + '">' +
           UI_ICONS.tag +
-          '          <span>' + escapeHtml(acc.remark || "未设备注") + "</span>" +
+          '          <span>' + escapeHtml(cnRemarkShown) + "</span>" +
           "        </div>" +
           "      </div>" +
           "    </div>" +
@@ -2974,7 +3053,7 @@
           "<td>" + escapeHtml(r.started_at) + "</td>" +
           "<td>" + escapeHtml(TRIGGER_LABEL[r.trigger_type] || r.trigger_type) + "</td>" +
           "<td>" + escapeHtml(MODE_LABEL[r.mode] || r.mode) + "</td>" +
-          "<td>" + escapeHtml(r.target_masked) + "</td>" +
+          "<td>" + escapeHtml(maskPrivacyTarget(r.target_masked)) + "</td>" +
           '<td><span class="badge ' + sm[1] + '">' + escapeHtml(sm[0]) + "</span> " +
           '<span class="muted">(' + escapeHtml(r.ok_accounts) + "/" + escapeHtml(r.total_accounts) + ")</span></td>" +
           "<td>" + escapeHtml(formatDuration(r.duration_sec)) + "</td>" +
@@ -3847,9 +3926,11 @@
     const modes = EDITION_MODE_OPTIONS[pid] || [["full", "立即签到"]];
     const secondMode = modes[1] || null;
 
-    wrap.innerHTML = filtered.map((acc) => {
+    wrap.innerHTML = filtered.map((acc, idx) => {
       const checked = selSet.has(acc.id);
       const hCls = HEALTH_BADGE[acc.health] || "badge-ok";
+      const shownName = maskPrivacyAccountSlot(idx, acc.display_name || acc.id);
+      const shownCredSummary = isPrivacyOn() ? "隐私模式已隐藏标识" : (acc.cred_summary || "");
       const creditsText = acc.last_credits != null ? (formatNumber(acc.last_credits) + " 积分/额度") : "等待首次同步";
       const badges = (acc.meta_badges || []).map((b) => '<span class="plat-meta-pill">' + escapeHtml(b) + "</span>").join("");
       const manualHtml = acc.needs_manual_action && acc.manual_action_url
@@ -3860,11 +3941,11 @@
         '<div class="account-manage-row' + (acc.health === "expired" ? " is-danger" : "") + '">' +
         '  <div class="acc-row-head">' +
         '    <div class="acc-row-identity">' +
-        '      <input type="checkbox" class="acc-select-check" data-acc-select="' + escapeHtml(acc.id) + '"' + (checked ? " checked" : "") + ' aria-label="勾选账号 ' + escapeHtml(acc.display_name) + '">' +
+        '      <input type="checkbox" class="acc-select-check" data-acc-select="' + escapeHtml(acc.id) + '"' + (checked ? " checked" : "") + ' aria-label="勾选账号 ' + escapeHtml(shownName) + '">' +
         '      <div class="phone-avatar"><span class="plat-dot is-' + escapeHtml(pid) + '"></span></div>' +
         '      <div class="acc-id-stack">' +
         '        <div class="acc-id-line">' +
-        '          <strong class="account-phone">' + escapeHtml(acc.display_name || acc.id) + "</strong>" +
+        '          <strong class="account-phone' + (isPrivacyOn() ? " privacy-masked" : "") + '">' + escapeHtml(shownName) + "</strong>" +
         '          <span class="badge ' + hCls + '">' + escapeHtml(acc.health_label) + "</span>" +
         '          <span class="credit-pill">' + escapeHtml(creditsText) + "</span>" +
         (acc.last_streak ? ('<span class="plat-meta-pill">' + escapeHtml(acc.last_streak) + "</span>") : "") +
@@ -3879,14 +3960,14 @@
         '      <button type="button" class="btn btn-xs btn-primary" data-acc-run="full" data-acc-id="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">' + escapeHtml(modes[0][1]) + "</button>" +
         (secondMode ? ('<button type="button" class="btn btn-xs btn-secondary" data-acc-run="' + escapeHtml(secondMode[0]) + '" data-acc-id="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">' + escapeHtml(secondMode[1]) + "</button>") : "") +
         (meta.supportsSingleRefresh ? ('<button type="button" class="btn btn-xs btn-secondary" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">立即续期</button>') : "") +
-        '      <button type="button" class="btn btn-xs btn-ghost" data-acc-remark="' + escapeHtml(acc.id) + '" data-acc-masked="' + escapeHtml(acc.display_name) + '" data-cur-remark="' + escapeHtml(acc.remark || "") + '" data-acc-edition="' + escapeHtml(pid) + '">改备注</button>' +
+        '      <button type="button" class="btn btn-xs btn-ghost" data-acc-remark="' + escapeHtml(acc.id) + '" data-acc-masked="' + escapeHtml(shownName) + '" data-cur-remark="' + escapeHtml(acc.remark || "") + '" data-acc-edition="' + escapeHtml(pid) + '">改备注</button>' +
         '      <button type="button" class="btn btn-xs btn-ghost" data-acc-toggle="' + escapeHtml(acc.id) + '" data-cur-enabled="' + (acc.enabled ? "1" : "0") + '" data-acc-edition="' + escapeHtml(pid) + '">' + (acc.enabled ? "暂停" : "启用") + "</button>" +
-        '      <button type="button" class="btn btn-xs btn-danger" data-acc-delete="' + escapeHtml(acc.id) + '" data-acc-masked="' + escapeHtml(acc.display_name) + '" data-acc-edition="' + escapeHtml(pid) + '">删除</button>' +
+        '      <button type="button" class="btn btn-xs btn-danger" data-acc-delete="' + escapeHtml(acc.id) + '" data-acc-masked="' + escapeHtml(shownName) + '" data-acc-edition="' + escapeHtml(pid) + '">删除</button>' +
         "    </div>" +
         "  </div>" +
         manualHtml +
         '  <div class="acc-status-tail muted">' +
-        "    <span>" + escapeHtml(acc.cred_summary || "") + "</span>" +
+        "    <span>" + escapeHtml(shownCredSummary) + "</span>" +
         "    <span> · " + escapeHtml(acc.last_run_message || "尚无执行记录") + "</span>" +
         (acc.last_run_at ? ("<span>（" + escapeHtml(acc.last_run_at) + "）</span>") : "") +
         "  </div>" +
@@ -4036,14 +4117,17 @@
     };
 
     wrap.innerHTML = filtered
-      .map((acc) => {
+      .map((acc, idx) => {
         const idStr = String(acc.id);
         const isSelected = selSet.has(idStr);
         const checked = isSelected ? " checked" : "";
         const badgeCls = HEALTH_BADGE[acc.health] || "badge-muted";
         const iss = (acc.at_meta && acc.at_meta.iss) || (isIntl ? "https://www.workbuddy.ai" : "未知签发域");
-        const primaryTitle = isIntl ? (acc.display_name || acc.masked_uid) : acc.masked_phone;
-        const avatarTxt = isIntl ? primaryTitle.slice(0, 2).toUpperCase() : (acc.masked_phone || "??").slice(-2);
+        const rawPrimaryTitle = isIntl ? (acc.display_name || acc.masked_uid) : acc.masked_phone;
+        const primaryTitle = isPrivacyOn() ? ((isIntl ? "国际账号 #" : "国内账号 #") + (idx + 1)) : rawPrimaryTitle;
+        const avatarTxt = isPrivacyOn()
+          ? ("#" + (idx + 1))
+          : (isIntl ? rawPrimaryTitle.slice(0, 2).toUpperCase() : (acc.masked_phone || "??").slice(-2));
         const sm = acc.last_summary || {};
         const hasCredits = sm.credits_num != null && Number.isFinite(Number(sm.credits_num));
         const levelSuffix = sm.level && sm.level !== "?" ? (" · Lv." + sm.level) : "";
@@ -4053,11 +4137,13 @@
         const remarkLabel = isIntl
           ? (acc.remark || (acc.nickname ? ("昵称：" + acc.nickname) : ""))
           : acc.remark;
-        const remarkChipHtml = remarkLabel
-          ? '<span class="remark-chip" title="' + escapeHtml(remarkLabel) + '">' + UI_ICONS.tag + "<span>" + escapeHtml(remarkLabel) + "</span></span>"
-          : '<span class="acc-remark-muted">未设备注</span>';
+        const remarkChipHtml = isPrivacyOn()
+          ? '<span class="acc-remark-muted">隐私已隐藏</span>'
+          : (remarkLabel
+            ? '<span class="remark-chip" title="' + escapeHtml(remarkLabel) + '">' + UI_ICONS.tag + "<span>" + escapeHtml(remarkLabel) + "</span></span>"
+            : '<span class="acc-remark-muted">未设备注</span>');
         const uidChipHtml = isIntl
-          ? '<span class="remark-chip" title="脱敏国际版标识">' + UI_ICONS.globe + "<span>" + escapeHtml(acc.masked_uid) + "</span></span>"
+          ? '<span class="remark-chip" title="脱敏国际版标识">' + UI_ICONS.globe + "<span>" + escapeHtml(isPrivacyOn() ? "UID 已隐藏" : acc.masked_uid) + "</span></span>"
           : "";
 
         const streakBadges = [];
@@ -5048,7 +5134,7 @@
           '  <div class="run-item-top"><strong>' + renderEditionBadge(r.edition) + "#" + safeId + " · " + escapeHtml(MODE_LABEL[r.mode] || r.mode) + "</strong>" +
           '  <span class="badge ' + sm[1] + '">' + escapeHtml(sm[0]) + "</span></div>" +
           '  <div class="account-meta-line">' + escapeHtml(r.started_at) + " · " + escapeHtml(TRIGGER_LABEL[r.trigger_type] || r.trigger_type) + "</div>" +
-          '  <div class="account-meta-line">' + escapeHtml(r.target_masked) + " · 成功 " + escapeHtml(r.ok_accounts) + "/" + escapeHtml(r.total_accounts) + " · " + escapeHtml(formatDuration(r.duration_sec)) + "</div>" +
+          '  <div class="account-meta-line">' + escapeHtml(maskPrivacyTarget(r.target_masked)) + " · 成功 " + escapeHtml(r.ok_accounts) + "/" + escapeHtml(r.total_accounts) + " · " + escapeHtml(formatDuration(r.duration_sec)) + "</div>" +
           "</button>"
         );
       })
@@ -5757,6 +5843,7 @@
       };
     });
 
+    if ($("btn-privacy-toggle")) $("btn-privacy-toggle").onclick = togglePrivacyMode;
     $("btn-refresh-view").onclick = () => switchTab(state.tab);
     $("btn-banner-stop").onclick = () => stopActiveRun($("btn-banner-stop"));
     $("btn-log-stop").onclick = () => stopActiveRun($("btn-log-stop"));
@@ -6456,6 +6543,8 @@
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || ev.ctrlKey || ev.metaKey || ev.altKey) return;
       if (ev.key >= "1" && ev.key <= "6") {
         switchTab(TAB_ORDER[Number(ev.key) - 1]);
+      } else if (ev.key === "p" || ev.key === "P") {
+        togglePrivacyMode();
       } else if (ev.key === "r" || ev.key === "R") {
         switchTab(state.tab);
         showToast("已刷新当前视图");
@@ -7606,6 +7695,7 @@
 
   async function boot() {
     initTheme();
+    initPrivacyMode();
     renderTaskAliasCheatSheet();
     bindEvents();
     try {

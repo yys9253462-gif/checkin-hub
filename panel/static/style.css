@@ -5487,6 +5487,26 @@ textarea {
   color: var(--muted);
 }
 
+/* ══════════════════ 隐私模式开关与防泄露态 ══════════════════ */
+.privacy-toggle-btn .ico-priv-closed {
+  display: none;
+}
+.privacy-toggle-btn.is-active {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.privacy-toggle-btn.is-active .ico-priv-open {
+  display: none;
+}
+.privacy-toggle-btn.is-active .ico-priv-closed {
+  display: inline-block;
+}
+[data-privacy="1"] .privacy-masked {
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
 /* ══════════════════ 网络与代理中心 ══════════════════ */
 .net-kpi-grid {
   display: grid;
