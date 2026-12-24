@@ -1979,6 +1979,10 @@ class PanelStore:
         if not self.intl_vault_path.exists():
             _atomic_write_json(self.intl_vault_path, {}, 0o600)
 
+        # 多平台物理隔离保险库（6 个新增平台均置于 data/platforms/<pid>/，不触碰原有双区文件）
+        from .platforms import PlatformVaultStore
+        self.platforms = PlatformVaultStore(self.data_dir, self._lock)
+
     @contextlib.contextmanager
     def _connect(self):
         """以受控上下文打开 SQLite 连接，退出时必然提交或回滚并显式关闭连接。"""
@@ -2094,13 +2098,14 @@ class PanelStore:
                 "configured": bool(val),
                 "preview": mask_secret_preview(val),
             }
+        from .platforms import ALL_PLATFORM_IDS
         sched_raw = cfg.get("scheduler") or {}
         sched_items = []
         for s_item in (sched_raw.get("schedules") or []):
             if isinstance(s_item, dict):
                 normalized_s = dict(s_item)
-                if normalized_s.get("edition") not in ("cn", "intl"):
-                    normalized_s["edition"] = "cn"
+                raw_ed = str(normalized_s.get("edition") or "cn").strip().lower()
+                normalized_s["edition"] = raw_ed if raw_ed in ALL_PLATFORM_IDS else "cn"
                 sched_items.append(normalized_s)
 
         intl_raw = cfg.get("intl_options") or {}
@@ -2124,19 +2129,16 @@ class PanelStore:
         }
 
     def update_scheduler_config(self, enabled: bool, schedules: list) -> dict:
-        """校验并更新定时计划列表（支持国内版 cn 与国际版 intl 双区调度）。"""
+        """校验并更新定时计划列表（支持全部 8 个已注册平台调度）。"""
+        from .platforms import ALL_PLATFORM_IDS, PLATFORM_REGISTRY, get_platform_valid_modes
         time_re = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
-        valid_modes_by_edition = {
-            "cn": {"full", "query", "refresh", "sign_retry"},
-            "intl": {"full", "query", "refresh", "report_only"},
-        }
         cleaned = []
         seen_ids = set()
         enabled_times = set()
         if not isinstance(schedules, list):
             raise ValueError("定时计划列表格式不正确")
-        if len(schedules) > 24:
-            raise ValueError("最多支持配置 24 条定时计划")
+        if len(schedules) > 48:
+            raise ValueError("最多支持配置 48 条定时计划")
         for idx, item in enumerate(schedules):
             if not isinstance(item, dict):
                 raise ValueError(f"第 {idx + 1} 条计划格式错误")
@@ -2144,11 +2146,12 @@ class PanelStore:
             if not time_re.match(t_str):
                 raise ValueError(f"第 {idx + 1} 条时间格式无效（应为 24 小时制 HH:MM）：{t_str}")
             edition = str(item.get("edition") or "cn").strip().lower()
-            if edition not in ("cn", "intl"):
-                raise ValueError(f"不支持的版区标识：{edition}")
+            if edition not in ALL_PLATFORM_IDS:
+                raise ValueError(f"不支持的平台或版区标识：{edition}")
             mode = str(item.get("mode") or "full").strip()
-            if mode not in valid_modes_by_edition[edition]:
-                raise ValueError(f"版区「{'国际版' if edition == 'intl' else '国内版'}」不支持的执行模式：{mode}")
+            if mode not in get_platform_valid_modes(edition):
+                p_name = PLATFORM_REGISTRY[edition]["name"]
+                raise ValueError(f"平台「{p_name}」不支持的执行模式：{mode}")
             sid = CONTROL_CHAR_RE.sub("", str(item.get("id") or "").strip())[:48] or f"sch-{secrets.token_hex(4)}"
             if sid in seen_ids:
                 sid = f"{sid}-{idx}"
@@ -3357,7 +3360,9 @@ class PanelStore:
         edition: str = "cn",
     ) -> int:
         """创建一条新的运行记录并返回记录编号。"""
-        ed = "intl" if str(edition or "").strip().lower() == "intl" else "cn"
+        from .platforms import ALL_PLATFORM_IDS
+        raw_ed = str(edition or "cn").strip().lower()
+        ed = raw_ed if raw_ed in ALL_PLATFORM_IDS else "cn"
         with self._lock:
             with self._connect() as conn:
                 cur = conn.execute(
@@ -3435,11 +3440,12 @@ class PanelStore:
                 return int(cur.rowcount)
 
     def list_runs(self, limit: int = 30, edition: str = "") -> list:
-        """查询最近运行记录列表（不含大段日志正文，支持按 cn/intl 版区筛选）。"""
+        """查询最近运行记录列表（不含大段日志正文，支持按任意已注册平台筛选）。"""
+        from .platforms import ALL_PLATFORM_IDS
         limit = max(1, min(int(limit), 200))
         ed_filter = str(edition or "").strip().lower()
         with self._connect() as conn:
-            if ed_filter in ("cn", "intl"):
+            if ed_filter in ALL_PLATFORM_IDS:
                 rows = conn.execute(
                     """
                     SELECT id, edition, trigger_type, mode, target_account, status,
@@ -3464,17 +3470,32 @@ class PanelStore:
                     """,
                     (limit,),
                 ).fetchall()
+        from .platforms import PLATFORM_REGISTRY
         out = []
         for row in rows:
             item = dict(row)
             ed = item.get("edition") or "cn"
             item["edition"] = ed
             if item["target_account"]:
-                item["target_masked"] = (
-                    mask_intl_uid(item["target_account"]) if ed == "intl" else mask_phone(item["target_account"])
-                )
+                if ed == "intl":
+                    item["target_masked"] = mask_intl_uid(item["target_account"])
+                elif ed == "cn":
+                    item["target_masked"] = mask_phone(item["target_account"])
+                else:
+                    ent = self.platforms.load_vault(ed).get(item["target_account"]) if ed in PLATFORM_REGISTRY else None
+                    item["target_masked"] = (
+                        str(ent.get("remark") or ent.get("label") or item["target_account"])
+                        if isinstance(ent, dict)
+                        else str(item["target_account"])
+                    )
             else:
-                item["target_masked"] = "全部启用国际号" if ed == "intl" else "全部启用账号"
+                if ed == "intl":
+                    item["target_masked"] = "全部启用国际号"
+                elif ed == "cn":
+                    item["target_masked"] = "全部启用账号"
+                else:
+                    p_short = (PLATFORM_REGISTRY.get(ed) or {}).get("short_name", ed)
+                    item["target_masked"] = f"全部启用 {p_short} 账号"
             try:
                 item["summary"] = json.loads(item.pop("summary_json") or "{}")
             except Exception:
@@ -3484,6 +3505,7 @@ class PanelStore:
 
     def get_run_detail(self, run_id: int):
         """查询单条运行记录详情（包含完整脱敏日志）。"""
+        from .platforms import PLATFORM_REGISTRY
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM runs WHERE id=?", (int(run_id),)).fetchone()
         if not row:
@@ -3492,11 +3514,25 @@ class PanelStore:
         ed = item.get("edition") or "cn"
         item["edition"] = ed
         if item["target_account"]:
-            item["target_masked"] = (
-                mask_intl_uid(item["target_account"]) if ed == "intl" else mask_phone(item["target_account"])
-            )
+            if ed == "intl":
+                item["target_masked"] = mask_intl_uid(item["target_account"])
+            elif ed == "cn":
+                item["target_masked"] = mask_phone(item["target_account"])
+            else:
+                ent = self.platforms.load_vault(ed).get(item["target_account"]) if ed in PLATFORM_REGISTRY else None
+                item["target_masked"] = (
+                    str(ent.get("remark") or ent.get("label") or item["target_account"])
+                    if isinstance(ent, dict)
+                    else str(item["target_account"])
+                )
         else:
-            item["target_masked"] = "全部启用国际号" if ed == "intl" else "全部启用账号"
+            if ed == "intl":
+                item["target_masked"] = "全部启用国际号"
+            elif ed == "cn":
+                item["target_masked"] = "全部启用账号"
+            else:
+                p_short = (PLATFORM_REGISTRY.get(ed) or {}).get("short_name", ed)
+                item["target_masked"] = f"全部启用 {p_short} 账号"
         try:
             item["summary"] = json.loads(item.pop("summary_json") or "{}")
         except Exception:

@@ -23,6 +23,31 @@ from .intl_login_client import (
     start_intl_device_login,
 )
 from .login_client import login_with_sms, send_sms_code, verify_and_refresh_token
+from .platform_auth import (
+    exchange_raccoon_web_callback,
+    poll_minimax_device_login,
+    poll_qoder_device_login,
+    poll_raccoon_qr_login,
+    refresh_minimax_credential,
+    refresh_qoder_credential,
+    refresh_raccoon_credential,
+    start_minimax_device_login,
+    start_qoder_device_login,
+    start_raccoon_qr_login,
+    start_raccoon_web_login,
+)
+from .platforms import (
+    ALL_PLATFORM_IDS,
+    GENERIC_PLATFORM_IDS,
+    PLATFORM_ORDER,
+    PLATFORM_REGISTRY,
+    UPSTREAM_ENGINE_GROUPS,
+    _normalize_platform_entry,
+    export_platform_credentials,
+    get_platform_export_formats,
+    is_generic_platform,
+    parse_platform_import_payload,
+)
 from .runner import RunManager, send_direct_test_notification
 from .scheduler import ScheduleManager
 from .version_checker import VersionCheckManager
@@ -140,6 +165,54 @@ class PanelApp:
         self.trusted_proxies = _load_trusted_proxies()
         self._intl_oauth_lock = threading.Lock()
         self._intl_oauth_states = {}
+        self._platform_auth_lock = threading.Lock()
+        self._platform_auth_sessions = {}
+
+    def register_platform_auth_session(self, auth_id: str, payload: dict) -> None:
+        now_m = time.monotonic()
+        with self._platform_auth_lock:
+            expired = [k for k, v in self._platform_auth_sessions.items() if now_m - v.get("_ts", 0) > 660.0]
+            for k in expired:
+                self._platform_auth_sessions.pop(k, None)
+            item = dict(payload or {})
+            item["_ts"] = now_m
+            self._platform_auth_sessions[auth_id] = item
+
+    def get_platform_auth_session(self, auth_id: str):
+        now_m = time.monotonic()
+        with self._platform_auth_lock:
+            item = self._platform_auth_sessions.get(auth_id)
+            if not item:
+                return None
+            if now_m - item.get("_ts", 0) > 660.0:
+                self._platform_auth_sessions.pop(auth_id, None)
+                return None
+            return dict(item)
+
+    def consume_platform_auth_session(self, auth_id: str) -> None:
+        with self._platform_auth_lock:
+            self._platform_auth_sessions.pop(auth_id, None)
+
+    def build_platforms_overview(self, cn_stats: dict = None, intl_stats: dict = None) -> list:
+        """构建全部 8 大平台的统一元信息与统计汇总清单。"""
+        engines_map = {e["id"]: e for e in self.runner.get_all_engines_info()}
+        result = []
+        for pid in PLATFORM_ORDER:
+            meta = dict(PLATFORM_REGISTRY[pid])
+            if pid == "cn":
+                st = cn_stats or {"total_accounts": len(self.store.list_accounts_public())}
+            elif pid == "intl":
+                st = intl_stats or {"total_accounts": len(self.store.list_intl_accounts_public())}
+            else:
+                st = self.store.platforms.calc_platform_stats(pid)
+            eng = engines_map.get(meta["engine_group"], {})
+            meta["stats"] = st
+            meta["engine"] = eng
+            if is_generic_platform(pid):
+                meta["export_formats"] = get_platform_export_formats(pid)
+                meta["options"] = self.store.platforms.get_public_options(pid)
+            result.append(meta)
+        return result
 
     def register_intl_oauth_state(self, state_token: str) -> None:
         now_m = time.monotonic()
@@ -471,6 +544,9 @@ def make_handler(app: PanelApp):
                 pub_cfg = app.store.get_public_config()
                 sch_info = app.scheduler.get_next_run_info()
                 sch_info["schedules"] = (pub_cfg.get("scheduler") or {}).get("schedules") or []
+                cn_stats = _calc_stats(accounts)
+                intl_stats = _calc_stats(intl_accounts)
+                platforms_overview = app.build_platforms_overview(cn_stats=cn_stats, intl_stats=intl_stats)
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -479,10 +555,12 @@ def make_handler(app: PanelApp):
                         "uptime_sec": app.uptime_seconds(),
                         "rss_mb": _read_process_rss_mb(),
                         "disk_usage_kb": app.store.get_disk_usage_kb(),
-                        "stats": _calc_stats(accounts),
-                        "intl_stats": _calc_stats(intl_accounts),
+                        "stats": cn_stats,
+                        "intl_stats": intl_stats,
                         "accounts": accounts,
                         "intl_accounts": intl_accounts,
+                        "platforms": platforms_overview,
+                        "engines": app.runner.get_all_engines_info(),
                         "active_run": app.runner.get_active_state(),
                         "scheduler": sch_info,
                         "recent_runs": runs,
@@ -494,6 +572,47 @@ def make_handler(app: PanelApp):
                     },
                 )
                 return
+
+            if path == "/api/platforms":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "platforms": app.build_platforms_overview(),
+                        "engines": app.runner.get_all_engines_info(),
+                    },
+                )
+                return
+
+            if path == "/api/engines":
+                self._send_json(HTTPStatus.OK, {"ok": True, "engines": app.runner.get_all_engines_info()})
+                return
+
+            if path.startswith("/api/platforms/"):
+                segs = [s for s in path[len("/api/platforms/"):].split("/") if s]
+                if len(segs) >= 2 and is_generic_platform(segs[0]):
+                    pid = segs[0].lower()
+                    if segs[1] == "accounts" and len(segs) == 2:
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": True,
+                                "platform": pid,
+                                "accounts": app.store.platforms.list_accounts_public(pid),
+                                "stats": app.store.platforms.calc_platform_stats(pid),
+                                "options": app.store.platforms.get_public_options(pid),
+                            },
+                        )
+                        return
+                    if segs[1] == "export-formats" and len(segs) == 2:
+                        self._send_json(HTTPStatus.OK, {"ok": True, "formats": get_platform_export_formats(pid)})
+                        return
+                    if segs[1] == "options" and len(segs) == 2:
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {"ok": True, "platform": pid, "options": app.store.platforms.get_public_options(pid)},
+                        )
+                        return
 
             if path == "/api/version/status":
                 trig_raw = str((query.get("trigger") or ["0"])[0] or "0").strip().lower()
@@ -600,8 +719,8 @@ def make_handler(app: PanelApp):
                     return
                 ed_vals = query.get("edition") or [""]
                 ed_filter = str(ed_vals[0] or "").strip().lower()
-                if ed_filter and ed_filter not in ("all", "cn", "intl"):
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "版区筛选参数无效"})
+                if ed_filter and ed_filter != "all" and ed_filter not in ALL_PLATFORM_IDS:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "平台或版区筛选参数无效"})
                     return
                 self._send_json(
                     HTTPStatus.OK,
@@ -1357,6 +1476,377 @@ def make_handler(app: PanelApp):
                 self._send_json(HTTPStatus.OK if res["ok"] else HTTPStatus.BAD_REQUEST, res)
                 return
 
+            if path.startswith("/api/engines/"):
+                segs = [s for s in path[len("/api/engines/"):].split("/") if s]
+                if len(segs) == 2 and segs[0] in UPSTREAM_ENGINE_GROUPS:
+                    gid, action = segs[0], segs[1]
+                    if action == "check-update":
+                        res = app.runner.check_platform_engine_update(gid)
+                        if gid == "workbuddy":
+                            app.version_checker.sync_engine_check_result(res)
+                        self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY, res)
+                        return
+                    if action == "update":
+                        res = app.runner.update_platform_engine(gid)
+                        if gid == "workbuddy" and res.get("ok"):
+                            app.version_checker.notify_engine_updated(res.get("engine"))
+                        self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+                        return
+
+            if path.startswith("/api/platforms/"):
+                segs = [s for s in path[len("/api/platforms/"):].split("/") if s]
+                if len(segs) >= 3 and is_generic_platform(segs[0]):
+                    pid = segs[0].lower()
+                    if segs[1] == "accounts" and segs[2] == "import" and len(segs) == 3:
+                        raw_text = str(body.get("raw_text") or "")
+                        filename = str(body.get("filename") or "").strip()[:120]
+                        remark = str(body.get("remark") or "").strip()
+                        dry_run = bool(body.get("dry_run", False))
+                        conflict_mode = str(body.get("conflict_mode") or "merge").strip().lower()
+                        if conflict_mode not in ("merge", "skip"):
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "重复策略仅支持 merge 或 skip"})
+                            return
+                        parsed_res = parse_platform_import_payload(pid, raw_text, default_remark=remark, filename=filename)
+                        items = parsed_res["items"]
+                        errors = list(parsed_res["errors"])
+                        if not items:
+                            self._send_json(
+                                HTTPStatus.BAD_REQUEST,
+                                {
+                                    "ok": False,
+                                    "detected_format": parsed_res["detected_format"],
+                                    "message": "；".join(errors[:2]) or "未识别到可导入的有效凭据",
+                                    "errors": errors,
+                                },
+                            )
+                            return
+                        existing = app.store.platforms.load_vault(pid)
+                        if dry_run:
+                            preview = []
+                            c_cnt = u_cnt = s_cnt = 0
+                            for it in items:
+                                existed = it["account_id"] in existing
+                                if existed and conflict_mode == "skip":
+                                    act = "skip"
+                                    s_cnt += 1
+                                elif existed:
+                                    act = "update"
+                                    u_cnt += 1
+                                else:
+                                    act = "create"
+                                    c_cnt += 1
+                                preview.append({
+                                    "account_id": it["account_id"],
+                                    "masked_phone": it["label"],
+                                    "remark": it["remark"],
+                                    "action": act,
+                                    "enabled": it.get("enabled"),
+                                })
+                            self._send_json(
+                                HTTPStatus.OK,
+                                {
+                                    "ok": True,
+                                    "dry_run": True,
+                                    "detected_format": parsed_res["detected_format"],
+                                    "valid_count": len(items),
+                                    "create_count": c_cnt,
+                                    "update_count": u_cnt,
+                                    "skip_count": s_cnt,
+                                    "duplicate_count": parsed_res["duplicate_count"],
+                                    "preview": preview,
+                                    "errors": errors,
+                                },
+                            )
+                            return
+                        saved = []
+                        c_cnt = u_cnt = s_cnt = 0
+                        for it in items:
+                            existed = it["account_id"] in existing
+                            if existed and conflict_mode == "skip":
+                                s_cnt += 1
+                                continue
+                            try:
+                                acc = app.store.platforms.upsert_account(pid, it, source="import", explicit_enabled=it.get("enabled"))
+                                saved.append(acc)
+                                if existed:
+                                    u_cnt += 1
+                                else:
+                                    c_cnt += 1
+                            except ValueError as exc:
+                                errors.append(str(exc))
+                        parts = [f"识别为「{parsed_res['detected_format']}」"]
+                        if c_cnt:
+                            parts.append(f"新增 {c_cnt} 个")
+                        if u_cnt:
+                            parts.append(f"更新 {u_cnt} 个")
+                        if s_cnt:
+                            parts.append(f"跳过 {s_cnt} 个")
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": True,
+                                "detected_format": parsed_res["detected_format"],
+                                "message": "，".join(parts),
+                                "imported": saved,
+                                "created_count": c_cnt,
+                                "updated_count": u_cnt,
+                                "skipped_count": s_cnt,
+                                "errors": errors,
+                            },
+                        )
+                        return
+
+                    if segs[1] == "accounts" and segs[2] == "export" and len(segs) == 3:
+                        fmt = str(body.get("format") or "json").strip().lower()
+                        scope = str(body.get("scope") or "all").strip().lower()
+                        account_ids = body.get("account_ids")
+                        download = bool(body.get("download", False))
+                        try:
+                            exported = export_platform_credentials(
+                                pid,
+                                app.store.platforms.load_vault(pid),
+                                fmt=fmt,
+                                scope=scope,
+                                account_ids=account_ids,
+                            )
+                        except ValueError as exc:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": str(exc)})
+                            return
+                        if download:
+                            self._send_bytes(
+                                HTTPStatus.OK,
+                                exported["download_bytes"],
+                                exported["mime"],
+                                extra_headers=[
+                                    ("Content-Disposition", f'attachment; filename="{exported["filename"]}"'),
+                                    ("Pragma", "no-cache"),
+                                ],
+                                no_store=True,
+                                with_csp=False,
+                            )
+                            return
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": True,
+                                "format": exported["format"],
+                                "format_label": exported["format_label"],
+                                "filename": exported["filename"],
+                                "mime": exported["mime"],
+                                "count": exported["count"],
+                                "content": exported["content"],
+                            },
+                            extra_headers=[("Pragma", "no-cache")],
+                        )
+                        return
+
+                    if segs[1] == "accounts" and len(segs) == 4 and segs[3] == "refresh":
+                        aid = urllib.parse.unquote(segs[2]).strip()
+                        vault = app.store.platforms.load_vault(pid)
+                        ent = vault.get(aid)
+                        if not isinstance(ent, dict):
+                            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "账号不存在"})
+                            return
+                        c = ent.get("credentials") or {}
+                        opts = app.store.platforms.load_options(pid)
+                        if pid == "raccoon":
+                            ref = refresh_raccoon_credential(c.get("refresh_token", ""))
+                            if not ref.get("ok"):
+                                self._send_json(HTTPStatus.BAD_REQUEST, ref)
+                                return
+                            norm = _normalize_platform_entry(pid, {
+                                "account_id": aid,
+                                "remark": ent.get("remark", ""),
+                                "access_token": ref["access_token"],
+                                "refresh_token": ref["refresh_token"],
+                                "office_identity": c.get("office_identity", ""),
+                            })
+                        elif pid in ("qoder_cn", "qoder_global"):
+                            ref = refresh_qoder_credential(
+                                pid,
+                                c.get("access_token", ""),
+                                c.get("refresh_token", ""),
+                                proxy=opts.get("proxy", ""),
+                            )
+                            if not ref.get("ok"):
+                                self._send_json(HTTPStatus.BAD_REQUEST, ref)
+                                return
+                            norm = _normalize_platform_entry(pid, {
+                                "account_id": aid,
+                                "remark": ent.get("remark", ""),
+                                "access_token": ref["access_token"],
+                                "refresh_token": ref["refresh_token"],
+                                "uid": ref.get("uid") or c.get("uid", ""),
+                            })
+                        elif pid == "minimax":
+                            site = str(c.get("site") or ent.get("site") or opts.get("default_site") or "cn")
+                            ref = refresh_minimax_credential(c.get("refresh_token", ""), site=site, proxy=opts.get("proxy", ""))
+                            if not ref.get("ok"):
+                                self._send_json(HTTPStatus.BAD_REQUEST, ref)
+                                return
+                            norm = _normalize_platform_entry(pid, {
+                                "account_id": aid,
+                                "remark": ent.get("remark", ""),
+                                "access_token": ref["access_token"],
+                                "refresh_token": ref["refresh_token"],
+                                "expires_at_ms": ref["expires_at_ms"],
+                                "generation": int(c.get("generation") or 1) + 1,
+                                "site": site,
+                                "record_key": c.get("record_key", ""),
+                            })
+                        else:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "该平台暂不支持单独手动刷新令牌"})
+                            return
+                        acc = app.store.platforms.upsert_account(pid, norm, source=ent.get("source", "import"))
+                        self._send_json(HTTPStatus.OK, {"ok": True, "message": ref.get("message", "续期成功"), "account": acc})
+                        return
+
+                    if segs[1] == "auth" and segs[2] == "start" and len(segs) == 3:
+                        opts = app.store.platforms.load_options(pid)
+                        auth_id = f"pa_{pid}_{os.urandom(12).hex()}"
+                        if pid == "raccoon":
+                            method = str(body.get("method") or "qr").strip().lower()
+                            if method == "web":
+                                res = start_raccoon_web_login()
+                                app.register_platform_auth_session(auth_id, {"platform": pid, "method": "web", "state": res["state"]})
+                                self._send_json(HTTPStatus.OK, {**res, "auth_id": auth_id})
+                                return
+                            res = start_raccoon_qr_login()
+                            app.register_platform_auth_session(auth_id, {"platform": pid, "method": "qr", "qrcode_code": res["qrcode_code"]})
+                            self._send_json(HTTPStatus.OK, {**res, "auth_id": auth_id})
+                            return
+                        if pid in ("qoder_cn", "qoder_global"):
+                            res = start_qoder_device_login(pid, app.store.platforms.state_dir(pid))
+                            if not res.get("ok"):
+                                self._send_json(HTTPStatus.BAD_REQUEST, res)
+                                return
+                            app.register_platform_auth_session(auth_id, {"platform": pid, "poll_url": res["poll_url"]})
+                            pub_res = {k: v for k, v in res.items() if k != "poll_url"}
+                            pub_res["auth_id"] = auth_id
+                            self._send_json(HTTPStatus.OK, pub_res)
+                            return
+                        if pid == "minimax":
+                            site = str(body.get("site") or opts.get("default_site") or "cn").strip().lower()
+                            res = start_minimax_device_login(site=site, proxy=opts.get("proxy", ""))
+                            if not res.get("ok"):
+                                self._send_json(HTTPStatus.BAD_REQUEST, res)
+                                return
+                            app.register_platform_auth_session(
+                                auth_id,
+                                {
+                                    "platform": pid,
+                                    "site": res["site"],
+                                    "device_code": res["device_code"],
+                                    "verifier": res["verifier"],
+                                    "token_endpoint": res["token_endpoint"],
+                                },
+                            )
+                            pub_res = {
+                                "ok": True,
+                                "auth_id": auth_id,
+                                "auth_mode": "oauth",
+                                "site": res["site"],
+                                "authorize_url": res["authorize_url"],
+                                "user_code": res["user_code"],
+                                "expires_in": res["expires_in"],
+                                "interval": res["interval"],
+                                "message": res["message"],
+                            }
+                            self._send_json(HTTPStatus.OK, pub_res)
+                            return
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "该平台请通过凭据导入接入"})
+                        return
+
+                    if segs[1] == "auth" and segs[2] == "poll" and len(segs) == 3:
+                        auth_id = str(body.get("auth_id") or "").strip()
+                        remark = str(body.get("remark") or "").strip()
+                        sess_data = app.get_platform_auth_session(auth_id)
+                        if not sess_data or sess_data.get("platform") != pid:
+                            self._send_json(
+                                HTTPStatus.BAD_REQUEST,
+                                {"ok": False, "status": "error", "message": "登录会话已过期或不存在，请重新发起"},
+                            )
+                            return
+                        opts = app.store.platforms.load_options(pid)
+                        if pid == "raccoon":
+                            res = poll_raccoon_qr_login(sess_data["qrcode_code"])
+                            if res.get("status") == "done":
+                                app.consume_platform_auth_session(auth_id)
+                                norm = _normalize_platform_entry(pid, {
+                                    "remark": remark,
+                                    "access_token": res["access_token"],
+                                    "refresh_token": res["refresh_token"],
+                                    "office_identity": res.get("office_identity", ""),
+                                })
+                                acc = app.store.platforms.upsert_account(pid, norm, source="qr")
+                                self._send_json(HTTPStatus.OK, {"ok": True, "status": "done", "message": f"商汤小浣熊账号「{acc['display_name']}」扫码入库成功", "account": acc})
+                                return
+                            if res.get("status") in ("expired", "error"):
+                                app.consume_platform_auth_session(auth_id)
+                            self._send_json(HTTPStatus.OK, res)
+                            return
+                        if pid in ("qoder_cn", "qoder_global"):
+                            res = poll_qoder_device_login(sess_data["poll_url"], proxy=opts.get("proxy", ""))
+                            if res.get("status") == "done":
+                                app.consume_platform_auth_session(auth_id)
+                                norm = _normalize_platform_entry(pid, {
+                                    "remark": remark,
+                                    "access_token": res["access_token"],
+                                    "refresh_token": res["refresh_token"],
+                                    "uid": res.get("uid", ""),
+                                })
+                                acc = app.store.platforms.upsert_account(pid, norm, source="oauth")
+                                self._send_json(HTTPStatus.OK, {"ok": True, "status": "done", "message": f"{PLATFORM_REGISTRY[pid]['name']}账号「{acc['display_name']}」授权入库成功", "account": acc})
+                                return
+                            if res.get("status") == "error":
+                                app.consume_platform_auth_session(auth_id)
+                                self._send_json(HTTPStatus.BAD_REQUEST, res)
+                                return
+                            self._send_json(HTTPStatus.OK, res)
+                            return
+                        if pid == "minimax":
+                            res = poll_minimax_device_login(sess_data, proxy=opts.get("proxy", ""))
+                            if res.get("status") == "done":
+                                app.consume_platform_auth_session(auth_id)
+                                norm = _normalize_platform_entry(pid, {
+                                    "remark": remark,
+                                    "site": res.get("site", "cn"),
+                                    "access_token": res["access_token"],
+                                    "refresh_token": res["refresh_token"],
+                                    "expires_at_ms": res["expires_at_ms"],
+                                })
+                                acc = app.store.platforms.upsert_account(pid, norm, source="oauth")
+                                self._send_json(HTTPStatus.OK, {"ok": True, "status": "done", "message": f"MiniMax 账号「{acc['display_name']}」授权入库成功", "account": acc})
+                                return
+                            if res.get("status") == "error":
+                                app.consume_platform_auth_session(auth_id)
+                                self._send_json(HTTPStatus.BAD_REQUEST, res)
+                                return
+                            self._send_json(HTTPStatus.OK, res)
+                            return
+
+                    if pid == "raccoon" and segs[1] == "auth" and segs[2] == "exchange" and len(segs) == 3:
+                        auth_id = str(body.get("auth_id") or "").strip()
+                        callback_url = str(body.get("callback_url") or "").strip()
+                        remark = str(body.get("remark") or "").strip()
+                        sess_data = app.get_platform_auth_session(auth_id) if auth_id else {}
+                        expected_state = str((sess_data or {}).get("state") or "")
+                        res = exchange_raccoon_web_callback(callback_url, expected_state)
+                        if not res.get("ok"):
+                            self._send_json(HTTPStatus.BAD_REQUEST, res)
+                            return
+                        if auth_id:
+                            app.consume_platform_auth_session(auth_id)
+                        norm = _normalize_platform_entry("raccoon", {
+                            "remark": remark,
+                            "access_token": res["access_token"],
+                            "refresh_token": res["refresh_token"],
+                            "office_identity": res.get("office_identity", ""),
+                        })
+                        acc = app.store.platforms.upsert_account("raccoon", norm, source="oauth")
+                        self._send_json(HTTPStatus.OK, {"ok": True, "message": f"商汤小浣熊账号「{acc['display_name']}」回调入库成功", "account": acc})
+                        return
+
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "接口地址不存在"})
 
         def _handle_put(self):
@@ -1399,6 +1889,16 @@ def make_handler(app: PanelApp):
                     res = app.store.update_notify_config(body)
                     self._send_json(HTTPStatus.OK, {"ok": True, "message": "推送告警配置已保存", "notify": res})
                     return
+                if path.startswith("/api/platforms/"):
+                    segs = [s for s in path[len("/api/platforms/"):].split("/") if s]
+                    if len(segs) == 2 and is_generic_platform(segs[0]) and segs[1] == "options":
+                        pid = segs[0].lower()
+                        res = app.store.platforms.update_options(pid, body)
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {"ok": True, "message": f"{PLATFORM_REGISTRY[pid]['name']}运行与代理策略已保存", "options": res},
+                        )
+                        return
             except (ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": str(exc)})
                 return
@@ -1413,6 +1913,25 @@ def make_handler(app: PanelApp):
             if err:
                 self._send_json(code, {"ok": False, "message": err})
                 return
+            if path.startswith("/api/platforms/"):
+                segs = [s for s in path[len("/api/platforms/"):].split("/") if s]
+                if len(segs) == 3 and is_generic_platform(segs[0]) and segs[1] == "accounts":
+                    pid = segs[0].lower()
+                    aid = urllib.parse.unquote(segs[2]).strip()
+                    enabled_val = None
+                    if "enabled" in body:
+                        if not isinstance(body.get("enabled"), bool):
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "启用状态字段须为布尔值"})
+                            return
+                        enabled_val = body.get("enabled")
+                    remark_val = body.get("remark") if "remark" in body else None
+                    try:
+                        acc = app.store.platforms.set_account_meta(pid, aid, enabled=enabled_val, remark=remark_val)
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "账号不存在"})
+                        return
+                    self._send_json(HTTPStatus.OK, {"ok": True, "message": "账号配置已更新", "account": acc})
+                    return
             if path.startswith("/api/intl/accounts/"):
                 uid_id = _parse_single_account_id(path, "/api/intl/accounts/")
                 if not uid_id:
@@ -1462,6 +1981,17 @@ def make_handler(app: PanelApp):
                 return
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path
+            if path.startswith("/api/platforms/"):
+                segs = [s for s in path[len("/api/platforms/"):].split("/") if s]
+                if len(segs) == 3 and is_generic_platform(segs[0]) and segs[1] == "accounts":
+                    pid = segs[0].lower()
+                    aid = urllib.parse.unquote(segs[2]).strip()
+                    removed = app.store.platforms.delete_account(pid, aid)
+                    if not removed:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "账号不存在"})
+                        return
+                    self._send_json(HTTPStatus.OK, {"ok": True, "message": "账号已删除"})
+                    return
             if path.startswith("/api/intl/accounts/"):
                 uid_id = _parse_single_account_id(path, "/api/intl/accounts/")
                 if not uid_id:

@@ -2936,7 +2936,7 @@ def test_version_api_dual_source_throttle_and_engine_update_sync(tmp_path):
         assert ov_data["version_check"]["status"] == "idle"
         assert ov_data["version_check"]["engine"]["local"]["script_version"] == "v3.60"
 
-        # 4. 触发双源检查：模拟面板有新版本 1.5.0 且上游引擎更新至 v3.62 / v64
+        # 4. 触发双源检查：模拟面板有新版本 9.9.0 且上游引擎更新至 v3.62 / v64
         def _fake_dual_get(_self, url, **_kwargs):
             resp = MagicMock()
             resp.status_code = 200
@@ -2945,10 +2945,10 @@ def test_version_api_dual_source_throttle_and_engine_update_sync(tmp_path):
                 if "/commits/" in url:
                     resp.json.return_value = {"sha": "99999999abcdef01", "commit": {"message": "发布新面板", "author": {"date": "2026-12-17T14:00:00Z"}}}
                 elif url.endswith("/releases/latest"):
-                    resp.json.return_value = {"tag_name": "v1.5.0"}
+                    resp.json.return_value = {"tag_name": "v9.9.0"}
                 else:
                     resp.headers = {"Content-Type": "text/plain"}
-                    resp.text = 'PANEL_VERSION = "1.5.0"\n'
+                    resp.text = 'PANEL_VERSION = "9.9.0"\n'
             else:
                 if "/commits/" in url:
                     resp.json.return_value = {"sha": "22222222bbbbcccc", "commit": {"message": "上游升级 v3.62", "author": {"date": "2026-12-17T14:05:00Z"}}}
@@ -2966,7 +2966,7 @@ def test_version_api_dual_source_throttle_and_engine_update_sync(tmp_path):
             assert chk_data["status"] == "ready"
             assert chk_data["any_update"] is True
             assert chk_data["panel"]["has_update"] is True
-            assert chk_data["panel"]["remote"]["version"] == "1.5.0"
+            assert chk_data["panel"]["remote"]["version"] == "9.9.0"
             assert chk_data["engine"]["has_update"] is True
             assert chk_data["engine"]["remote"]["script_version"] == "v3.62"
             assert chk_data["engine"]["remote"]["release_tag"] == "v64"
@@ -3226,6 +3226,475 @@ def test_magpie_export_and_lossless_reimport_for_cn_and_intl(tmp_path):
     assert re_intl["items"][0]["access_token"] == iat
     assert re_intl["items"][0]["refresh_token"] == irt
     assert re_intl["items"][0]["remark"] == "teyircom@gmail.com"
+
+
+# ══════════════════ 多平台总控台 v2.0.0 全栈单测 ══════════════════
+
+
+def test_multi_platform_registry_and_isolated_vault_roundtrip(tmp_path):
+    """核验 8 平台注册表、6 大新平台物理隔离保险库、多格式导入导出往返与前端视图彻底脱敏。"""
+    from panel.platforms import (
+        ALL_PLATFORM_IDS,
+        GENERIC_PLATFORM_IDS,
+        PLATFORM_ORDER,
+        export_platform_credentials,
+        parse_platform_import_payload,
+    )
+
+    assert len(PLATFORM_ORDER) == 8
+    assert set(GENERIC_PLATFORM_IDS) == {"raccoon", "qoder_cn", "qoder_global", "minimax", "trae", "doubaowork"}
+    assert ALL_PLATFORM_IDS == set(PLATFORM_ORDER)
+
+    store = PanelStore(str(tmp_path / "data"))
+    # 确保原有 WorkBuddy 双区保险库不受任何影响
+    assert store.vault_path.exists()
+    assert store.intl_vault_path.exists()
+
+    fake_rc_at = make_fake_jwt(typ="Bearer", user="rc-user", sub="rc-sub-fake-001", exp_offset_days=2)
+    fake_rc_rt = "rc-rt-FAKE-0000-TEST-ONLY-SECRET"
+    fake_q_at = "dt-FAKE-0000-QODER-ACCESS-TEST-ONLY"
+    fake_q_rt = "drt-FAKE-0000-QODER-REFRESH-TEST-ONLY"
+    fake_mm_at = "mmoat_FAKE_0000_MINIMAX_ACCESS_TEST_ONLY"
+    fake_mm_rt = "mmrt_FAKE_0000_MINIMAX_REFRESH_TEST_ONLY"
+    fake_tr_rt = "tr-rt-FAKE-0000-TRAE-TEST-ONLY"
+    fake_tr_pem = "-----BEGIN EC PRIVATE KEY-----\nFAKE-KEY-BODY-TEST-ONLY\n-----END EC PRIVATE KEY-----"
+    fake_db_cookie = "sessionid=FAKE_0000_SESSION_TEST_ONLY; sessionid_ss=FAKE_0000_SS_TEST_ONLY; uid_tt=fake_uid_99"
+
+    # 1. 商汤小浣熊：桌面 auth.json 导入 -> 脱敏检查 -> Magpie / lines / auth_json 导出往返
+    rc_raw = json.dumps({"access_token": fake_rc_at, "refresh_token": fake_rc_rt, "officeIdentity": "org-test-01"})
+    rc_parsed = parse_platform_import_payload("raccoon", rc_raw, default_remark="小浣熊主力")
+    assert rc_parsed["errors"] == [] and len(rc_parsed["items"]) == 1
+    rc_pub = store.platforms.upsert_account("raccoon", rc_parsed["items"][0], source="import")
+    assert fake_rc_at not in json.dumps(rc_pub, ensure_ascii=False)
+    assert fake_rc_rt not in json.dumps(rc_pub, ensure_ascii=False)
+    assert rc_pub["has_refresh"] is True
+    for fmt in ("lines", "env", "json", "auth_json", "magpie"):
+        exp = export_platform_credentials("raccoon", store.platforms.load_vault("raccoon"), fmt)
+        assert exp["count"] == 1
+        re_p = parse_platform_import_payload("raccoon", exp["content"])
+        assert len(re_p["items"]) == 1 and re_p["items"][0]["credentials"]["refresh_token"] == fake_rc_rt
+
+    # 2. Qoder 双区物理隔离：分别导入国内与国际，vault 文件物理分离
+    qcn_p = parse_platform_import_payload("qoder_cn", f"QODER_TOKENS=国内号|{fake_q_at}|{fake_q_rt}")
+    qgl_p = parse_platform_import_payload("qoder_global", f"国际号|{fake_q_at}_g|{fake_q_rt}_g|uid_g_88")
+    assert len(qcn_p["items"]) == 1 and len(qgl_p["items"]) == 1
+    store.platforms.upsert_account("qoder_cn", qcn_p["items"][0])
+    store.platforms.upsert_account("qoder_global", qgl_p["items"][0])
+    assert len(store.platforms.list_accounts_public("qoder_cn")) == 1
+    assert len(store.platforms.list_accounts_public("qoder_global")) == 1
+    assert fake_q_at not in json.dumps(store.platforms.list_accounts_public("qoder_cn"))
+
+    # 3. MiniMax 桌面 Shared MCode auth.json 导入 + auth_json 导出往返
+    mm_raw = json.dumps({
+        "schemaVersion": 1,
+        "records": {
+            "com.minimax.mcode.oauth.prod.cn\0fakeacct": {
+                "accessToken": fake_mm_at,
+                "refreshToken": fake_mm_rt,
+                "expiresAtMs": int((time.time() + 3600) * 1000),
+                "generation": 4,
+            }
+        },
+    })
+    mm_p = parse_platform_import_payload("minimax", mm_raw, default_remark="MM编程")
+    assert len(mm_p["items"]) == 1 and mm_p["items"][0]["credentials"]["generation"] == 4
+    mm_pub = store.platforms.upsert_account("minimax", mm_p["items"][0])
+    assert fake_mm_at not in json.dumps(mm_pub) and fake_mm_rt not in json.dumps(mm_pub)
+    mm_exp = export_platform_credentials("minimax", store.platforms.load_vault("minimax"), "auth_json")
+    assert "records" in json.loads(mm_exp["content"])
+
+    # 4. Trae TRAE_ACCOUNTS JSON 导入（含设备私钥 PEM）与彻底脱敏
+    tr_raw = json.dumps([{
+        "name": "Trae主力",
+        "refreshToken": fake_tr_rt,
+        "uid": "trae-uid-01",
+        "deviceKeyPem": fake_tr_pem,
+        "devicePubPem": "-----BEGIN PUBLIC KEY-----\nFAKE-PUB\n-----END PUBLIC KEY-----",
+        "machineId": "mid-fake-01",
+    }])
+    tr_p = parse_platform_import_payload("trae", tr_raw)
+    assert len(tr_p["items"]) == 1
+    tr_pub = store.platforms.upsert_account("trae", tr_p["items"][0])
+    assert "PRIVATE KEY" not in json.dumps(tr_pub) and fake_tr_rt not in json.dumps(tr_pub)
+    tr_exp = export_platform_credentials("trae", store.platforms.load_vault("trae"), "trae_accounts")
+    assert json.loads(tr_exp["content"])[0]["refreshToken"] == fake_tr_rt
+
+    # 5. 豆包工作 Cookie 导入与脱敏（拦截缺 sessionid 的无效 Cookie）
+    db_bad = parse_platform_import_payload("doubaowork", "坏号|foo=bar; hello=world")
+    assert len(db_bad["items"]) == 0 and len(db_bad["errors"]) == 1
+    db_ok = parse_platform_import_payload("doubaowork", f"豆包主力|{fake_db_cookie}")
+    assert len(db_ok["items"]) == 1
+    db_pub = store.platforms.upsert_account("doubaowork", db_ok["items"][0])
+    assert "FAKE_0000_SESSION_TEST_ONLY" not in json.dumps(db_pub)
+
+    # 确认原有双区保险库仍完全干净为零
+    assert store.list_accounts_public() == []
+    assert store.list_intl_accounts_public() == []
+
+
+def test_multi_platform_strict_log_parsers_no_false_green():
+    """核验 5 大新平台严格日志解析：成功/已签/失效/限流/滑块合规提醒精确归类，绝不假绿。"""
+    from panel.platforms import RACCOON_OFFICIAL_HOME_URL, parse_platform_run_output
+
+    # 1. 商汤小浣熊：账号 1 成功、账号 2 遇 2026-12-09 滑块未自动发放（给官网直达链接）、账号 3 失效
+    rc_recs = [
+        ("rc_1", {"remark": "号1"}),
+        ("rc_2", {"remark": "号2"}),
+        ("rc_3", {"remark": "号3"}),
+    ]
+    rc_log = "\n".join([
+        "[08:00:01] 👤 [1] 号1  token=eyJ****1111  身份=个人",
+        "[08:00:02]    ✅ 每日积分 +300；21天打卡：已打卡 7 天",
+        "[08:00:03] 👤 [2] 号2  token=eyJ****2222  身份=个人",
+        "[08:00:04]    ℹ️ 上游今日每日积分尚未发放；积分任务 1/2",
+        "[08:00:05] 👤 [3] 号3  token=eyJ****3333  身份=个人",
+        "[08:00:06]    ❌ 异常: refresh_token 已失效，请用 raccoon_login.py 重新登录",
+    ])
+    rc_res = parse_platform_run_output("raccoon", rc_log, rc_recs, "full", exit_code=0)
+    assert rc_res["overall_status"] == "partial"
+    assert rc_res["account_results"]["rc_1"]["status"] == "ok"
+    assert rc_res["account_results"]["rc_1"]["credits_num"] == 300
+    assert rc_res["account_results"]["rc_1"]["streak"] == "7"
+    assert rc_res["account_results"]["rc_2"]["status"] == "pending"
+    assert rc_res["account_results"]["rc_2"]["needs_manual_action"] is True
+    assert rc_res["account_results"]["rc_2"]["manual_action_url"] == RACCOON_OFFICIAL_HOME_URL
+    assert rc_res["account_results"]["rc_3"]["status"] == "auth_failed"
+
+    # 空日志严禁假绿
+    rc_empty = parse_platform_run_output("raccoon", "", [("rc_1", {"remark": "号1"})], "full", exit_code=0)
+    assert rc_empty["overall_status"] == "failed"
+
+    # 2. Qoder：成功领取提余额 + 401 失效
+    qd_recs = [("qd_1", {"remark": "主号"}), ("qd_2", {"remark": "失效号"})]
+    qd_log = "\n".join([
+        "[10:15:01] 👤 [1] 主号 [中国版] token=dt-****",
+        "[10:15:03]    ✅ 签到成功，额度回读 +100（500 → 600）",
+        "[10:15:04] 👤 [2] 失效号 [中国版] token=dt-****",
+        "[10:15:05]    ℹ️ 签到活动查询失败（HTTP 401），请确认凭证有效",
+    ])
+    qd_res = parse_platform_run_output("qoder_cn", qd_log, qd_recs, "full", exit_code=0)
+    assert qd_res["account_results"]["qd_1"]["status"] == "ok"
+    assert qd_res["account_results"]["qd_1"]["credits_num"] == 600
+    assert qd_res["account_results"]["qd_2"]["status"] == "auth_failed"
+
+    # 3. MiniMax：结构化 JSON 回执解析
+    mm_recs = [("mm_1", {"remark": "M1"}), ("mm_2", {"remark": "M2"})]
+    mm_log = "\n".join([
+        '[MM_ACCOUNT:mm_1] {"result": "CLAIMED", "report": "成功领取 400 积分（连签第 3 天）；当前积分余额 1200", "day_no": 3, "credits": 1200}',
+        '[MM_ACCOUNT:mm_2] {"result": "NO_SESSION", "report": "登录态已失效"}',
+    ])
+    mm_res = parse_platform_run_output("minimax", mm_log, mm_recs, "full", exit_code=1)
+    assert mm_res["overall_status"] == "partial"
+    assert mm_res["account_results"]["mm_1"]["credits_num"] == 1200
+    assert mm_res["account_results"]["mm_2"]["status"] == "auth_failed"
+
+    # 4. Trae：签到成功 + 9074 冷却 + 积分监控到期包
+    tr_recs = [("tr_1", {"remark": "T1"}), ("tr_2", {"remark": "T2"})]
+    tr_log = "\n".join([
+        "✅ [签到成功] T1：签到成功，本次 +50 积分，当前余额 320.50",
+        "⏳ [待重试] T2：参与用户太多(9074)，本轮未签成，下轮 cron 自动补签",
+    ])
+    tr_res = parse_platform_run_output("trae", tr_log, tr_recs, "full", exit_code=0)
+    assert tr_res["account_results"]["tr_1"]["status"] == "ok"
+    assert tr_res["account_results"]["tr_1"]["credits_num"] == 320.5
+    assert tr_res["account_results"]["tr_2"]["status"] == "rate_limited"
+
+    tr_q_log = "\n".join([
+        "💰 T1：已用 80 · 剩余 320.5",
+        "📦 T1：最早到期包 2026-12-31 23:59 · 剩余 100",
+        "❌ [T2] 凭证续期失败: invalid_grant",
+    ])
+    tr_q = parse_platform_run_output("trae", tr_q_log, tr_recs, "query", exit_code=1)
+    assert tr_q["account_results"]["tr_1"]["credits_num"] == 320.5
+    assert "2026-12-31" in tr_q["account_results"]["tr_1"]["expiry_text"]
+    assert tr_q["account_results"]["tr_2"]["status"] == "auth_failed"
+
+    # 5. 豆包工作：纯接口成功与登录失效
+    db_recs = [("db_1", {"remark": "豆1"}), ("db_2", {"remark": "豆2"})]
+    db_log = "\n".join([
+        "╭─ 👤 账号1  豆1",
+        "   claimed: 今日签到成功",
+        "   🎁 奖励额度: 500",
+        "   🔥 连签: 5 天",
+        "╭─ 👤 账号2  豆2",
+        "   ⛔ 登录态失效: sessionid expired",
+    ])
+    db_res = parse_platform_run_output("doubaowork", db_log, db_recs, "full", exit_code=1)
+    assert db_res["account_results"]["db_1"]["status"] == "ok"
+    assert db_res["account_results"]["db_1"]["credits_num"] == 500
+    assert db_res["account_results"]["db_1"]["streak"] == "5"
+    assert db_res["account_results"]["db_2"]["status"] == "auth_failed"
+
+
+def test_platform_qr_svg_encoder_and_auth_flows(tmp_path):
+    """核验纯 Python 零依赖 ISO/IEC 18004 二维码编码（含 V7 小浣熊长链接）及小浣熊/Qoder/MiniMax 认证协议。"""
+    from panel.platform_auth import (
+        encode_qr_matrix,
+        exchange_raccoon_web_callback,
+        render_qr_data_uri,
+        start_qoder_device_login,
+        start_raccoon_qr_login,
+    )
+
+    # 1. 小浣熊扫码链接（约 138 字节，命中 V7 45×45 含版本信息块）
+    qr_start = start_raccoon_qr_login()
+    assert qr_start["ok"] is True
+    assert qr_start["qr_url"].startswith("https://xiaohuanxiong.com/login/mp?code=")
+    assert qr_start["qr_data_uri"].startswith("data:image/svg+xml;base64,")
+    mat = encode_qr_matrix(qr_start["qr_url"])
+    n = len(mat)
+    assert n == 45 and all(len(row) == 45 for row in mat)
+    # 校验左上角 7×7 定位探测图形黑框与中心 3×3 黑块精确符合标准
+    for i in range(7):
+        assert mat[0][i] is True and mat[6][i] is True
+        assert mat[i][0] is True and mat[i][6] is True
+    assert mat[3][3] is True
+    # 校验固定暗模块 (4*V + 9, 8) = (37, 8)
+    assert mat[n - 8][8] is True
+    # 短链接校验 V1 21×21
+    assert len(encode_qr_matrix("https://example.com")) == 25 or len(encode_qr_matrix("https://a.cn")) == 21
+    assert render_qr_data_uri("https://a.cn").startswith("data:image/svg+xml;base64,")
+
+    # 2. 小浣熊回调 state 校验拦截伪造回调
+    bad_cb = exchange_raccoon_web_callback("office-raccoon://auth/callback?code=abc&state=wrong", "expected_state")
+    assert bad_cb["ok"] is False and "state" in bad_cb["message"]
+
+    # 3. Qoder 双区设备授权链接分域隔离
+    q_cn = start_qoder_device_login("qoder_cn", tmp_path / "qcn_state")
+    q_gl = start_qoder_device_login("qoder_global", tmp_path / "qgl_state")
+    assert q_cn["ok"] is True and q_cn["authorize_url"].startswith("https://qoder.com.cn/device/selectAccounts?")
+    assert q_gl["ok"] is True and q_gl["authorize_url"].startswith("https://qoder.com/device/selectAccounts?")
+    assert (tmp_path / "qcn_state" / "qoder_machine_id").exists()
+
+
+def test_multi_platform_http_api_auth_csrf_crud_and_options(tmp_path):
+    """端到端核验多平台统一接口的鉴权/CSRF 防护、导入导出 CRUD、平台配置脱敏、8 平台定时与引擎矩阵。"""
+    import urllib.error
+    import urllib.request
+
+    data_dir = tmp_path / "data"
+    engine_dir = tmp_path / "engine"
+    engine_dir.mkdir(parents=True)
+    (engine_dir / "workbuddy_daily.py").write_text('"""全能签到脚本 v3.61"""\ndef auto_refresh(): pass\ndef main(): pass\n', encoding="utf-8")
+
+    app = PanelApp(data_dir=str(data_dir), engine_dir=str(engine_dir), auto_version_check=False)
+    app.auth.set_password("MultiPlat2026!", clear_sessions=True)
+    server = create_server(app, "127.0.0.1", 0)
+    port = server.server_address[1]
+    th = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    th.start()
+    base = f"http://127.0.0.1:{port}"
+
+    def _req(method, path, payload=None, cookie="", csrf=True):
+        headers = {}
+        data = None
+        if cookie:
+            headers["Cookie"] = cookie
+        if csrf:
+            headers["X-Requested-With"] = "fetch"
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=8) as r:
+                return r.status, json.loads(r.read().decode("utf-8")), r.headers
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read().decode("utf-8")), e.headers
+            finally:
+                e.close()
+
+    try:
+        # 1. 未登录访问新接口必返 401
+        st0, _, _ = _req("GET", "/api/platforms", csrf=False)
+        assert st0 == 401
+
+        # 2. 登录
+        st_l, _, hdrs = _req("POST", "/api/auth/login", {"password": "MultiPlat2026!"})
+        assert st_l == 200
+        cookie = hdrs.get("Set-Cookie", "").split(";", 1)[0]
+
+        # 3. 缺少 CSRF 头写新平台接口必返 403
+        st_csrf, _, _ = _req("POST", "/api/platforms/raccoon/accounts/import", {"raw_text": "x"}, cookie=cookie, csrf=False)
+        assert st_csrf == 403
+
+        # 4. /api/overview 返回完整 8 平台与 6 引擎矩阵
+        st_ov, ov, _ = _req("GET", "/api/overview", cookie=cookie)
+        assert st_ov == 200
+        assert len(ov["platforms"]) == 8
+        assert len(ov["engines"]) == 6
+
+        # 5. 小浣熊导入预检 -> 正式导入 -> 列表脱敏 -> 改备注 -> 导出 Magpie -> 删除
+        fake_at = make_fake_jwt(typ="Bearer", user="rctest", sub="rc-api-01", exp_offset_days=1)
+        fake_rt = "rc-rt-FAKE-API-9999-TEST-ONLY"
+        st_dry, dry_d, _ = _req(
+            "POST",
+            "/api/platforms/raccoon/accounts/import",
+            {"raw_text": f"测试小浣熊|{fake_at}|{fake_rt}", "dry_run": True},
+            cookie=cookie,
+        )
+        assert st_dry == 200 and dry_d["valid_count"] == 1 and dry_d["create_count"] == 1
+
+        st_imp, imp_d, _ = _req(
+            "POST",
+            "/api/platforms/raccoon/accounts/import",
+            {"raw_text": f"测试小浣熊|{fake_at}|{fake_rt}", "dry_run": False},
+            cookie=cookie,
+        )
+        assert st_imp == 200 and imp_d["created_count"] == 1
+        aid = imp_d["imported"][0]["account_id"]
+
+        st_lst, lst_d, _ = _req("GET", "/api/platforms/raccoon/accounts", cookie=cookie)
+        assert st_lst == 200 and len(lst_d["accounts"]) == 1
+        assert fake_rt not in json.dumps(lst_d)
+
+        st_pat, pat_d, _ = _req("PATCH", f"/api/platforms/raccoon/accounts/{aid}", {"remark": "新备注", "enabled": False}, cookie=cookie)
+        assert st_pat == 200 and pat_d["account"]["remark"] == "新备注" and pat_d["account"]["enabled"] is False
+
+        st_exp, exp_d, _ = _req("POST", "/api/platforms/raccoon/accounts/export", {"format": "magpie", "scope": "all"}, cookie=cookie)
+        assert st_exp == 200 and fake_rt in exp_d["content"]
+
+        # 6. 平台选项配置（豆包工作代理脱敏读写与清空）
+        st_opt, opt_d, _ = _req(
+            "PUT",
+            "/api/platforms/doubaowork/options",
+            {"proxy": "http://user:secretpass@127.0.0.1:7890", "send_agw_param": True, "run_timeout_minutes": 20},
+            cookie=cookie,
+        )
+        assert st_opt == 200 and opt_d["options"]["proxy_configured"] is True
+        assert "secretpass" not in json.dumps(opt_d)
+
+        st_clr, clr_d, _ = _req("PUT", "/api/platforms/doubaowork/options", {"clear_proxy": True}, cookie=cookie)
+        assert st_clr == 200 and clr_d["options"]["proxy_configured"] is False
+
+        # 7. 多平台定时计划保存（支持 8 平台，拒绝非法模式）
+        st_sch_bad, _, _ = _req(
+            "PUT",
+            "/api/config/scheduler",
+            {"enabled": True, "schedules": [{"name": "错模式", "edition": "trae", "time": "00:23", "mode": "sign_retry", "enabled": True}]},
+            cookie=cookie,
+        )
+        assert st_sch_bad == 400
+
+        st_sch_ok, sch_d, _ = _req(
+            "PUT",
+            "/api/config/scheduler",
+            {
+                "enabled": True,
+                "schedules": [
+                    {"name": "小浣熊晨签", "edition": "raccoon", "time": "08:10", "mode": "full", "enabled": True},
+                    {"name": "Trae早窗", "edition": "trae", "time": "00:23", "mode": "full", "enabled": True},
+                    {"name": "Trae监控", "edition": "trae", "time": "14:00", "mode": "query", "enabled": True},
+                ],
+            },
+            cookie=cookie,
+        )
+        assert st_sch_ok == 200 and len(sch_d["scheduler"]["schedules"]) == 3
+
+        # 8. 删除账号
+        st_del, _, _ = _req("DELETE", f"/api/platforms/raccoon/accounts/{aid}", cookie=cookie)
+        assert st_del == 200
+    finally:
+        app.version_checker.stop()
+        server.shutdown()
+        server.server_close()
+
+
+def test_multi_platform_log_sanitization_and_bootstrap_sync_back(tmp_path):
+    """核验多平台日志敏感脱敏 + 受控子进程运行包装器真实隔离执行与令牌轮换回写闭环。"""
+    from panel.platforms import parse_platform_import_payload
+    from panel.runner import RunManager, sanitize_log_line
+
+    # 1. 多平台日志脱敏检查（Cookie / MiniMax / Qoder / ECDSA 私钥）
+    dirty = (
+        "Cookie: sessionid=FAKE_SID_999999; mmoat_FAKE_1234567890abcdef "
+        "dt-FAKE_QODER_1234567890 "
+        "-----BEGIN EC PRIVATE KEY-----SECRET_PEM_BODY-----END EC PRIVATE KEY-----"
+    )
+    clean = sanitize_log_line(dirty)
+    assert "FAKE_SID_999999" not in clean
+    assert "mmoat_FAKE_1234567890abcdef" not in clean
+    assert "dt-FAKE_QODER_1234567890" not in clean
+    assert "SECRET_PEM_BODY" not in clean
+
+    # 2. 用伪造最小 minimax_daily.py 测试桩验证真实跨进程 platform_bootstrap 闭环 + 令牌轮换回写 + 引擎目录零污染
+    data_dir = tmp_path / "data"
+    engine_dir = tmp_path / "engine"
+    mm_dir = engine_dir / "platforms" / "minimax"
+    mm_dir.mkdir(parents=True)
+    stub_script = mm_dir / "minimax_daily.py"
+    stub_script.write_text(
+        "\n".join([
+            "import json, os",
+            "def checkin(claim=True):",
+            "    auth_path = os.environ['MINIMAX_OAUTH_AUTH_FILE']",
+            "    data = json.loads(open(auth_path, 'r', encoding='utf-8').read())",
+            "    rec = next(iter(data['records'].values()))",
+            "    rec['accessToken'] = 'mmoat_ROTATED_NEW_AT_TEST_ONLY'",
+            "    rec['refreshToken'] = 'mmrt_ROTATED_NEW_RT_TEST_ONLY'",
+            "    rec['generation'] = int(rec.get('generation', 1)) + 1",
+            "    open(auth_path, 'w', encoding='utf-8').write(json.dumps(data))",
+            "    return 0, {'result': 'CLAIMED', 'report': '成功领取 400 积分（连签第 2 天）；当前积分余额 800', 'day_no': 2, 'credits': 800}",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    store = PanelStore(str(data_dir))
+    mm_p = parse_platform_import_payload("minimax", "测试M号|mmoat_OLD_AT_TEST_ONLY|mmrt_OLD_RT_TEST_ONLY|cn")
+    pub = store.platforms.upsert_account("minimax", mm_p["items"][0])
+    aid = pub["account_id"]
+
+    runner = RunManager(store, str(engine_dir))
+    ok, payload, status_code = runner.start_run(trigger_type="manual", mode="full", target_account=aid, edition="minimax")
+    assert ok is True and status_code == 202
+    run_id = payload["run_id"]
+
+    deadline = time.time() + 15.0
+    while time.time() < deadline:
+        if not runner.is_run_active(run_id):
+            break
+        time.sleep(0.1)
+
+    detail = store.get_run_detail(run_id)
+    assert detail is not None
+    assert detail["edition"] == "minimax"
+    assert detail["status"] == "success"
+    assert detail["ok_accounts"] == 1
+    # 确认轮换后的新令牌已原子回写 vault.json，且最新积分/连签同步到账号视图
+    vault_after = store.platforms.load_vault("minimax")
+    assert vault_after[aid]["credentials"]["access_token"] == "mmoat_ROTATED_NEW_AT_TEST_ONLY"
+    assert vault_after[aid]["credentials"]["refresh_token"] == "mmrt_ROTATED_NEW_RT_TEST_ONLY"
+    assert vault_after[aid]["last_credits"] == 800
+    assert vault_after[aid]["last_streak"] == "第 2 天"
+    # 确认日志中不含旧/新令牌原文，且引擎目录未产生任何状态文件污染
+    assert "mmoat_OLD_AT_TEST_ONLY" not in detail["log_text"]
+    assert "mmrt_ROTATED_NEW_RT_TEST_ONLY" not in detail["log_text"]
+    assert sorted(p.name for p in mm_dir.iterdir() if p.name != "__pycache__") == ["minimax_daily.py"]
+    # 确认 list_runs 按新平台筛选精准命中，且不混入 cn 列表
+    mm_runs = store.list_runs(limit=10, edition="minimax")
+    assert len(mm_runs) == 1 and mm_runs[0]["id"] == run_id
+    assert store.list_runs(limit=10, edition="cn") == []
+
+    # 3. 核验定时调度器 ScheduleManager 支持新平台触发
+    from panel.scheduler import ScheduleManager
+    store.update_scheduler_config(
+        enabled=True,
+        schedules=[{"id": "sch-mm", "name": "MM早签", "edition": "minimax", "time": "08:40", "mode": "full", "enabled": True}],
+    )
+    fake_runner = MagicMock()
+    fake_runner.start_run.return_value = (True, {"run_id": 888}, 202)
+    sch_mgr = ScheduleManager(store, fake_runner)
+    dt_hit = datetime.datetime(2026, 12, 24, 8, 40, 0, tzinfo=TZ_SHANGHAI)
+    fired = sch_mgr.tick_once(current_dt=dt_hit)
+    assert fired == [888]
+    fake_runner.start_run.assert_called_once_with(
+        trigger_type="schedule",
+        mode="full",
+        target_account="",
+        edition="minimax",
+    )
+
 
 
 

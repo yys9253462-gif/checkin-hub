@@ -20,6 +20,15 @@ from pathlib import Path
 
 import requests
 
+from .platforms import (
+    ALL_PLATFORM_IDS,
+    PLATFORM_REGISTRY,
+    UPSTREAM_ENGINE_GROUPS,
+    get_platform_valid_modes,
+    is_generic_platform,
+    is_valid_platform,
+    parse_platform_run_output,
+)
 from .storage import (
     TELEGRAM_BOT_TOKEN_RE,
     PanelStore,
@@ -46,6 +55,11 @@ URL_SECRET_PARAM_RE = re.compile(r"((?:access_token|key|sign|token)=)[^&\s'\"<>]
 SERVERCHAN_KEY_RE = re.compile(r"\b(?:SCT[A-Za-z0-9]{12,}|sctp\d+t[A-Za-z0-9]{8,})\b")
 TG_BOT_URL_TOKEN_RE = re.compile(r"bot\d{5,16}(?::|%3[Aa])[A-Za-z0-9_-]{20,}")
 PROXY_AUTH_RE = re.compile(r"((?:https?|socks5h?)://)([^/\s:@]+:[^/\s@]+@)", re.IGNORECASE)
+COOKIE_SECRET_RE = re.compile(
+    r"(?i)\b(sessionid(?:_ss)?|sid_guard|sid_tt|uid_tt(?:_ss)?|passport_csrf_token)\s*[:=]\s*[\"']?([^\"'\s;,}&]+)"
+)
+PLATFORM_TOKEN_RE = re.compile(r"\b(?:mmoat_|dt-|drt-|jt-|jrt-)[A-Za-z0-9_\-\.]{12,}\b")
+PEM_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 # 上游仓库名与提交指纹安全格式校验
@@ -172,6 +186,9 @@ def sanitize_log_line(line: str, extra_secrets=None) -> str:
     clean = JSON_TOKEN_RE.sub(r"\1<令牌已脱敏>\2", clean)
     clean = URL_SECRET_PARAM_RE.sub(r"\1<密钥已脱敏>", clean)
     clean = SERVERCHAN_KEY_RE.sub("<密钥已脱敏>", clean)
+    clean = COOKIE_SECRET_RE.sub(r"\1=<会话已脱敏>", clean)
+    clean = PLATFORM_TOKEN_RE.sub("<令牌已脱敏>", clean)
+    clean = PEM_KEY_RE.sub("<私钥已脱敏>", clean)
     if extra_secrets:
         for secret in extra_secrets:
             if secret and len(secret) >= 8 and secret in clean:
@@ -1203,9 +1220,12 @@ def should_trigger_run_telegram(mode: str, policy: str, overall_status: str) -> 
 
 def build_run_telegram_report(mode: str, parsed: dict, duration_sec: float, edition: str = "cn") -> tuple:
     """构造签到任务完成后的中文脱敏战报，返回 (标题, 正文)，绝不含明文手机号、编号或令牌。"""
-    is_intl = str(edition or "").strip().lower() == "intl"
+    ed = str(edition or "cn").strip().lower()
+    is_intl = ed == "intl"
+    is_generic = is_generic_platform(ed)
+    plat_meta = PLATFORM_REGISTRY.get(ed) or PLATFORM_REGISTRY["cn"]
     mode_map = {
-        "full": "国际版每日活跃与签到" if is_intl else "全流程签到",
+        "full": "国际版每日活跃与签到" if is_intl else ("每日签到与任务" if is_generic else "全流程签到"),
         "sign_retry": "补签重试",
         "report_only": "国际版仅活跃上报",
         "query": "仅查询资产",
@@ -1233,10 +1253,15 @@ def build_run_telegram_report(mode: str, parsed: dict, duration_sec: float, edit
     total_cnt = int(data.get("total_accounts") or len(pub_accounts) or (ok_cnt + fail_cnt))
     dur_val = round(max(0.0, float(duration_sec or 0.0)), 1)
 
-    prefix_label = "WorkBuddy 国际版战报" if is_intl else "WorkBuddy 签到战报"
+    if is_generic:
+        prefix_label = f"{plat_meta['name']} 战报"
+        region_desc = f"{plat_meta['name']}（{plat_meta['domain']}）"
+    else:
+        prefix_label = "WorkBuddy 国际版战报" if is_intl else "WorkBuddy 签到战报"
+        region_desc = "国际版（workbuddy.ai）" if is_intl else "国内版（workbuddy.cn）"
     title = sanitize_log_line(f"{prefix_label} · {status_cn}（{ok_cnt}/{total_cnt}）")
     lines = [
-        f"所属版区：{'国际版（workbuddy.ai）' if is_intl else '国内版（workbuddy.cn）'}",
+        f"所属平台：{region_desc}" if is_generic else f"所属版区：{region_desc}",
         f"执行模式：{mode_cn}",
         f"整体状态：{status_cn}",
         f"账号统计：成功 {ok_cnt} / 失败 {fail_cnt}（共 {total_cnt} 个）",
@@ -1250,7 +1275,10 @@ def build_run_telegram_report(mode: str, parsed: dict, duration_sec: float, edit
             if not isinstance(acc, dict):
                 continue
             raw_masked = str(acc.get("masked_phone") or "").strip()
-            safe_phone = raw_masked if ("*" in raw_masked and raw_masked) else mask_phone(raw_masked or f"账号{idx}")
+            if is_generic:
+                safe_phone = raw_masked or f"账号{idx}"
+            else:
+                safe_phone = raw_masked if ("*" in raw_masked and raw_masked) else mask_phone(raw_masked or f"账号{idx}")
             st_key = str(acc.get("status") or "unknown")
             st_cn = acc_status_map.get(st_key, st_key)
             sm = acc.get("summary") if isinstance(acc.get("summary"), dict) else {}
@@ -1698,6 +1726,212 @@ class RunManager:
             "synced_at": str(meta.get("synced_at") or ""),
         }
 
+    def get_all_engines_info(self) -> list:
+        """返回全部 6 大上游引擎组的本地安装状态、版本号、提交指纹与同步时间。"""
+        out = []
+        for gid, grp in UPSTREAM_ENGINE_GROUPS.items():
+            if gid == "workbuddy":
+                wb = self.get_engine_info()
+                out.append({
+                    "id": gid,
+                    "name": grp["name"],
+                    "platforms": grp["platforms"],
+                    "upstream_repo": wb["upstream_repo"],
+                    "exists": bool(wb["exists"] and wb["intl_exists"]),
+                    "version": wb["script_version"] or wb["release_tag"] or "已安装",
+                    "release_tag": wb["release_tag"],
+                    "commit_sha": wb["commit_sha"],
+                    "synced_at": wb["synced_at"],
+                    "files": grp["files"],
+                })
+                continue
+            base_dir = self.engine_dir / grp["subdir"]
+            meta_file = base_dir / "upstream_meta.json"
+            meta = {}
+            if meta_file.exists():
+                try:
+                    raw = json.loads(meta_file.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        meta = raw
+                except Exception:
+                    meta = {}
+            all_exist = all((base_dir / fn).exists() for fn in grp["files"])
+            rel_tag = str(meta.get("release_tag") or "").strip()
+            sha_short = str(meta.get("commit_sha") or "").strip()[:8]
+            out.append({
+                "id": gid,
+                "name": grp["name"],
+                "platforms": grp["platforms"],
+                "upstream_repo": str(meta.get("upstream_repo") or grp["repo"]),
+                "exists": all_exist,
+                "version": rel_tag or (sha_short if all_exist else "未安装"),
+                "release_tag": rel_tag,
+                "commit_sha": sha_short,
+                "synced_at": str(meta.get("synced_at") or ""),
+                "files": grp["files"],
+            })
+        return out
+
+    def check_platform_engine_update(self, group_id: str) -> dict:
+        """检查指定上游引擎组（6 选 1）的最新版本与提交差异。"""
+        gid = str(group_id or "").strip().lower()
+        if gid == "workbuddy":
+            return self.check_upstream_update()
+        grp = UPSTREAM_ENGINE_GROUPS.get(gid)
+        if not grp:
+            return {"ok": False, "message": f"未知引擎组：{group_id}"}
+        local_list = {x["id"]: x for x in self.get_all_engines_info()}
+        local = local_list.get(gid) or {}
+        repo = str(local.get("upstream_repo") or grp["repo"]).strip()
+        if not REPO_SLUG_RE.match(repo):
+            repo = grp["repo"]
+        gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "workbuddy-checkin-panel"}
+        try:
+            with requests.Session() as sess:
+                r_commit = sess.get(f"https://api.github.com/repos/{repo}/commits/main", headers=gh_headers, timeout=15)
+                if r_commit.status_code != 200:
+                    return {"ok": False, "message": _describe_github_http_error(r_commit), "local": local}
+                cdata = _safe_json_dict(r_commit)
+                latest_sha = str(cdata.get("sha") or "").strip()
+                if not COMMIT_SHA_RE.match(latest_sha):
+                    return {"ok": False, "message": "上游返回了无效提交指纹", "local": local}
+                c_obj = cdata.get("commit") if isinstance(cdata.get("commit"), dict) else {}
+                latest_msg = (str(c_obj.get("message") or "").splitlines() or [""])[0]
+                latest_date = str((c_obj.get("author") or {}).get("date") or "")
+                r_rel = sess.get(f"https://api.github.com/repos/{repo}/releases/latest", headers=gh_headers, timeout=15)
+                latest_tag = str(_safe_json_dict(r_rel).get("tag_name") or "") if r_rel.status_code == 200 else ""
+            has_update = bool(latest_sha and not latest_sha.startswith(local.get("commit_sha") or "NONE"))
+            return {
+                "ok": True,
+                "group_id": gid,
+                "has_update": has_update,
+                "local": local,
+                "remote": {
+                    "release_tag": latest_tag,
+                    "commit_sha": latest_sha[:8],
+                    "commit_message": latest_msg,
+                    "commit_date": latest_date,
+                },
+            }
+        except Exception as exc:
+            return {"ok": False, "message": f"检查 {grp['name']} 更新失败：{_describe_github_net_error(exc)}", "local": local}
+
+    def update_platform_engine(self, group_id: str) -> dict:
+        """经 py_compile 语法门禁与完整回滚保护，原子热更新指定上游平台引擎组。"""
+        gid = str(group_id or "").strip().lower()
+        if gid == "workbuddy":
+            return self.update_upstream_engine()
+        grp = UPSTREAM_ENGINE_GROUPS.get(gid)
+        if not grp:
+            return {"ok": False, "message": f"未知引擎组：{group_id}"}
+        with self._state_lock:
+            if self._current_run_id is not None:
+                return {"ok": False, "message": "当前有签到任务正在执行，请等待结束后再更新引擎"}
+            if self._updating_engine:
+                return {"ok": False, "message": "已有引擎更新正在进行中，请稍候"}
+            self._updating_engine = True
+
+        target_dir = self.engine_dir / grp["subdir"]
+        repo = grp["repo"]
+        gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "workbuddy-checkin-panel"}
+        staged_tmps = {}
+        backups = {}
+        replaced_files = []
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            with requests.Session() as sess:
+                r_meta = sess.get(f"https://api.github.com/repos/{repo}/commits/main", headers=gh_headers, timeout=15)
+                if r_meta.status_code != 200:
+                    return {"ok": False, "message": _describe_github_http_error(r_meta)}
+                commit_sha = str(_safe_json_dict(r_meta).get("sha") or "").strip()
+                if not COMMIT_SHA_RE.match(commit_sha):
+                    return {"ok": False, "message": "上游提交指纹异常，已拒绝更新"}
+                r_rel = sess.get(f"https://api.github.com/repos/{repo}/releases/latest", headers=gh_headers, timeout=15)
+                release_tag = str(_safe_json_dict(r_rel).get("tag_name") or "") if r_rel.status_code == 200 else ""
+
+                fetched_texts = {}
+                for fname in grp["files"]:
+                    r_code = sess.get(
+                        f"https://api.github.com/repos/{repo}/contents/{fname}?ref={commit_sha}",
+                        headers={"Accept": "application/vnd.github.raw", "User-Agent": "workbuddy-checkin-panel"},
+                        timeout=30,
+                    )
+                    if r_code.status_code != 200:
+                        return {"ok": False, "message": f"拉取 {fname} 失败：{_describe_github_http_error(r_code)}"}
+                    if "text/html" in str(r_code.headers.get("Content-Type") or "").lower():
+                        return {"ok": False, "message": f"上游返回异常网页而非源码（{fname}），已拒绝替换"}
+                    code_text = r_code.text.replace("\r\n", "\n").replace("\r", "\n")
+                    if len(code_text) < 3000 or "def main(" not in code_text:
+                        return {"ok": False, "message": f"源码完整性校验未通过（{fname}），已拒绝替换"}
+                    fetched_texts[fname] = code_text
+
+            pyc_fd, tmp_pyc = tempfile.mkstemp(prefix=".eng-pyc-", suffix=".pyc", dir=str(target_dir))
+            os.close(pyc_fd)
+            try:
+                for fname, code_text in fetched_texts.items():
+                    fd, tmp_p = tempfile.mkstemp(prefix=".eng-upd-", suffix=".py", dir=str(target_dir))
+                    with os.fdopen(fd, "wb") as fp:
+                        fp.write(code_text.encode("utf-8"))
+                        fp.flush()
+                        os.fsync(fp.fileno())
+                    py_compile.compile(tmp_p, cfile=tmp_pyc, doraise=True)
+                    staged_tmps[fname] = tmp_p
+
+                with self._state_lock:
+                    if self._current_run_id is not None:
+                        raise RuntimeError("检测到有新任务正在执行，已中止替换")
+                    for fname, tmp_p in staged_tmps.items():
+                        dst = target_dir / fname
+                        if dst.exists():
+                            backups[fname] = dst.read_bytes()
+                        _replace_with_retry(tmp_p, str(dst))
+                        replaced_files.append(fname)
+                        try:
+                            os.chmod(str(dst), 0o644)
+                        except OSError:
+                            pass
+            finally:
+                try:
+                    if os.path.exists(tmp_pyc):
+                        os.unlink(tmp_pyc)
+                except OSError:
+                    pass
+                for tmp_p in staged_tmps.values():
+                    if os.path.exists(tmp_p):
+                        try:
+                            os.unlink(tmp_p)
+                        except OSError:
+                            pass
+
+            _atomic_write_json(
+                target_dir / "upstream_meta.json",
+                {
+                    "upstream_repo": repo,
+                    "release_tag": release_tag,
+                    "commit_sha": commit_sha,
+                    "synced_at": now_str(),
+                },
+                mode=0o644,
+            )
+            updated_info = next((x for x in self.get_all_engines_info() if x["id"] == gid), {})
+            return {
+                "ok": True,
+                "message": f"{grp['name']}已同步至 {release_tag or commit_sha[:8]}",
+                "engine": updated_info,
+            }
+        except Exception as exc:
+            for fname in replaced_files:
+                dst = target_dir / fname
+                if fname in backups:
+                    try:
+                        dst.write_bytes(backups[fname])
+                    except OSError:
+                        pass
+            return {"ok": False, "message": f"更新 {grp['name']} 失败，已保留原版本：{_describe_github_net_error(exc)}"}
+        finally:
+            with self._state_lock:
+                self._updating_engine = False
+
     def check_upstream_update(self) -> dict:
         """查询上游仓库最新提交与发行版标签，对比本地版本。"""
         local = self.get_engine_info()
@@ -1977,23 +2211,29 @@ class RunManager:
         target_account: str = "",
         edition: str = "cn",
     ) -> tuple:
-        """异步启动一轮国内版或国际版签到任务，返回 (是否成功启动, 结果字典, HTTP 状态码)。"""
+        """异步启动一轮多平台签到任务（支持全部 8 个注册平台），返回 (是否成功启动, 结果字典, HTTP 状态码)。"""
         ed = str(edition or "cn").strip().lower()
-        if ed not in ("cn", "intl"):
-            return False, {"message": f"不支持的版区：{edition}"}, 400
+        if not is_valid_platform(ed):
+            return False, {"message": f"不支持的平台或版区：{edition}"}, 400
 
-        valid_modes = {"full", "query", "refresh", "report_only"} if ed == "intl" else {"full", "query", "refresh", "sign_retry"}
+        valid_modes = get_platform_valid_modes(ed)
         if mode not in valid_modes:
             return False, {"message": f"不支持的运行模式：{mode}"}, 400
 
+        generic_mode = is_generic_platform(ed)
         if ed == "intl":
             script_path = self.engine_dir / "workbuddy_intl_daily.py"
             if not script_path.exists():
                 return False, {"message": "找不到国际版签到引擎文件 engine/workbuddy_intl_daily.py"}, 500
-        else:
+        elif ed == "cn":
             script_path = self.engine_dir / "workbuddy_daily.py"
             if not script_path.exists():
                 return False, {"message": "找不到国内版签到引擎文件 engine/workbuddy_daily.py"}, 500
+        else:
+            grp = UPSTREAM_ENGINE_GROUPS[PLATFORM_REGISTRY[ed]["engine_group"]]
+            primary_file = self.engine_dir / grp["subdir"] / grp["primary_file"]
+            if not primary_file.exists():
+                return False, {"message": f"找不到 {PLATFORM_REGISTRY[ed]['name']} 引擎脚本 {grp['subdir']}/{grp['primary_file']}"}, 500
 
         with self._state_lock:
             if self._updating_engine:
@@ -2005,7 +2245,21 @@ class RunManager:
                 }, 409
 
             intl_env_tokens = ""
-            if ed == "intl":
+            generic_records = []
+            if generic_mode:
+                generic_records = self.store.platforms.select_accounts_for_run(ed, target_account=target_account)
+                if not generic_records:
+                    p_name = PLATFORM_REGISTRY[ed]["name"]
+                    tip = f"指定的 {p_name} 账号不存在" if target_account else f"暂无已启用的 {p_name} 账号，请先扫码/授权或导入凭据添加"
+                    return False, {"message": tip}, 400
+                selected_keys = [aid for aid, _ in generic_records]
+                if target_account:
+                    ent0 = generic_records[0][1]
+                    target_masked = str(ent0.get("remark") or ent0.get("label") or target_account)
+                else:
+                    target_masked = f"全部启用 {PLATFORM_REGISTRY[ed]['short_name']} 账号"
+                ed_cn = PLATFORM_REGISTRY[ed]["name"]
+            elif ed == "intl":
                 selected_keys, intl_env_tokens = self.store.prepare_intl_engine_state(target_uid=target_account)
                 if not selected_keys:
                     tip = "指定国际版账号不存在" if target_account else "暂无已启用的国际版账号，请先通过网页授权登录或导入凭据添加"
@@ -2044,7 +2298,7 @@ class RunManager:
 
             worker = threading.Thread(
                 target=self._execute_worker,
-                args=(run_id, mode, selected_keys, ed, intl_env_tokens),
+                args=(run_id, mode, selected_keys, ed, intl_env_tokens, generic_records),
                 daemon=True,
                 name=f"wb-run-{run_id}",
             )
@@ -2262,6 +2516,67 @@ class RunManager:
         timeout_sec = max(300, int(intl_opts.get("run_timeout_minutes", 30)) * 60)
         return cmd, env, timeout_sec, extra_secrets
 
+    def _build_generic_platform_cmd_and_env(
+        self,
+        run_id: int,
+        platform_id: str,
+        mode: str,
+        generic_records: list,
+    ) -> tuple:
+        """构造 6 大新平台受控子进程命令、受限 0600 任务文件、环境变量与敏感脱敏清单。"""
+        cfg = self.store.load_config()
+        notify = cfg.get("notify") or {}
+        opts = self.store.platforms.load_options(platform_id)
+        state_dir = self.store.platforms.state_dir(platform_id)
+
+        job_payload = {
+            "platform": platform_id,
+            "mode": mode,
+            "options": opts,
+            "accounts": [
+                {
+                    "account_id": aid,
+                    "display_name": str(ent.get("remark") or ent.get("label") or aid),
+                    "site": str(ent.get("site") or ""),
+                    "credentials": ent.get("credentials") or {},
+                }
+                for aid, ent in generic_records
+            ],
+        }
+
+        job_file = state_dir / f".job-{run_id}-{int(time.time() * 1000)}.json"
+        sync_file = state_dir / f".sync-{run_id}-{int(time.time() * 1000)}.json"
+        _atomic_write_json(job_file, job_payload, mode=0o600)
+
+        bootstrap_path = Path(__file__).resolve().parent / "platform_bootstrap.py"
+        cmd = [sys.executable, "-u", str(bootstrap_path), "--platform", platform_id, "--mode", mode]
+
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["TZ"] = "Asia/Shanghai"
+        env["WBPANEL_PLATFORM_JOB_FILE"] = str(job_file)
+        env["WBPANEL_PLATFORM_SYNC_FILE"] = str(sync_file)
+        env["WBPANEL_ENGINE_DIR"] = str(self.engine_dir)
+        env["WBPANEL_PLATFORM_STATE_DIR"] = str(state_dir)
+
+        extra_secrets = []
+        for _aid, ent in generic_records:
+            for cv in (ent.get("credentials") or {}).values():
+                if isinstance(cv, str) and len(cv.strip()) >= 12:
+                    extra_secrets.append(cv.strip())
+        for ok_k in ("proxy", "machine_token", "machine_code", "device_key_pem"):
+            val = str(opts.get(ok_k) or "").strip()
+            if len(val) >= 8:
+                extra_secrets.append(val)
+        for k, v in notify.items():
+            if k != "policy" and len(str(v or "").strip()) >= 8:
+                extra_secrets.append(str(v).strip())
+
+        timeout_sec = max(180, int(opts.get("run_timeout_minutes", 15)) * 60)
+        return cmd, env, timeout_sec, extra_secrets, state_dir, job_file, sync_file
+
     def _execute_worker(
         self,
         run_id: int,
@@ -2269,15 +2584,33 @@ class RunManager:
         selected_keys: list,
         edition: str = "cn",
         intl_env_tokens: str = "",
+        generic_records: list = None,
     ) -> None:
         t0 = time.monotonic()
         exit_code = -1
         timed_out = False
         extra_secrets = []
         is_intl = edition == "intl"
+        is_generic = is_generic_platform(edition)
+        cleanup_files = []
+        sync_file_path = None
         try:
             try:
-                if is_intl:
+                if is_generic:
+                    (
+                        cmd,
+                        env,
+                        timeout_sec,
+                        extra_secrets,
+                        p_state_dir,
+                        job_file_path,
+                        sync_file_path,
+                    ) = self._build_generic_platform_cmd_and_env(
+                        run_id, edition, mode, generic_records or []
+                    )
+                    cleanup_files.extend([job_file_path, sync_file_path])
+                    run_cwd = str(p_state_dir)
+                elif is_intl:
                     cmd, env, timeout_sec, extra_secrets = self._build_intl_subprocess_cmd_and_env(mode, intl_env_tokens)
                     run_cwd = str(self.store.intl_state_dir)
                 else:
@@ -2360,7 +2693,16 @@ class RunManager:
                 full_log = "\n".join(self._live_lines)
 
             try:
-                if is_intl:
+                if is_generic:
+                    parsed = parse_platform_run_output(
+                        platform_id=edition,
+                        log_text=full_log,
+                        selected_records=generic_records or [],
+                        mode=mode,
+                        exit_code=exit_code,
+                        cancelled=cancelled,
+                    )
+                elif is_intl:
                     parsed = parse_intl_run_output(
                         log_text=full_log,
                         selected_keys=selected_keys,
@@ -2386,9 +2728,17 @@ class RunManager:
                     "summary_public": {"edition": edition, "mode": mode, "status": "failed", "accounts": []},
                 }
 
-            # 无论成功还是失败，只要引擎中途轮换了任何账号的令牌，都立刻原子回写对应版区保险库
+            # 无论成功还是失败，只要引擎中途轮换了任何账号的令牌，都立刻原子回写对应保险库
             try:
-                if is_intl:
+                if is_generic:
+                    synced_creds = {}
+                    if sync_file_path is not None and sync_file_path.exists():
+                        try:
+                            synced_creds = json.loads(sync_file_path.read_text(encoding="utf-8"))
+                        except Exception:
+                            synced_creds = {}
+                    self.store.platforms.sync_back_after_run(edition, parsed["account_results"], synced_creds)
+                elif is_intl:
                     self.store.sync_back_from_intl_engine_state(selected_keys, parsed["account_results"])
                 else:
                     self.store.sync_back_from_engine_state(selected_keys, parsed["account_results"])
@@ -2397,14 +2747,14 @@ class RunManager:
 
             # 面板侧战报自动推送闭环：
             # - 国内版：6 渠道由上游透传，电报机器人由面板侧直发；
-            # - 国际版：已关闭上游简易推送（NO_NOTIFY=1），统一由面板向全部已配置 7 大渠道发送脱敏战报。
+            # - 国际版与 6 大新增平台：已禁用上游散装推送，统一由面板向全部已配置 7 大渠道发送脱敏战报。
             if mode not in ("query", "refresh"):
                 try:
                     latest_notify = self.store.load_config().get("notify") or {}
                     policy = str(latest_notify.get("policy") or "fail").strip().lower()
                     if should_trigger_run_telegram(mode, policy, parsed.get("overall_status", "failed")):
                         rpt_title, rpt_body = build_run_telegram_report(mode, parsed, duration, edition=edition)
-                        if is_intl:
+                        if is_intl or is_generic:
                             has_any_ch = any(
                                 str(latest_notify.get(k) or "").strip()
                                 for k in latest_notify
@@ -2425,7 +2775,8 @@ class RunManager:
                                     extra_secrets=extra_secrets,
                                 )
                                 tag_label = "[面板通知]" if send_res.get("ok") else "[面板告警]"
-                                notice_line = f"[{now_str()}] {tag_label} 国际版多渠道战报推送：{safe_rcpt}"
+                                plat_title = PLATFORM_REGISTRY.get(edition, {}).get("name", edition)
+                                notice_line = f"[{now_str()}] {tag_label} {plat_title}多渠道战报推送：{safe_rcpt}"
                                 with self._state_lock:
                                     self._append_live_line_locked(notice_line)
                                 full_log += f"\n{notice_line}"
@@ -2471,6 +2822,12 @@ class RunManager:
             except Exception:
                 pass
         finally:
+            for tmp_f in cleanup_files:
+                try:
+                    if tmp_f is not None and tmp_f.exists():
+                        tmp_f.unlink()
+                except OSError:
+                    pass
             # 无论中间出现何种异常，必须取消兜底定时器并保证全局单实例状态复位，绝不永久锁死 409
             with self._state_lock:
                 self._cancel_force_kill_timer_locked()

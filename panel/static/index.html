@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WorkBuddy 自动签到管理面板</title>
+  <title>多平台自动签到总控台</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -29,14 +29,14 @@
           </svg>
         </div>
         <div>
-          <h1>WorkBuddy 自动签到控制台</h1>
-          <p class="muted">国内版与国际版双区全自动托管 · 零容器轻量自部署</p>
+          <h1>多平台自动签到总控台</h1>
+          <p class="muted">WorkBuddy · 小浣熊 · Qoder · MiniMax · Trae · 豆包工作 统一托管</p>
         </div>
       </div>
 
       <div class="login-pills">
-        <span class="micro-pill">双区隔离保险库</span>
-        <span class="micro-pill">短信与网页授权</span>
+        <span class="micro-pill">8 平台隔离保险库</span>
+        <span class="micro-pill">扫码与网页授权</span>
         <span class="micro-pill">北京时间调度</span>
       </div>
 
@@ -74,7 +74,7 @@
           </div>
           <div class="brand-text">
             <div class="brand-title">自动签到台</div>
-            <div id="sidebar-version" class="brand-sub">双区控制台 · 载入中</div>
+            <div id="sidebar-version" class="brand-sub">多平台控制台 · 载入中</div>
           </div>
         </div>
 
@@ -145,7 +145,7 @@
           <div class="ver-rows">
             <div class="ver-row">
               <span class="ver-lbl">面板</span>
-              <span id="sidebar-ver-panel-val" class="ver-num">v1.4.0</span>
+              <span id="sidebar-ver-panel-val" class="ver-num">v2.0.0</span>
               <span id="sidebar-ver-panel-tag" class="ver-pill is-muted">待检</span>
             </div>
             <div class="ver-row">
@@ -248,7 +248,7 @@
 
           <article class="stat-card">
             <div class="stat-card-top">
-              <span class="stat-label">双区引擎与资源</span>
+              <span class="stat-label">多平台引擎与资源</span>
               <span class="stat-icon stat-icon-amber">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3m6-3v3M9 20v3m6-3v3M20 9h3m-3 5h3M1 9h3m-3 5h3"/></svg>
               </span>
@@ -256,6 +256,18 @@
             <div id="stat-engine" class="stat-value">--</div>
             <div id="stat-engine-sub" class="stat-sub muted">服务运行中</div>
           </article>
+        </div>
+
+        <!-- 多平台态势矩阵带 -->
+        <div class="card platform-strip-card">
+          <div class="platform-strip-head">
+            <div>
+              <h3>多平台托管态势</h3>
+              <p class="muted">点击任一平台卡片即可快速切换下方快捷指令与账号资产视图，各平台保险库物理隔离互不串区</p>
+            </div>
+            <span id="platform-strip-summary" class="micro-pill">8 个平台槽位就绪</span>
+          </div>
+          <div id="overview-platform-strip" class="platform-strip-grid" role="tablist" aria-label="多平台快速切换矩阵"></div>
         </div>
 
         <!-- 指令台 + 24 小时调度轨道 -->
@@ -266,9 +278,15 @@
                 <h3>快捷调度指令</h3>
                 <p id="command-edition-desc" class="muted">单实例互斥执行，轮换后的刷新令牌自动原子写回本地保险库。</p>
               </div>
-              <div id="cmd-edition-switch" class="seg-group edition-mini-seg" role="tablist" aria-label="快捷指令版区切换">
-                <button type="button" class="seg-btn active" data-cmd-edition="cn">国内版</button>
-                <button type="button" class="seg-btn is-intl-seg" data-cmd-edition="intl">国际版</button>
+              <div id="cmd-edition-switch" class="seg-group edition-mini-seg platform-seg-wrap" role="tablist" aria-label="快捷指令平台切换">
+                <button type="button" class="seg-btn active" data-cmd-edition="cn">WB 国内</button>
+                <button type="button" class="seg-btn is-intl-seg" data-cmd-edition="intl">WB 国际</button>
+                <button type="button" class="seg-btn" data-cmd-edition="raccoon">小浣熊</button>
+                <button type="button" class="seg-btn" data-cmd-edition="qoder_cn">Qoder 国内</button>
+                <button type="button" class="seg-btn" data-cmd-edition="qoder_global">Qoder 国际</button>
+                <button type="button" class="seg-btn" data-cmd-edition="minimax">MiniMax</button>
+                <button type="button" class="seg-btn" data-cmd-edition="trae">Trae</button>
+                <button type="button" class="seg-btn" data-cmd-edition="doubaowork">豆包工作</button>
               </div>
             </div>
             <div class="command-btn-row">
@@ -326,9 +344,15 @@
         <div class="section-header">
           <div class="section-title-group">
             <h3>账号资产与凭据寿命</h3>
-            <div id="overview-edition-switch" class="seg-group edition-mini-seg" role="tablist" aria-label="总览账号版区切换">
-              <button type="button" class="seg-btn active" data-ov-edition="cn">国内版 <span id="ov-cnt-cn" class="seg-cnt">0</span></button>
-              <button type="button" class="seg-btn is-intl-seg" data-ov-edition="intl">国际版 <span id="ov-cnt-intl" class="seg-cnt">0</span></button>
+            <div id="overview-edition-switch" class="seg-group edition-mini-seg platform-seg-wrap" role="tablist" aria-label="总览账号平台切换">
+              <button type="button" class="seg-btn active" data-ov-edition="cn">WB 国内 <span id="ov-cnt-cn" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn is-intl-seg" data-ov-edition="intl">WB 国际 <span id="ov-cnt-intl" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn" data-ov-edition="raccoon">小浣熊 <span id="ov-cnt-raccoon" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn" data-ov-edition="qoder_cn">Qoder 国内 <span id="ov-cnt-qoder_cn" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn" data-ov-edition="qoder_global">Qoder 国际 <span id="ov-cnt-qoder_global" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn" data-ov-edition="minimax">MiniMax <span id="ov-cnt-minimax" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn" data-ov-edition="trae">Trae <span id="ov-cnt-trae" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn" data-ov-edition="doubaowork">豆包工作 <span id="ov-cnt-doubaowork" class="seg-cnt">0</span></button>
             </div>
             <span id="overview-total-credits" class="credit-sum-chip hidden"></span>
             <span id="overview-expiring-credits" class="credit-exp-sum-chip hidden"></span>
@@ -384,16 +408,46 @@
             <div class="vault-head-top">
               <div class="vault-title-row">
                 <h3 id="accounts-vault-title">国内版账号保险库</h3>
-                <div id="accounts-edition-switch" class="edition-seg-pill" role="tablist" aria-label="账号保险库版区切换">
+                <div id="accounts-edition-switch" class="edition-seg-pill platform-vault-tabs" role="tablist" aria-label="账号保险库平台切换">
                   <button type="button" class="edition-tab active" data-acc-edition="cn" role="tab" aria-selected="true" title="workbuddy.cn 国内版保险库">
                     <span class="edition-tab-dot is-cn" aria-hidden="true"></span>
-                    <span class="edition-tab-name">国内版</span>
+                    <span class="edition-tab-name">WB 国内</span>
                     <span id="acc-tab-cnt-cn" class="edition-tab-cnt">0</span>
                   </button>
                   <button type="button" class="edition-tab is-intl" data-acc-edition="intl" role="tab" aria-selected="false" title="workbuddy.ai 国际版保险库">
                     <span class="edition-tab-dot is-intl" aria-hidden="true"></span>
-                    <span class="edition-tab-name">国际版</span>
+                    <span class="edition-tab-name">WB 国际</span>
                     <span id="acc-tab-cnt-intl" class="edition-tab-cnt">0</span>
+                  </button>
+                  <button type="button" class="edition-tab" data-acc-edition="raccoon" role="tab" aria-selected="false" title="xiaohuanxiong.com 商汤小浣熊保险库">
+                    <span class="edition-tab-dot is-raccoon" aria-hidden="true"></span>
+                    <span class="edition-tab-name">小浣熊</span>
+                    <span id="acc-tab-cnt-raccoon" class="edition-tab-cnt">0</span>
+                  </button>
+                  <button type="button" class="edition-tab" data-acc-edition="qoder_cn" role="tab" aria-selected="false" title="qoder.com.cn Qoder 国内版保险库">
+                    <span class="edition-tab-dot is-qoder_cn" aria-hidden="true"></span>
+                    <span class="edition-tab-name">Qoder 国内</span>
+                    <span id="acc-tab-cnt-qoder_cn" class="edition-tab-cnt">0</span>
+                  </button>
+                  <button type="button" class="edition-tab" data-acc-edition="qoder_global" role="tab" aria-selected="false" title="qoder.com Qoder 国际版保险库">
+                    <span class="edition-tab-dot is-qoder_global" aria-hidden="true"></span>
+                    <span class="edition-tab-name">Qoder 国际</span>
+                    <span id="acc-tab-cnt-qoder_global" class="edition-tab-cnt">0</span>
+                  </button>
+                  <button type="button" class="edition-tab" data-acc-edition="minimax" role="tab" aria-selected="false" title="agent.minimax.cn MiniMax 编程版保险库">
+                    <span class="edition-tab-dot is-minimax" aria-hidden="true"></span>
+                    <span class="edition-tab-name">MiniMax</span>
+                    <span id="acc-tab-cnt-minimax" class="edition-tab-cnt">0</span>
+                  </button>
+                  <button type="button" class="edition-tab" data-acc-edition="trae" role="tab" aria-selected="false" title="trae.cn Trae 自动签到保险库">
+                    <span class="edition-tab-dot is-trae" aria-hidden="true"></span>
+                    <span class="edition-tab-name">Trae</span>
+                    <span id="acc-tab-cnt-trae" class="edition-tab-cnt">0</span>
+                  </button>
+                  <button type="button" class="edition-tab" data-acc-edition="doubaowork" role="tab" aria-selected="false" title="doubao.com 豆包工作纯接口保险库">
+                    <span class="edition-tab-dot is-doubaowork" aria-hidden="true"></span>
+                    <span class="edition-tab-name">豆包工作</span>
+                    <span id="acc-tab-cnt-doubaowork" class="edition-tab-cnt">0</span>
                   </button>
                 </div>
               </div>
@@ -406,6 +460,10 @@
                   <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
                   <span>网页一键授权登录</span>
                 </button>
+                <button id="btn-open-platform-auth" type="button" class="btn btn-primary btn-vault-primary hidden">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v3h-3M14 20h7"/></svg>
+                  <span id="btn-platform-auth-label">扫码 / 授权登录</span>
+                </button>
                 <button id="btn-open-import-modal" type="button" class="btn btn-secondary">
                   <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                   <span id="btn-import-label">导入凭据</span>
@@ -417,6 +475,19 @@
               </div>
             </div>
             <p id="accounts-vault-desc" class="muted vault-head-desc">workbuddy.cn · 凭据仅落盘于服务器受限目录（权限 0600），日常列表全程脱敏展示。</p>
+            <details id="platform-options-card" class="platform-options-drawer hidden">
+              <summary>
+                <span id="platform-options-title">当前平台运行与代理配置</span>
+                <span id="platform-options-badge" class="micro-pill">默认配置</span>
+              </summary>
+              <form id="platform-options-form" class="platform-options-body stack-sm" novalidate>
+                <div id="platform-options-fields" class="form-grid-2"></div>
+                <div class="platform-options-footer">
+                  <button id="btn-save-platform-options" type="submit" class="btn btn-sm btn-primary">保存当前平台配置</button>
+                  <span class="muted">独立落盘于当前平台隔离目录（0600），互不影响</span>
+                </div>
+              </form>
+            </details>
           </div>
 
           <div class="accounts-toolbar">
@@ -487,10 +558,21 @@
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                 <span>新增国际版节点</span>
               </button>
+              <div class="schedule-add-plat-group">
+                <select id="schedule-add-platform-select" class="sort-select" aria-label="选择要新增定时节点的平台">
+                  <option value="raccoon">商汤小浣熊</option>
+                  <option value="qoder_cn">Qoder 国内版</option>
+                  <option value="qoder_global">Qoder 国际版</option>
+                  <option value="minimax">MiniMax 编程版</option>
+                  <option value="trae">Trae 自动签到</option>
+                  <option value="doubaowork">豆包工作</option>
+                </select>
+                <button id="btn-add-platform-schedule" type="button" class="btn btn-secondary">新增平台节点</button>
+              </div>
               <button id="btn-reset-recommended-schedules" type="button" class="btn btn-ghost">恢复推荐三档</button>
               <button id="btn-save-scheduler" type="button" class="btn btn-primary">保存定时计划</button>
             </div>
-            <span id="schedule-count-chip" class="micro-pill">0 / 24 节点</span>
+            <span id="schedule-count-chip" class="micro-pill">0 / 48 节点</span>
           </div>
         </div>
 
@@ -653,10 +735,16 @@
                 <button id="btn-reload-runs" type="button" class="btn btn-xs btn-ghost">刷新</button>
               </div>
             </div>
-            <div id="runs-edition-filters" class="seg-group runs-edition-bar" role="tablist" aria-label="执行历史版区筛选">
+            <div id="runs-edition-filters" class="seg-group runs-edition-bar platform-seg-wrap" role="tablist" aria-label="执行历史平台筛选">
               <button type="button" class="seg-btn active" data-runs-edition="all">全部</button>
-              <button type="button" class="seg-btn" data-runs-edition="cn">国内版</button>
-              <button type="button" class="seg-btn is-intl-seg" data-runs-edition="intl">国际版</button>
+              <button type="button" class="seg-btn" data-runs-edition="cn">WB 国内</button>
+              <button type="button" class="seg-btn is-intl-seg" data-runs-edition="intl">WB 国际</button>
+              <button type="button" class="seg-btn" data-runs-edition="raccoon">小浣熊</button>
+              <button type="button" class="seg-btn" data-runs-edition="qoder_cn">Qoder 国内</button>
+              <button type="button" class="seg-btn" data-runs-edition="qoder_global">Qoder 国际</button>
+              <button type="button" class="seg-btn" data-runs-edition="minimax">MiniMax</button>
+              <button type="button" class="seg-btn" data-runs-edition="trae">Trae</button>
+              <button type="button" class="seg-btn" data-runs-edition="doubaowork">豆包</button>
             </div>
             <div id="runs-sidebar-list" class="runs-list"></div>
           </div>
@@ -772,6 +860,16 @@
             <button id="btn-check-engine" type="button" class="btn btn-secondary">检查上游更新</button>
             <button id="btn-update-engine" type="button" class="btn btn-primary">安全更新到上游最新版</button>
           </div>
+        </div>
+
+        <div id="multi-engines-card" class="card stack-md">
+          <div class="card-header">
+            <div>
+              <h3>多平台开源引擎矩阵（6 大 MIT 上游引擎）</h3>
+              <p class="muted">全部引擎独立存放于受控目录，支持逐组检查最新提交并经语法编译门禁与完整回滚保护热更新。</p>
+            </div>
+          </div>
+          <div id="multi-engines-list" class="multi-engine-list"></div>
         </div>
 
         <div class="card stack-md">
@@ -1091,6 +1189,102 @@
         <div id="intl-oauth-feedback" class="alert hidden" role="alert"></div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close-modal="modal-intl-oauth">关闭窗口</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：新平台交互登录（微信扫码 / 设备授权 / 网页回调） -->
+  <div id="modal-platform-auth" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-plat-auth-title">
+    <div class="modal-card" tabindex="-1">
+      <div class="modal-header">
+        <div>
+          <h3 id="modal-plat-auth-title">平台交互式授权登录</h3>
+          <p id="modal-plat-auth-subtitle" class="muted">零抓包安全获取登录态，凭据自动以 0600 权限存入该平台隔离保险库</p>
+        </div>
+        <button type="button" class="btn-close" data-close-modal="modal-platform-auth" aria-label="关闭">×</button>
+      </div>
+      <div class="stack-md">
+        <div id="plat-auth-mode-tabs" class="seg-group hidden" role="tablist" aria-label="授权方式切换">
+          <button type="button" class="seg-btn active" data-plat-auth-mode="qr">微信扫码（推荐）</button>
+          <button type="button" class="seg-btn" data-plat-auth-mode="web">网页回调兑换</button>
+        </div>
+        <div id="plat-auth-site-wrap" class="field hidden">
+          <span>MiniMax 所属站点</span>
+          <select id="plat-auth-site-select">
+            <option value="cn">国内站（agent.minimax.cn）</option>
+            <option value="global">国际站（agent.minimax.io）</option>
+          </select>
+        </div>
+        <label class="field">
+          <span>账号备注（可选）</span>
+          <input id="plat-auth-remark" type="text" maxlength="40" placeholder="例如：主力号 / 备用号">
+        </label>
+
+        <!-- 微信扫码面板（小浣熊） -->
+        <div id="plat-auth-qr-pane" class="plat-auth-pane hidden">
+          <div class="plat-qr-stage">
+            <div class="platform-qr-frame">
+              <img id="plat-auth-qr-img" src="" alt="商汤小浣熊微信登录二维码" width="208" height="208">
+            </div>
+            <div class="plat-qr-copy">
+              <div id="plat-auth-qr-status" class="intl-poll-status" role="status">
+                <span class="pulse-dot"></span>
+                <span id="plat-auth-qr-text">正在生成登录二维码...</span>
+              </div>
+              <p class="muted">打开手机微信「扫一扫」识别二维码并确认，确认后将自动换取约 30 天可滚动续期登录态并加密入库。</p>
+              <div class="btn-group">
+                <button id="btn-plat-qr-refresh" type="button" class="btn btn-sm btn-secondary">刷新二维码</button>
+                <button id="btn-plat-qr-copy-url" type="button" class="btn btn-sm btn-ghost">复制扫码链接</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 网页回调面板（小浣熊备选） -->
+        <div id="plat-auth-web-pane" class="plat-auth-pane hidden">
+          <ol class="intl-oauth-steps">
+            <li>点击下方「打开官方网页登录」并完成账号登录。</li>
+            <li>浏览器跳转至 <code>office-raccoon://auth/callback?...</code> 时，复制地址栏完整链接粘贴到下方兑换框。</li>
+          </ol>
+          <div class="btn-group">
+            <a id="plat-auth-web-link" class="btn btn-sm btn-primary" href="#" target="_blank" rel="noopener noreferrer">打开官方网页登录</a>
+            <button id="btn-plat-web-regen" type="button" class="btn btn-sm btn-ghost">重新生成授权链接</button>
+          </div>
+          <label class="field">
+            <span>粘贴完整回调链接</span>
+            <input id="plat-auth-web-callback" type="text" placeholder="office-raccoon://auth/callback?code=...&state=...">
+          </label>
+          <button id="btn-plat-web-submit" type="button" class="btn btn-primary">兑换并加密入库</button>
+        </div>
+
+        <!-- 设备授权流面板（Qoder 双区 / MiniMax） -->
+        <div id="plat-auth-oauth-pane" class="plat-auth-pane hidden">
+          <div id="plat-oauth-step1" class="intl-oauth-panel">
+            <p id="plat-oauth-intro" class="muted">点击下方按钮生成一次性设备授权链接，在浏览器中确认后自动回传令牌并加密入库。</p>
+            <button id="btn-plat-oauth-start" type="button" class="btn btn-primary btn-block">生成官方设备授权链接</button>
+          </div>
+          <div id="plat-oauth-step2" class="intl-oauth-panel hidden">
+            <div id="plat-oauth-usercode-box" class="plat-usercode-box hidden">
+              <span class="muted">授权确认码：</span>
+              <strong id="plat-oauth-usercode">----</strong>
+            </div>
+            <div class="intl-oauth-actions">
+              <a id="plat-oauth-open-link" class="btn btn-primary" href="#" target="_blank" rel="noopener noreferrer">打开官方授权页</a>
+              <button id="btn-plat-oauth-copy" type="button" class="btn btn-secondary">复制链接</button>
+              <button id="btn-plat-oauth-regen" type="button" class="btn btn-ghost">重新生成</button>
+            </div>
+            <div id="plat-oauth-poll-box" class="intl-poll-status" role="status">
+              <span class="pulse-dot"></span>
+              <span id="plat-oauth-poll-text">等待在浏览器中点击确认授权...</span>
+              <span id="plat-oauth-poll-timer" class="intl-poll-timer">05:00</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="plat-auth-feedback" class="alert hidden" role="alert"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-platform-auth">关闭窗口</button>
         </div>
       </div>
     </div>

@@ -3,19 +3,146 @@
   "use strict";
 
   const PAGE_META = {
-    overview: ["总览仪表盘", "国内版与国际版双区资产全景、北京时间调度轨道与最新执行流水"],
-    accounts: ["账号与凭据", "国内版短信登录与国际版网页授权接入、多格式导入导出与批量管理"],
-    schedule: ["定时与策略", "可视化 24 小时双区节点编排、国内任务与国际版代理策略调优"],
-    logs: ["执行日志", "语法高亮脱敏日志终端、双区历史筛选与运行中实时追踪"],
-    system: ["推送与系统", "7 通道多端通知推送、上游双引擎原子更新与访问安全"],
+    overview: ["总览仪表盘", "8 平台托管态势全景、北京时间调度轨道与最新执行流水"],
+    accounts: ["账号与凭据", "8 平台物理隔离保险库、微信扫码与设备授权、多格式导入导出"],
+    schedule: ["定时与策略", "可视化 24 小时跨平台定时编排、任务与代理策略调优"],
+    logs: ["执行日志", "语法高亮脱敏日志终端、全平台历史筛选与运行中实时追踪"],
+    system: ["推送与系统", "7 通道多端通知推送、6 大开源上游引擎矩阵与访问安全"],
   };
 
   const TAB_ORDER = ["overview", "accounts", "schedule", "logs", "system"];
-  const MAX_SCHEDULES = 24;
+  const MAX_SCHEDULES = 48;
+
+  const GENERIC_PLATFORM_IDS = ["raccoon", "qoder_cn", "qoder_global", "minimax", "trae", "doubaowork"];
+  const ALL_PLATFORM_IDS = ["cn", "intl"].concat(GENERIC_PLATFORM_IDS);
+  function isGenericPlatform(ed) {
+    return GENERIC_PLATFORM_IDS.indexOf(String(ed || "")) !== -1;
+  }
+
+  const PLATFORM_UI_META = {
+    cn: {
+      name: "WorkBuddy 国内版",
+      shortName: "WB 国内",
+      domain: "workbuddy.cn",
+      authLabel: "短信验证码登录添加",
+      desc: "workbuddy.cn · 凭据仅落盘于服务器受限目录（权限 0600），日常列表全程脱敏展示。",
+    },
+    intl: {
+      name: "WorkBuddy 国际版",
+      shortName: "WB 国际",
+      domain: "workbuddy.ai",
+      authLabel: "网页一键授权登录",
+      desc: "workbuddy.ai · 独立物理隔离存储（权限 0600），与国内版防串区，支持约 1 年长效刷新令牌。",
+    },
+    raccoon: {
+      name: "商汤小浣熊",
+      shortName: "小浣熊",
+      domain: "xiaohuanxiong.com",
+      authLabel: "微信扫码 / 网页登录",
+      hasInteractiveAuth: true,
+      supportsSingleRefresh: true,
+      desc: "xiaohuanxiong.com · 微信扫码/桌面 auth.json 接入、约 30 天滚动续期、余额账单核对与 21 天打卡（滑块项合规提示前往官网手动领）。",
+      importChips: ["桌面 auth.json", "备注|AT|RT|组织", "RACCOON_TOKENS", "Magpie JSON", "完整备份 JSON"],
+      importPlaceholder: "可直接拖拽或粘贴桌面 auth.json、备注|access_token|refresh_token、RACCOON_TOKENS=... 或 JSON 备份",
+      exportSamples: {
+        lines: "小浣熊主号|eyJ...访问令牌...|rt_...刷新令牌...",
+        env: "RACCOON_TOKENS=小浣熊主号|eyJ...访问令牌...|rt_...刷新令牌...",
+        json: '{\n  "platform": "raccoon",\n  "accounts": [{"remark": "主号", "credentials": {"access_token": "eyJ...", "refresh_token": "rt_..."}}]\n}',
+        auth_json: '{\n  "access_token": "eyJ...",\n  "refresh_token": "rt_...",\n  "officeIdentity": "personal"\n}',
+        magpie: '[\n  {"id": "rc_xxxx", "provider": "raccoon", "access_token": "eyJ...", "refresh_token": "rt_..."}\n]',
+      },
+    },
+    qoder_cn: {
+      name: "Qoder 国内版",
+      shortName: "Qoder 国内",
+      domain: "qoder.com.cn",
+      authLabel: "网页一键设备授权",
+      hasInteractiveAuth: true,
+      supportsSingleRefresh: true,
+      desc: "qoder.com.cn · 中国版隔离保险库，支持网页设备授权、每日 10:00 后额度领取、任务中心与自动续期。",
+      importChips: ["备注|dt-AT|drt-RT", "QODER_TOKENS", "qoder_tokens.json", "完整备份 JSON"],
+      importPlaceholder: "粘贴 备注|dt-xxxx|drt-xxxx、QODER_TOKENS=... 或 qoder_tokens.json / 完整备份 JSON",
+      exportSamples: {
+        lines: "国内主号|dt-xxxx...访问令牌|drt-xxxx...刷新令牌",
+        env: "QODER_TOKENS=国内主号|dt-xxxx...|drt-xxxx...",
+        json: '{\n  "platform": "qoder_cn",\n  "accounts": [{"remark": "国内主号", "credentials": {"access_token": "dt-...", "refresh_token": "drt-..."}}]\n}',
+      },
+    },
+    qoder_global: {
+      name: "Qoder 国际版",
+      shortName: "Qoder 国际",
+      domain: "qoder.com",
+      authLabel: "网页一键设备授权",
+      hasInteractiveAuth: true,
+      supportsSingleRefresh: true,
+      desc: "qoder.com · 国际版硬隔离保险库，支持网页设备授权、设备三件套配置与独立代理，严防与国内版串区。",
+      importChips: ["备注|dt-AT|drt-RT|uid", "QODER_GLOBAL_TOKENS", "完整备份 JSON"],
+      importPlaceholder: "粘贴 备注|dt-xxxx|drt-xxxx|uid、QODER_GLOBAL_TOKENS=... 或完整备份 JSON",
+      exportSamples: {
+        lines: "国际主号|dt-xxxx...访问令牌|drt-xxxx...刷新令牌|uid_123",
+        env: "QODER_GLOBAL_TOKENS=国际主号|dt-xxxx...|drt-xxxx...|uid_123",
+        json: '{\n  "platform": "qoder_global",\n  "accounts": [{"remark": "国际主号", "credentials": {"access_token": "dt-...", "refresh_token": "drt-...", "uid": "uid_123"}}]\n}',
+      },
+    },
+    minimax: {
+      name: "MiniMax 编程版",
+      shortName: "MiniMax",
+      domain: "agent.minimax.cn",
+      authLabel: "网页设备授权登录",
+      hasInteractiveAuth: true,
+      supportsSingleRefresh: true,
+      desc: "agent.minimax.cn / .io · 支持设备流授权或桌面 auth.json 导入，采用目录锁互斥轮换续期，每日 400/1000 积分。",
+      importChips: ["桌面 auth.json", "备注|mmoat_AT|RT|cn", "完整备份 JSON"],
+      importPlaceholder: "上传或粘贴桌面客户端 ~/.minimax/auth/.../auth.json、或 备注|mmoat_xxx|rt_xxx|cn",
+      exportSamples: {
+        json: '{\n  "platform": "minimax",\n  "accounts": [{"remark": "编程主号", "site": "cn", "credentials": {"access_token": "mmoat_...", "refresh_token": "rt_..."}}]\n}',
+        auth_json: '{\n  "schemaVersion": 1,\n  "records": {"com.minimax.mcode.oauth.prod.cn\\u0000...": {"accessToken": "mmoat_...", "refreshToken": "rt_..."}}\n}',
+        lines: "编程主号|mmoat_...访问令牌|rt_...刷新令牌|cn",
+      },
+    },
+    trae: {
+      name: "Trae 自动签到",
+      shortName: "Trae",
+      domain: "trae.cn",
+      authLabel: "导入账号与设备密钥",
+      hasInteractiveAuth: false,
+      supportsSingleRefresh: false,
+      desc: "trae.cn · 支持 TRAE_ACCOUNTS JSON 与 ECDSA 设备证明密钥导入、每轮临时设备号抗 9074 限流、只读积分与到期包监控。",
+      importChips: ["TRAE_ACCOUNTS JSON", "TRAE_CONFIG JSON", "备注|RT|AT|uid", "完整备份 JSON"],
+      importPlaceholder: '粘贴 TRAE_ACCOUNTS JSON 数组（含 refreshToken / uid / deviceKeyPem / devicePubPem / machineId）或 备注|RT|AT|uid',
+      exportSamples: {
+        trae_accounts: '[\n  {"name": "Trae主号", "refreshToken": "rt_...", "uid": "u_...", "deviceId": "1234567890123456"}\n]',
+        env: 'TRAE_ACCOUNTS=[{"name":"Trae主号","refreshToken":"rt_..."}]',
+        json: '{\n  "platform": "trae",\n  "accounts": [{"remark": "Trae主号", "credentials": {"refreshToken": "rt_..."}}]\n}',
+      },
+    },
+    doubaowork: {
+      name: "豆包工作",
+      shortName: "豆包工作",
+      domain: "doubao.com",
+      authLabel: "导入会话 Cookie",
+      hasInteractiveAuth: false,
+      supportsSingleRefresh: false,
+      desc: "doubao.com · 基于会话 Cookie 的纯接口每日奖励与探索任务巡检（严禁启用无头浏览器，保持零容器轻量架构）。",
+      importChips: ["备注|sessionid=...", "DOUBAOWORK_COOKIES", "纯 Cookie 文本", "完整备份 JSON"],
+      importPlaceholder: "粘贴 备注|sessionid=...; sessionid_ss=... 或 DOUBAOWORK_COOKIES=... 或完整备份 JSON",
+      exportSamples: {
+        lines: "豆包主号|sessionid=***; sessionid_ss=***",
+        env: 'DOUBAOWORK_COOKIES="豆包主号|sessionid=***; sessionid_ss=***"',
+        json: '{\n  "platform": "doubaowork",\n  "accounts": [{"remark": "豆包主号", "credentials": {"cookie": "sessionid=***"}}]\n}',
+      },
+    },
+  };
 
   const EDITION_LABEL = {
-    cn: "国内版",
-    intl: "国际版",
+    cn: "WB 国内",
+    intl: "WB 国际",
+    raccoon: "小浣熊",
+    qoder_cn: "Qoder 国内",
+    qoder_global: "Qoder 国际",
+    minimax: "MiniMax",
+    trae: "Trae",
+    doubaowork: "豆包工作",
   };
 
   const MODE_LABEL = {
@@ -38,6 +165,30 @@
       ["query", "仅查询资产"],
       ["refresh", "刷新全部令牌"],
       ["report_only", "仅活跃上报"],
+    ],
+    raccoon: [
+      ["full", "每日签到与任务"],
+      ["query", "仅查余额与账单"],
+    ],
+    qoder_cn: [
+      ["full", "每日额度领取"],
+      ["refresh", "仅续期令牌"],
+    ],
+    qoder_global: [
+      ["full", "每日额度领取"],
+      ["refresh", "仅续期令牌"],
+    ],
+    minimax: [
+      ["full", "自动每日签到"],
+      ["query", "仅查签到与积分"],
+    ],
+    trae: [
+      ["full", "抗限流每日签到"],
+      ["query", "只读积分与到期监控"],
+    ],
+    doubaowork: [
+      ["full", "纯接口每日签到"],
+      ["query", "仅查活动与任务"],
     ],
   };
 
@@ -468,6 +619,19 @@
     accountSort: "priority",
     selectedAccountIds: new Set(),
     selectedIntlIds: new Set(),
+    selectedPlatformIds: {},
+    platformAccounts: {},
+    platformOptions: {},
+    platformExportFormats: {},
+    exportPlatformFormat: {},
+    platAuthPlatform: "",
+    platAuthMode: "qr",
+    platAuthId: "",
+    platAuthUrl: "",
+    platAuthTimer: null,
+    platAuthTickTimer: null,
+    platAuthDeadline: 0,
+    platAuthPolling: false,
     batchBusy: false,
     importFilename: "",
     exportScope: "all",
@@ -728,6 +892,8 @@
       state.remarkTargetEdition = "cn";
     } else if (targetId === "modal-intl-oauth") {
       stopIntlOauthPolling();
+    } else if (targetId === "modal-platform-auth") {
+      stopPlatformAuthPolling();
     }
     if (state.activeModalId === targetId) {
       state.activeModalId = null;
@@ -998,21 +1164,88 @@
     state.intlOauthDeadline = 0;
   }
 
+  function stopPlatformAuthPolling() {
+    if (state.platAuthTimer) {
+      clearInterval(state.platAuthTimer);
+      state.platAuthTimer = null;
+    }
+    if (state.platAuthTickTimer) {
+      clearInterval(state.platAuthTickTimer);
+      state.platAuthTickTimer = null;
+    }
+    state.platAuthPolling = false;
+    state.platAuthId = "";
+    state.platAuthUrl = "";
+    state.platAuthDeadline = 0;
+  }
+
+  function normalizeGenericAccount(raw) {
+    const a = Object.assign({}, raw || {});
+    const healthMap = { healthy: "正常", expiring: "即将到期", expired: "凭据失效", paused: "已暂停" };
+    a.id = String(a.account_id || a.id || "");
+    a.health_label = a.health_label || healthMap[a.health] || "正常";
+    a.masked_phone = a.display_name || a.label || a.id;
+    return a;
+  }
+
   function getEditionAccounts(edition) {
+    const ed = String(edition || "cn");
+    if (isGenericPlatform(ed)) {
+      const cached = state.platformAccounts[ed];
+      return Array.isArray(cached) ? cached : [];
+    }
     if (!state.overview) return [];
-    return edition === "intl"
+    return ed === "intl"
       ? (Array.isArray(state.overview.intl_accounts) ? state.overview.intl_accounts : [])
       : (Array.isArray(state.overview.accounts) ? state.overview.accounts : []);
   }
 
   function getSelectedSetForEdition(edition) {
-    return edition === "intl" ? state.selectedIntlIds : state.selectedAccountIds;
+    const ed = String(edition || "cn");
+    if (ed === "cn") return state.selectedAccountIds;
+    if (ed === "intl") return state.selectedIntlIds;
+    if (!state.selectedPlatformIds[ed]) state.selectedPlatformIds[ed] = new Set();
+    return state.selectedPlatformIds[ed];
+  }
+
+  function getAccountApiBase(edition) {
+    const ed = String(edition || "cn");
+    if (ed === "intl") return "/api/intl/accounts/";
+    if (isGenericPlatform(ed)) return "/api/platforms/" + encodeURIComponent(ed) + "/accounts/";
+    return "/api/accounts/";
   }
 
   function renderEditionBadge(edition) {
-    return edition === "intl"
-      ? '<span class="edition-badge edition-badge-intl">国际</span>'
-      : '<span class="edition-badge edition-badge-cn">国内</span>';
+    const ed = String(edition || "cn");
+    const lbl = EDITION_LABEL[ed] || ed;
+    return '<span class="edition-badge edition-badge-' + escapeHtml(ed) + '">' + escapeHtml(lbl) + "</span>";
+  }
+
+  async function loadGenericPlatformAccounts(pid, silent) {
+    if (!isGenericPlatform(pid)) return [];
+    try {
+      const res = await api("/api/platforms/" + encodeURIComponent(pid) + "/accounts");
+      const list = (Array.isArray(res.accounts) ? res.accounts : []).map(normalizeGenericAccount);
+      state.platformAccounts[pid] = list;
+      if (res.options) state.platformOptions[pid] = res.options;
+      const validIds = new Set(list.map((a) => a.id));
+      const selSet = getSelectedSetForEdition(pid);
+      selSet.forEach((id) => { if (!validIds.has(id)) selSet.delete(id); });
+      if ($("ov-cnt-" + pid)) $("ov-cnt-" + pid).textContent = String(list.length);
+      if ($("acc-tab-cnt-" + pid)) $("acc-tab-cnt-" + pid).textContent = String(list.length);
+      if (state.overviewEdition === pid) {
+        renderOverviewAccounts(list, pid);
+      }
+      if (state.accountEdition === pid) {
+        updateAccountFilterPills(list);
+        renderAccountsManage(list, pid);
+        renderPlatformOptionsDrawer(pid, state.platformOptions[pid] || {});
+      }
+      return list;
+    } catch (e) {
+      if (!silent) showToast(e.message, true);
+      return getEditionAccounts(pid);
+    }
   }
 
   function stopVersionPollTimer() {
@@ -1025,6 +1258,7 @@
 
   function stopTimers() {
     stopLiveTimer();
+    stopPlatformAuthPolling();
     if (state.overviewTimer) { clearInterval(state.overviewTimer); state.overviewTimer = null; }
     if (state.clockTimer) { clearInterval(state.clockTimer); state.clockTimer = null; }
     if (state.logSearchDebounce) { clearTimeout(state.logSearchDebounce); state.logSearchDebounce = null; }
@@ -1330,74 +1564,316 @@
   }
 
   function setCmdEdition(edition) {
-    state.cmdEdition = edition === "intl" ? "intl" : "cn";
+    const ed = ALL_PLATFORM_IDS.indexOf(String(edition || "")) !== -1 ? String(edition) : "cn";
+    state.cmdEdition = ed;
     document.querySelectorAll("#cmd-edition-switch [data-cmd-edition]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.cmdEdition === state.cmdEdition);
+      btn.classList.toggle("active", btn.dataset.cmdEdition === ed);
     });
-    const isIntl = state.cmdEdition === "intl";
+    document.querySelectorAll("#overview-platform-strip .plat-chip-card").forEach((card) => {
+      card.classList.toggle("is-active", card.dataset.stripPlatform === ed);
+    });
+
     const descEl = $("command-edition-desc");
-    if (descEl) {
-      descEl.textContent = isIntl
-        ? "国际版单实例互斥执行，每日活跃上报、积分查询与长效令牌自动写回国际版保险库。"
-        : "单实例互斥执行，轮换后的刷新令牌自动原子写回本地保险库。";
-    }
+    const fullBtn = $("btn-quick-full");
+    const queryBtn = $("btn-quick-query");
+    const refreshBtn = $("btn-quick-refresh");
+    const extraBtn = $("btn-quick-extra");
     const fullLbl = $("quick-full-label");
     const queryLbl = $("quick-query-label");
     const refreshLbl = $("quick-refresh-label");
-    const extraBtn = $("btn-quick-extra");
     const extraLbl = $("quick-extra-label");
-    if (fullLbl) fullLbl.textContent = isIntl ? "国际版活跃与签到" : "立即全流程签到";
-    if (queryLbl) queryLbl.textContent = isIntl ? "国际版仅查资产" : "仅查询资产";
-    if (refreshLbl) refreshLbl.textContent = isIntl ? "国际版刷新令牌" : "刷新全部令牌";
-    if (extraBtn) extraBtn.dataset.quickRun = isIntl ? "report_only" : "sign_retry";
-    if (extraLbl) extraLbl.textContent = isIntl ? "仅活跃上报" : "补签重试";
+
+    if (ed === "cn" || ed === "intl") {
+      const isIntl = ed === "intl";
+      if (descEl) {
+        descEl.textContent = isIntl
+          ? "国际版单实例互斥执行，每日活跃上报、积分查询与长效令牌自动写回国际版保险库。"
+          : "单实例互斥执行，轮换后的刷新令牌自动原子写回本地保险库。";
+      }
+      if (fullBtn) { fullBtn.classList.remove("hidden"); fullBtn.dataset.quickRun = "full"; }
+      if (queryBtn) { queryBtn.classList.remove("hidden"); queryBtn.dataset.quickRun = "query"; }
+      if (refreshBtn) { refreshBtn.classList.remove("hidden"); refreshBtn.dataset.quickRun = "refresh"; }
+      if (extraBtn) { extraBtn.classList.remove("hidden"); extraBtn.dataset.quickRun = isIntl ? "report_only" : "sign_retry"; }
+      if (fullLbl) fullLbl.textContent = isIntl ? "国际版活跃与签到" : "立即全流程签到";
+      if (queryLbl) queryLbl.textContent = isIntl ? "国际版仅查资产" : "仅查询资产";
+      if (refreshLbl) refreshLbl.textContent = isIntl ? "国际版刷新令牌" : "刷新全部令牌";
+      if (extraLbl) extraLbl.textContent = isIntl ? "仅活跃上报" : "补签重试";
+      return;
+    }
+
+    const meta = PLATFORM_UI_META[ed] || {};
+    const modes = EDITION_MODE_OPTIONS[ed] || [["full", "立即签到"]];
+    if (descEl) descEl.textContent = meta.desc || "隔离保险库单实例运行，自动解析日志与回写续期令牌。";
+    const btns = [
+      { el: fullBtn, lbl: fullLbl },
+      { el: queryBtn, lbl: queryLbl },
+      { el: refreshBtn, lbl: refreshLbl },
+      { el: extraBtn, lbl: extraLbl },
+    ];
+    btns.forEach((slot, idx) => {
+      if (!slot.el) return;
+      if (idx < modes.length) {
+        slot.el.classList.remove("hidden");
+        slot.el.dataset.quickRun = modes[idx][0];
+        if (slot.lbl) slot.lbl.textContent = (meta.shortName || ed) + " · " + modes[idx][1];
+      } else {
+        slot.el.classList.add("hidden");
+      }
+    });
   }
 
   function setOverviewEdition(edition) {
-    state.overviewEdition = edition === "intl" ? "intl" : "cn";
+    const ed = ALL_PLATFORM_IDS.indexOf(String(edition || "")) !== -1 ? String(edition) : "cn";
+    state.overviewEdition = ed;
     document.querySelectorAll("#overview-edition-switch [data-ov-edition]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.ovEdition === state.overviewEdition);
+      btn.classList.toggle("active", btn.dataset.ovEdition === ed);
     });
     const addTxt = $("btn-goto-add-account-text");
     if (addTxt) {
-      addTxt.textContent = state.overviewEdition === "intl" ? "网页授权 / 添加国际版" : "短信登录 / 添加账号";
+      if (ed === "cn") addTxt.textContent = "短信登录 / 添加账号";
+      else if (ed === "intl") addTxt.textContent = "网页授权 / 添加国际版";
+      else addTxt.textContent = (PLATFORM_UI_META[ed] ? PLATFORM_UI_META[ed].shortName : ed) + " · 添加账号";
     }
-    renderOverviewAccounts(getEditionAccounts(state.overviewEdition), state.overviewEdition);
+    if (isGenericPlatform(ed)) {
+      renderOverviewAccounts(getEditionAccounts(ed), ed);
+      loadGenericPlatformAccounts(ed, true);
+    } else {
+      renderOverviewAccounts(getEditionAccounts(ed), ed);
+    }
+  }
+
+  function renderPlatformOptionsDrawer(pid, opts) {
+    const drawer = $("platform-options-card");
+    const fieldsEl = $("platform-options-fields");
+    const titleEl = $("platform-options-title");
+    const badgeEl = $("platform-options-badge");
+    if (!drawer || !fieldsEl) return;
+    if (!isGenericPlatform(pid)) {
+      drawer.classList.add("hidden");
+      return;
+    }
+    drawer.classList.remove("hidden");
+    const meta = PLATFORM_UI_META[pid] || {};
+    const o = opts || {};
+    if (titleEl) titleEl.textContent = (meta.name || pid) + " · 运行与代理配置";
+    const configuredFlags = [];
+    if (o.proxy_configured) configuredFlags.push("已配代理");
+    if (o.device_key_pem_configured) configuredFlags.push("已配设备密钥");
+    if (o.machine_token_configured) configuredFlags.push("已配风控身份");
+    if (badgeEl) badgeEl.textContent = configuredFlags.length ? configuredFlags.join(" · ") : "默认配置";
+
+    const rows = [];
+    const addSecretInput = (key, label, placeholder, isTextarea) => {
+      const cfgd = Boolean(o[key + "_configured"]);
+      const prev = o[key + "_preview"] || "";
+      const ctrl = isTextarea
+        ? '<textarea rows="2" data-popt-key="' + key + '" placeholder="' + escapeHtml(cfgd ? ("已加密保存（" + prev + "），留空不修改") : placeholder) + '"></textarea>'
+        : '<input type="password" autocomplete="off" data-popt-key="' + key + '" placeholder="' + escapeHtml(cfgd ? ("已保存：" + prev + "（留空保留）") : placeholder) + '">';
+      rows.push(
+        '<label class="field">' +
+        "  <span>" + escapeHtml(label) + "</span>" +
+        ctrl +
+        (cfgd ? ('<label class="switch-inline"><input type="checkbox" data-popt-clear="' + key + '"><span>保存时清空已存值</span></label>') : "") +
+        "</label>"
+      );
+    };
+    const addTextInput = (key, label, placeholder) => {
+      rows.push(
+        '<label class="field"><span>' + escapeHtml(label) + '</span>' +
+        '<input type="text" data-popt-key="' + key + '" value="' + escapeHtml(o[key] || "") + '" placeholder="' + escapeHtml(placeholder) + '">' +
+        "</label>"
+      );
+    };
+    const addCheck = (key, label) => {
+      rows.push(
+        '<label class="switch-inline"><input type="checkbox" data-popt-bool="' + key + '"' + (o[key] ? " checked" : "") + "><span>" + escapeHtml(label) + "</span></label>"
+      );
+    };
+
+    if (pid === "raccoon") {
+      addCheck("skip_onboarding", "跳过首次电脑/手机端登录奖励探测");
+      addCheck("skip_tasks", "跳过任务中心检查");
+      addCheck("skip_winter", "跳过 21 天打卡挑战与转盘抽奖");
+      addCheck("active_chat", "若存在 7 日活跃任务则发送最小对话");
+    } else if (pid === "qoder_cn" || pid === "qoder_global") {
+      addSecretInput("proxy", "独立代理地址（可选）", "例如：http://127.0.0.1:7890 或 socks5h://...");
+      addTextInput("umid_path", "UMID / runtime-info 组件路径（可选）", "留空自动探测或按需提取");
+      addSecretInput("machine_token", "Cosy-MachineToken（可选）", "留空走本机组件");
+      addSecretInput("machine_code", "Cosy-MachineCode（可选）", "留空走本机组件");
+      addTextInput("machine_type", "Cosy-MachineType（可选）", "例如：macos / windows / linux");
+      addCheck("umid_no_install", "禁止自动从官方包提取 UMID 组件");
+      addCheck("window_retry", "10:00–11:00 窗口未下发时自动重试");
+    } else if (pid === "minimax") {
+      rows.push(
+        '<label class="field"><span>默认站点（新授权/未标站点账号）</span>' +
+        '<select data-popt-key="default_site">' +
+        '<option value="cn"' + ((o.default_site || "cn") !== "global" ? " selected" : "") + ">国内站（agent.minimax.cn）</option>" +
+        '<option value="global"' + (o.default_site === "global" ? " selected" : "") + ">国际站（agent.minimax.io）</option>" +
+        "</select></label>"
+      );
+      addSecretInput("proxy", "独立代理地址（可选）", "例如：http://127.0.0.1:7890");
+      addTextInput("desktop_version", "桌面端模拟版本号", "默认 3.1.6");
+    } else if (pid === "trae") {
+      addTextInput("machine_id", "全局默认 machineId（账号未单独带时回落）", "从 trae_get_token.py --export-keys 获取");
+      addTextInput("device_id", "全局默认登录设备号（16 位数字，可选）", "签到仍自动每轮更换临时设备号");
+      addSecretInput("device_key_pem", "全局默认 ECDSA 私钥 PEM（可选）", "-----BEGIN EC PRIVATE KEY-----...", true);
+      addSecretInput("device_pub_pem", "全局默认 ECDSA 公钥 PEM（可选）", "-----BEGIN PUBLIC KEY-----...", true);
+      addCheck("verify_claim", "签到后用同设备号回查确认到账（推荐开启防假绿）");
+      addCheck("jitter", "启动前随机错峰等待 0~20 秒");
+      addCheck("circuit", "单号遇 9074 限流即熔断跳过其余账号");
+    } else if (pid === "doubaowork") {
+      addSecretInput("proxy", "独立代理地址（可选）", "例如：http://127.0.0.1:7890");
+      addTextInput("device_id", "默认 device_id（Cookie 缺失时补充）", "可选");
+      addTextInput("web_id", "默认 web_id（Cookie 缺失时补充）", "可选");
+      addTextInput("fingerprint", "默认设备指纹 s_v_web_id（可选）", "可选");
+      addCheck("send_agw_param", "启用 AgwCommonParam 通用参数");
+      addCheck("skip_tasks", "仅执行每日签到，跳过探索任务中心");
+    }
+    rows.push(
+      '<label class="field"><span>单次运行超时上限（分钟，3–120）</span>' +
+      '<input type="number" min="3" max="120" data-popt-int="run_timeout_minutes" value="' + escapeHtml(o.run_timeout_minutes || 15) + '">' +
+      "</label>"
+    );
+    fieldsEl.innerHTML = rows.join("");
   }
 
   function setAccountEdition(edition) {
-    state.accountEdition = edition === "intl" ? "intl" : "cn";
-    const isIntl = state.accountEdition === "intl";
+    const ed = ALL_PLATFORM_IDS.indexOf(String(edition || "")) !== -1 ? String(edition) : "cn";
+    state.accountEdition = ed;
+    const isCn = ed === "cn";
+    const isIntl = ed === "intl";
+    const isGen = isGenericPlatform(ed);
+    const meta = PLATFORM_UI_META[ed] || PLATFORM_UI_META.cn;
+
     document.querySelectorAll("#accounts-edition-switch [data-acc-edition]").forEach((btn) => {
-      const act = btn.dataset.accEdition === state.accountEdition;
+      const act = btn.dataset.accEdition === ed;
       btn.classList.toggle("active", act);
       btn.setAttribute("aria-selected", act ? "true" : "false");
     });
     const titleEl = $("accounts-vault-title");
     const descEl = $("accounts-vault-desc");
-    if (titleEl) titleEl.textContent = isIntl ? "国际版账号保险库" : "国内版账号保险库";
-    if (descEl) {
-      descEl.textContent = isIntl
-        ? "workbuddy.ai · 独立物理隔离存储（权限 0600），与国内版防串区，支持约 1 年长效刷新令牌。"
-        : "workbuddy.cn · 凭据仅落盘于服务器受限目录（权限 0600），日常列表全程脱敏展示。";
-    }
+    if (titleEl) titleEl.textContent = meta.name + "账号保险库";
+    if (descEl) descEl.textContent = meta.desc || "";
+
     const smsBtn = $("btn-open-sms-modal");
     const oauthBtn = $("btn-open-intl-oauth-modal");
-    if (smsBtn) smsBtn.classList.toggle("hidden", isIntl);
+    const platAuthBtn = $("btn-open-platform-auth");
+    const platAuthLbl = $("btn-platform-auth-label");
+    if (smsBtn) smsBtn.classList.toggle("hidden", !isCn);
     if (oauthBtn) oauthBtn.classList.toggle("hidden", !isIntl);
+    if (platAuthBtn) {
+      const showPlatAuth = isGen && Boolean(meta.hasInteractiveAuth);
+      platAuthBtn.classList.toggle("hidden", !showPlatAuth);
+      if (platAuthLbl && showPlatAuth) platAuthLbl.textContent = meta.authLabel || "扫码 / 授权登录";
+    }
+    const impBtn = $("btn-open-import-modal");
+    if (impBtn) {
+      impBtn.classList.toggle("btn-primary", isGen && !meta.hasInteractiveAuth);
+      impBtn.classList.toggle("btn-secondary", !(isGen && !meta.hasInteractiveAuth));
+    }
+
     const impLbl = $("btn-import-label");
     const expLbl = $("btn-export-label");
-    if (impLbl) impLbl.textContent = isIntl ? "导入国际版凭据" : "导入凭据";
-    if (expLbl) expLbl.textContent = isIntl ? "导出国际版凭据" : "导出凭据";
+    if (impLbl) impLbl.textContent = isCn ? "导入凭据" : (isIntl ? "导入国际版凭据" : ("导入 " + meta.shortName + " 凭据"));
+    if (expLbl) expLbl.textContent = isCn ? "导出凭据" : (isIntl ? "导出国际版凭据" : ("导出 " + meta.shortName + " 凭据"));
     const searchInp = $("account-search-input");
     if (searchInp) {
-      searchInp.placeholder = isIntl
-        ? "搜索国际版昵称、备注或状态..."
-        : "搜索手机号、备注或签发域...";
+      searchInp.placeholder = isCn
+        ? "搜索手机号、备注或签发域..."
+        : (isIntl ? "搜索国际版昵称或备注..." : ("搜索 " + meta.shortName + " 备注或状态..."));
     }
-    const list = getEditionAccounts(state.accountEdition);
+
+    renderPlatformOptionsDrawer(ed, state.platformOptions[ed] || {});
+    const list = getEditionAccounts(ed);
     updateAccountFilterPills(list);
-    renderAccountsManage(list, state.accountEdition);
+    renderAccountsManage(list, ed);
+    if (isGen) {
+      loadGenericPlatformAccounts(ed, true);
+    }
+  }
+
+  function renderPlatformStrip(platforms) {
+    const grid = $("overview-platform-strip");
+    const sumEl = $("platform-strip-summary");
+    if (!grid) return;
+    const list = Array.isArray(platforms) && platforms.length ? platforms : ALL_PLATFORM_IDS.map((pid) => ({
+      id: pid,
+      name: (PLATFORM_UI_META[pid] && PLATFORM_UI_META[pid].name) || pid,
+      short_name: (PLATFORM_UI_META[pid] && PLATFORM_UI_META[pid].shortName) || pid,
+      domain: (PLATFORM_UI_META[pid] && PLATFORM_UI_META[pid].domain) || "",
+      stats: { total_accounts: 0, healthy_accounts: 0, expired_accounts: 0, manual_action_accounts: 0 },
+    }));
+    let activePlatforms = 0;
+    let totalAccs = 0;
+    grid.innerHTML = list.map((p) => {
+      const st = p.stats || {};
+      const cnt = Number(st.total_accounts || 0);
+      const exp = Number(st.expired_accounts || 0);
+      const manual = Number(st.manual_action_accounts || 0);
+      if (cnt > 0) activePlatforms += 1;
+      totalAccs += cnt;
+      let statusHtml = '<span class="plat-chip-status">待添加</span>';
+      if (exp > 0) {
+        statusHtml = '<span class="plat-chip-status is-danger">失效 ' + exp + "</span>";
+      } else if (manual > 0) {
+        statusHtml = '<span class="plat-chip-status is-warn">待人工 ' + manual + "</span>";
+      } else if (cnt > 0) {
+        statusHtml = '<span class="plat-chip-status is-ok">正常</span>';
+      }
+      const isActive = state.overviewEdition === p.id;
+      return (
+        '<button type="button" class="plat-chip-card' + (isActive ? " is-active" : "") + '" data-strip-platform="' + escapeHtml(p.id) + '" role="tab" aria-selected="' + (isActive ? "true" : "false") + '">' +
+        '  <div class="plat-chip-top">' +
+        '    <span class="plat-chip-name"><span class="plat-dot is-' + escapeHtml(p.id) + '"></span>' + escapeHtml(p.short_name || p.name) + "</span>" +
+        '    <span class="plat-chip-cnt">' + cnt + "</span>" +
+        "  </div>" +
+        '  <div class="plat-chip-meta">' +
+        '    <span class="plat-chip-domain">' + escapeHtml(p.domain || "") + "</span>" +
+        statusHtml +
+        "  </div>" +
+        "</button>"
+      );
+    }).join("");
+    if (sumEl) {
+      sumEl.textContent = "已接入 " + activePlatforms + " / " + list.length + " 平台 · 共 " + totalAccs + " 账号";
+    }
+  }
+
+  function renderMultiEnginesMatrix(engines) {
+    const host = $("multi-engines-list");
+    if (!host) return;
+    const list = Array.isArray(engines) ? engines : [];
+    if (!list.length) {
+      host.innerHTML = '<div class="empty-box"><div>正在读取多平台引擎状态...</div></div>';
+      return;
+    }
+    host.innerHTML = list.map((eng) => {
+      const okTag = eng.exists
+        ? '<span class="badge badge-ok">已就绪</span>'
+        : '<span class="badge badge-danger">缺失文件</span>';
+      return (
+        '<div class="multi-engine-item" data-engine-group="' + escapeHtml(eng.id) + '">' +
+        '  <div class="multi-engine-top">' +
+        '    <span class="multi-engine-name">' + escapeHtml(eng.name) + "</span>" +
+        okTag +
+        "  </div>" +
+        '  <div class="multi-engine-meta">' +
+        "    <span>版本：" + escapeHtml(eng.version || "未知") + "</span>" +
+        (eng.commit_sha ? ("<span>提交：" + escapeHtml(eng.commit_sha) + "</span>") : "") +
+        "    <span>上游：" + escapeHtml(eng.upstream_repo || "") + "</span>" +
+        (eng.synced_at ? ('<span class="multi-engine-sync">同步：' + escapeHtml(eng.synced_at) + "</span>") : "") +
+        "  </div>" +
+        '  <div class="multi-engine-msg hidden" data-engine-msg="' + escapeHtml(eng.id) + '"></div>' +
+        '  <div class="multi-engine-actions">' +
+        '    <span class="muted">脚本：' + escapeHtml((eng.files || []).join(" / ")) + "</span>" +
+        '    <div class="btn-group">' +
+        '      <button type="button" class="btn btn-xs btn-secondary" data-engine-check="' + escapeHtml(eng.id) + '">检查更新</button>' +
+        '      <button type="button" class="btn btn-xs btn-primary" data-engine-update="' + escapeHtml(eng.id) + '">安全更新</button>' +
+        "    </div>" +
+        "  </div>" +
+        "</div>"
+      );
+    }).join("");
   }
 
   async function loadOverview(silent) {
@@ -1407,7 +1883,6 @@
     state.overview = data;
     const cnAccounts = Array.isArray(data.accounts) ? data.accounts : [];
     const intlAccounts = Array.isArray(data.intl_accounts) ? data.intl_accounts : [];
-    // 清理批量勾选中已不存在的账号标识
     const validCnIds = new Set(cnAccounts.map((a) => String(a.id)));
     state.selectedAccountIds.forEach((id) => {
       if (!validCnIds.has(id)) state.selectedAccountIds.delete(id);
@@ -1421,8 +1896,20 @@
     if ($("acc-tab-cnt-cn")) $("acc-tab-cnt-cn").textContent = String(cnAccounts.length);
     if ($("acc-tab-cnt-intl")) $("acc-tab-cnt-intl").textContent = String(intlAccounts.length);
 
+    if (Array.isArray(data.platforms)) {
+      data.platforms.forEach((p) => {
+        if (!isGenericPlatform(p.id)) return;
+        const cnt = (p.stats && p.stats.total_accounts) || 0;
+        if ($("ov-cnt-" + p.id)) $("ov-cnt-" + p.id).textContent = String(cnt);
+        if ($("acc-tab-cnt-" + p.id)) $("acc-tab-cnt-" + p.id).textContent = String(cnt);
+        if (p.options) state.platformOptions[p.id] = p.options;
+        if (Array.isArray(p.export_formats)) state.platformExportFormats[p.id] = p.export_formats;
+      });
+    }
+
     renderTopActiveBanner(data.active_run);
     renderSidebarInfo(data);
+    renderPlatformStrip(data.platforms || []);
     if (data.version_check) {
       state.versionCheck = data.version_check;
       renderVersionStatus(data.version_check, data);
@@ -1434,19 +1921,33 @@
     renderOverviewStats(data);
     renderDayTimeline("overview-timeline", (data.scheduler && data.scheduler.schedules) || []);
     renderOverviewTrend(data);
-    renderOverviewAccounts(getEditionAccounts(state.overviewEdition), state.overviewEdition);
     renderOverviewRuns(data.recent_runs || []);
-    const activeManageList = getEditionAccounts(state.accountEdition);
-    renderAccountsManage(activeManageList, state.accountEdition);
     renderEngineInfo(data.engine || {});
-    updateAccountFilterPills(activeManageList);
+    renderMultiEnginesMatrix(data.engines || []);
+
+    if (isGenericPlatform(state.overviewEdition)) {
+      loadGenericPlatformAccounts(state.overviewEdition, true);
+    } else {
+      renderOverviewAccounts(getEditionAccounts(state.overviewEdition), state.overviewEdition);
+    }
+    if (isGenericPlatform(state.accountEdition)) {
+      if (state.accountEdition !== state.overviewEdition) {
+        loadGenericPlatformAccounts(state.accountEdition, true);
+      }
+    } else {
+      const activeManageList = getEditionAccounts(state.accountEdition);
+      renderAccountsManage(activeManageList, state.accountEdition);
+      updateAccountFilterPills(activeManageList);
+    }
   }
 
   function renderTopActiveBanner(active) {
     const banner = $("active-run-banner");
     if (active && active.running) {
       banner.classList.remove("hidden");
-      const edTag = active.edition === "intl" ? "国际版 · " : "";
+      const edTag = active.edition && active.edition !== "cn"
+        ? ((EDITION_LABEL[active.edition] || active.edition) + " · ")
+        : "";
       $("active-run-text").textContent =
         "任务 #" + active.run_id + "（" + edTag + (MODE_LABEL[active.mode] || active.mode) + "）运行中";
       $("btn-banner-log").onclick = () => openRunLog(active.run_id, false);
@@ -1457,16 +1958,22 @@
   }
 
   function renderSidebarInfo(data) {
-    const engVer = (data.engine && data.engine.script_version) || "未知";
-    $("sidebar-version").textContent = "面板 v" + data.version + " · 引擎 " + engVer;
+    const engCount = Array.isArray(data.engines) ? data.engines.filter((e) => e.exists).length : 1;
+    $("sidebar-version").textContent = "面板 v" + data.version + " · " + engCount + " 大引擎";
     const navCnt = $("nav-badge-accounts");
-    const cnCnt = (data.stats && data.stats.total_accounts != null)
-      ? data.stats.total_accounts
-      : ((Array.isArray(data.accounts) && data.accounts.length) || 0);
-    const intlCnt = (data.intl_stats && data.intl_stats.total_accounts != null)
-      ? data.intl_stats.total_accounts
-      : ((Array.isArray(data.intl_accounts) && data.intl_accounts.length) || 0);
-    if (navCnt) navCnt.textContent = String(cnCnt + intlCnt);
+    let totalNav = 0;
+    if (Array.isArray(data.platforms) && data.platforms.length) {
+      totalNav = data.platforms.reduce((acc, p) => acc + Number((p.stats && p.stats.total_accounts) || 0), 0);
+    } else {
+      const cnCnt = (data.stats && data.stats.total_accounts != null)
+        ? data.stats.total_accounts
+        : ((Array.isArray(data.accounts) && data.accounts.length) || 0);
+      const intlCnt = (data.intl_stats && data.intl_stats.total_accounts != null)
+        ? data.intl_stats.total_accounts
+        : ((Array.isArray(data.intl_accounts) && data.intl_accounts.length) || 0);
+      totalNav = cnCnt + intlCnt;
+    }
+    if (navCnt) navCnt.textContent = String(totalNav);
 
     const sch = data.scheduler || {};
     const dot = $("sidebar-next-badge");
@@ -1474,7 +1981,8 @@
       $("sidebar-next-run").textContent = "已暂停调度";
       if (dot) dot.className = "dot-status dot-muted";
     } else if (sch.next_run) {
-      const edPre = sch.next_run.edition === "intl" ? "[国际] " : "";
+      const edKey = sch.next_run.edition || "cn";
+      const edPre = edKey !== "cn" ? ("[" + (EDITION_LABEL[edKey] || edKey) + "] ") : "";
       $("sidebar-next-run").textContent = edPre + sch.next_run.time + " · " + formatCountdown(sch.next_run.in_seconds);
       if (dot) dot.className = "dot-status dot-ok";
     } else {
@@ -1937,30 +2445,40 @@
   }
 
   function renderOverviewStats(data) {
+    const platforms = Array.isArray(data.platforms) ? data.platforms : [];
     const accounts = Array.isArray(data.accounts) ? data.accounts : [];
     const intlAccounts = Array.isArray(data.intl_accounts) ? data.intl_accounts : [];
-    const st = data.stats || {};
-    const ist = data.intl_stats || {};
-    const cnTotal = st.total_accounts != null ? st.total_accounts : accounts.length;
-    const intlTotal = ist.total_accounts != null ? ist.total_accounts : intlAccounts.length;
-    const total = cnTotal + intlTotal;
-    const enabled = (st.enabled_accounts != null ? st.enabled_accounts : accounts.filter((a) => a.enabled).length)
-      + (ist.enabled_accounts != null ? ist.enabled_accounts : intlAccounts.filter((a) => a.enabled).length);
-    const healthy = (st.healthy_accounts != null ? st.healthy_accounts : accounts.filter((a) => a.health === "healthy").length)
-      + (ist.healthy_accounts != null ? ist.healthy_accounts : intlAccounts.filter((a) => a.health === "healthy").length);
-    const expired = (st.expired_accounts != null ? st.expired_accounts : accounts.filter((a) => a.health === "expired").length)
-      + (ist.expired_accounts != null ? ist.expired_accounts : intlAccounts.filter((a) => a.health === "expired").length);
-    const expiring = (st.expiring_accounts != null ? st.expiring_accounts : accounts.filter((a) => a.health === "expiring").length)
-      + (ist.expiring_accounts != null ? ist.expiring_accounts : intlAccounts.filter((a) => a.health === "expiring").length);
-    const paused = (st.paused_accounts != null ? st.paused_accounts : accounts.filter((a) => a.health === "paused").length)
-      + (ist.paused_accounts != null ? ist.paused_accounts : intlAccounts.filter((a) => a.health === "paused").length);
+    let total = 0, enabled = 0, healthy = 0, expired = 0, expiring = 0, paused = 0;
+    const platBriefs = [];
+    if (platforms.length) {
+      platforms.forEach((p) => {
+        const s = p.stats || {};
+        const c = Number(s.total_accounts || 0);
+        total += c;
+        enabled += Number(s.enabled_accounts || 0);
+        healthy += Number(s.healthy_accounts || 0);
+        expired += Number(s.expired_accounts || 0);
+        expiring += Number(s.expiring_accounts || 0);
+        paused += Number(s.paused_accounts || 0);
+        if (c > 0) platBriefs.push((p.short_name || p.id) + " " + c);
+      });
+    } else {
+      const st = data.stats || {};
+      const ist = data.intl_stats || {};
+      total = (st.total_accounts || accounts.length) + (ist.total_accounts || intlAccounts.length);
+      enabled = (st.enabled_accounts || 0) + (ist.enabled_accounts || 0);
+      healthy = (st.healthy_accounts || 0) + (ist.healthy_accounts || 0);
+      expired = (st.expired_accounts || 0) + (ist.expired_accounts || 0);
+      expiring = (st.expiring_accounts || 0) + (ist.expiring_accounts || 0);
+      paused = (st.paused_accounts || 0) + (ist.paused_accounts || 0);
+    }
 
     $("stat-accounts").textContent = total + " / " + enabled;
     if (total > 0) {
-      const edLine = "国内 " + cnTotal + " · 国际 " + intlTotal;
-      $("stat-accounts-sub").textContent = edLine + (paused > 0 ? "（已暂停 " + paused + "）" : " · 全部启用中");
+      const brief = platBriefs.slice(0, 3).join(" · ") + (platBriefs.length > 3 ? " 等" : "");
+      $("stat-accounts-sub").textContent = brief + (paused > 0 ? "（暂停 " + paused + "）" : " · 全部启用中");
     } else {
-      $("stat-accounts-sub").textContent = "支持国内版短信与国际版网页授权接入";
+      $("stat-accounts-sub").textContent = "支持 8 大平台扫码、授权与多格式凭据接入";
     }
 
     $("stat-health").textContent = healthy + " / " + total;
@@ -1977,9 +2495,9 @@
       $("stat-health-sub").textContent =
         "告警：" + expired + " 个失效" + (expiring > 0 ? "、" + expiring + " 个即将到期" : "") + "，请尽快处理";
     } else if (expiring > 0) {
-      $("stat-health-sub").textContent = "提醒：有 " + expiring + " 个账号令牌即将到期，建议立即续期";
+      $("stat-health-sub").textContent = "提醒：有 " + expiring + " 个账号令牌即将到期，建议续期";
     } else if (total > 0) {
-      $("stat-health-sub").textContent = "双区凭据健康率 " + ratio + "%，状态良好";
+      $("stat-health-sub").textContent = "全平台凭据健康率 " + ratio + "%，状态良好";
     } else {
       $("stat-health-sub").textContent = "等待添加账号";
     }
@@ -1989,7 +2507,8 @@
       $("stat-next-time").textContent = "已暂停";
       $("stat-next-sub").textContent = "可在「定时与策略」中开启";
     } else if (sch.next_run) {
-      const edTag = sch.next_run.edition === "intl" ? "[国际版] " : "";
+      const edKey = sch.next_run.edition || "cn";
+      const edTag = edKey !== "cn" ? ("[" + (EDITION_LABEL[edKey] || edKey) + "] ") : "";
       $("stat-next-time").textContent = sch.next_run.time;
       $("stat-next-sub").textContent = edTag + sch.next_run.name + " · " + formatCountdown(sch.next_run.in_seconds);
     } else {
@@ -1997,11 +2516,12 @@
       $("stat-next-sub").textContent = "暂无已启用计划";
     }
 
+    const engList = Array.isArray(data.engines) ? data.engines : [];
+    const readyEng = engList.filter((e) => e.exists).length;
     const eng = data.engine || {};
-    const engVerStr = eng.intl_exists && eng.intl_version
-      ? ((eng.script_version || "未就绪") + " / " + eng.intl_version)
+    $("stat-engine").textContent = engList.length
+      ? (readyEng + " / " + engList.length + " 引擎就绪")
       : (eng.script_version || "未就绪");
-    $("stat-engine").textContent = engVerStr;
     const subParts = [];
     if (data.rss_mb > 0) subParts.push("内存 " + data.rss_mb + " 兆");
     const diskText = formatDiskUsage(data.disk_usage_kb);
@@ -2132,7 +2652,82 @@
     );
   }
 
+  function renderGenericOverviewAccounts(accounts, pid) {
+    const grid = $("overview-accounts-grid");
+    const sumChip = $("overview-total-credits");
+    const expSumChip = $("overview-expiring-credits");
+    const meta = PLATFORM_UI_META[pid] || {};
+    if (expSumChip) expSumChip.classList.add("hidden");
+    const totalCredits = accounts.reduce((acc, item) => (Number.isFinite(Number(item.last_credits)) ? acc + Number(item.last_credits) : acc), 0);
+    if (sumChip) {
+      if (totalCredits > 0) {
+        sumChip.textContent = (meta.shortName || pid) + " 合计余额 " + formatNumber(totalCredits);
+        sumChip.classList.remove("hidden");
+      } else {
+        sumChip.classList.add("hidden");
+      }
+    }
+    const filter = state.overviewAccountFilter || "all";
+    const filtered = accounts.filter((a) => {
+      if (filter === "attention") return a.health === "expired" || a.health === "expiring" || a.needs_manual_action;
+      if (filter === "healthy") return a.health === "healthy";
+      if (filter === "paused") return a.health === "paused";
+      return true;
+    });
+    if (!filtered.length) {
+      grid.innerHTML =
+        '<div class="empty-box" style="grid-column:1/-1">' +
+        "  <div>当前「" + escapeHtml(meta.name || pid) + "」暂无" + (accounts.length ? "匹配筛选条件的" : "托管") + "账号。</div>" +
+        '  <div class="btn-group"><button type="button" class="btn btn-xs btn-primary" data-strip-goto-accounts="' + escapeHtml(pid) + '">前往该平台添加账号</button></div>' +
+        "</div>";
+      return;
+    }
+    const modes = EDITION_MODE_OPTIONS[pid] || [["full", "立即签到"]];
+    const secondMode = modes[1] || null;
+    grid.innerHTML = filtered.map((acc) => {
+      const hCls = HEALTH_BADGE[acc.health] || "badge-ok";
+      const creditsHtml = acc.last_credits != null
+        ? ('<strong>' + escapeHtml(formatNumber(acc.last_credits)) + '</strong><span class="credit-unit">积分/额度</span>')
+        : '<span class="muted">等待首次同步</span>';
+      const manualHtml = acc.needs_manual_action && acc.manual_action_url
+        ? ('<div class="raccoon-manual-notice"><span>今日每日积分未自动到账（可能需完成官网人机滑块）</span>' +
+           '<a class="btn btn-xs btn-primary" href="' + escapeHtml(acc.manual_action_url) + '" target="_blank" rel="noopener noreferrer">前往官网领取</a></div>')
+        : "";
+      const badges = (acc.meta_badges || []).map((b) => '<span class="plat-meta-pill">' + escapeHtml(b) + "</span>").join("");
+      return (
+        '<article class="account-card' + (acc.health === "expired" ? " is-danger" : (acc.health === "expiring" ? " is-warn" : "")) + '">' +
+        '  <div class="account-card-top">' +
+        '    <div class="account-id-block">' +
+        '      <div class="phone-avatar"><span class="plat-dot is-' + escapeHtml(pid) + '"></span></div>' +
+        '      <div class="account-id-copy">' +
+        '        <div class="account-phone-row"><strong class="account-phone">' + escapeHtml(acc.display_name || acc.id) + "</strong>" +
+        '          <span class="badge ' + hCls + '">' + escapeHtml(acc.health_label) + "</span></div>" +
+        '        <div class="account-remark muted">' + escapeHtml(acc.cred_summary || meta.domain || "") + "</div>" +
+        "      </div>" +
+        "    </div>" +
+        "  </div>" +
+        '  <div class="credit-hero-box"><div class="credit-num">' + creditsHtml + "</div>" +
+        (acc.last_streak ? ('<span class="level-chip">' + escapeHtml(acc.last_streak) + "</span>") : "") +
+        "  </div>" +
+        (acc.last_expiry_text ? ('<div class="plat-meta-badges"><span class="plat-meta-pill">' + escapeHtml(acc.last_expiry_text) + "</span></div>") : "") +
+        (badges ? ('<div class="plat-meta-badges">' + badges + "</div>") : "") +
+        manualHtml +
+        '  <div class="account-last-msg muted">' + escapeHtml(acc.last_run_message || "尚无执行记录") + "</div>" +
+        '  <div class="account-card-actions">' +
+        '    <button type="button" class="btn btn-xs btn-primary" data-acc-run="full" data-acc-id="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">' + escapeHtml(modes[0][1]) + "</button>" +
+        (secondMode ? ('<button type="button" class="btn btn-xs btn-secondary" data-acc-run="' + escapeHtml(secondMode[0]) + '" data-acc-id="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">' + escapeHtml(secondMode[1]) + "</button>") : "") +
+        (meta.supportsSingleRefresh ? ('<button type="button" class="btn btn-xs btn-ghost" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">续期</button>') : "") +
+        "  </div>" +
+        "</article>"
+      );
+    }).join("");
+  }
+
   function renderOverviewAccounts(accounts, edition) {
+    if (isGenericPlatform(edition)) {
+      renderGenericOverviewAccounts(accounts, edition);
+      return;
+    }
     const ed = edition === "intl" ? "intl" : "cn";
     const isIntl = ed === "intl";
     const grid = $("overview-accounts-grid");
@@ -2633,11 +3228,24 @@
   }
 
   function syncImportModalForEdition(edition) {
-    const isIntl = edition === "intl";
+    const ed = String(edition || "cn");
     const titleEl = $("modal-import-title");
     const subEl = $("modal-import-subtitle");
     const chipsEl = $("import-format-chips");
     const rawEl = $("import-raw");
+    if (isGenericPlatform(ed)) {
+      const meta = PLATFORM_UI_META[ed] || {};
+      if (titleEl) titleEl.textContent = "导入 " + (meta.name || ed) + " 账号凭据";
+      if (subEl) subEl.textContent = "支持拖拽上传或直接粘贴，自动解析并存入 " + (meta.name || ed) + " 独立隔离保险库（0600）";
+      if (chipsEl) {
+        chipsEl.innerHTML = (meta.importChips || ["JSON 备份", "文本行"])
+          .map((t) => '<span class="format-chip">' + escapeHtml(t) + "</span>")
+          .join("");
+      }
+      if (rawEl) rawEl.placeholder = meta.importPlaceholder || "请粘贴凭据内容或上传文件";
+      return;
+    }
+    const isIntl = ed === "intl";
     if (titleEl) titleEl.textContent = isIntl ? "全格式导入国际版凭据（workbuddy.ai）" : "全格式导入账号凭据";
     if (subEl) {
       subEl.textContent = isIntl
@@ -2686,7 +3294,9 @@
       if ($("import-raw")) $("import-raw").focus();
       return;
     }
-    const importUrl = state.accountEdition === "intl" ? "/api/intl/accounts/import" : "/api/accounts/import";
+    const importUrl = isGenericPlatform(state.accountEdition)
+      ? ("/api/platforms/" + encodeURIComponent(state.accountEdition) + "/accounts/import")
+      : (state.accountEdition === "intl" ? "/api/intl/accounts/import" : "/api/accounts/import");
     try {
       await withBusyButton(btn || $("btn-import-preview"), "识别预检中...", async () => {
         const res = await api(importUrl, {
@@ -2935,12 +3545,30 @@
     return "";
   }
 
+  function getActiveExportFormatDefs(ed) {
+    if (ed === "intl") return INTL_EXPORT_FORMAT_DEFS;
+    if (isGenericPlatform(ed)) {
+      const list = state.platformExportFormats[ed] || [];
+      return list.map((f) => ({
+        id: f.id,
+        name: f.label,
+        ext: "." + String(f.ext || "txt").replace(/^\./, ""),
+        desc: f.desc || "",
+      }));
+    }
+    return EXPORT_FORMAT_DEFS;
+  }
+
   function renderExportFormatGrid() {
     const grid = $("export-format-grid");
     if (!grid) return;
-    const isIntl = state.accountEdition === "intl";
-    const defs = isIntl ? INTL_EXPORT_FORMAT_DEFS : EXPORT_FORMAT_DEFS;
-    const currentFmt = isIntl ? state.exportIntlFormat : state.exportFormat;
+    const ed = state.accountEdition || "cn";
+    const defs = getActiveExportFormatDefs(ed);
+    let currentFmt = ed === "intl" ? state.exportIntlFormat : (isGenericPlatform(ed) ? state.exportPlatformFormat[ed] : state.exportFormat);
+    if (!defs.some((x) => x.id === currentFmt) && defs.length) {
+      currentFmt = defs[0].id;
+      if (isGenericPlatform(ed)) state.exportPlatformFormat[ed] = currentFmt;
+    }
     grid.innerHTML = defs.map((f) => {
       const active = f.id === currentFmt;
       return (
@@ -2956,10 +3584,20 @@
   }
 
   function syncExportFormatOptions(resetRemarkDefault) {
-    const isIntl = state.accountEdition === "intl";
+    const ed = state.accountEdition || "cn";
     const checksWrap = $("export-checks-wrap");
     const sampleEl = $("export-sample-code");
     const fmtHintEl = $("export-format-hint");
+    if (isGenericPlatform(ed)) {
+      if (checksWrap) checksWrap.classList.add("hidden");
+      if (fmtHintEl) fmtHintEl.classList.add("hidden");
+      const defs = getActiveExportFormatDefs(ed);
+      const curFmt = state.exportPlatformFormat[ed] || (defs[0] && defs[0].id) || "json";
+      const samples = (PLATFORM_UI_META[ed] && PLATFORM_UI_META[ed].exportSamples) || {};
+      if (sampleEl) sampleEl.textContent = samples[curFmt] || "（脱敏结构预览）";
+      return;
+    }
+    const isIntl = ed === "intl";
     if (isIntl) {
       if (checksWrap) checksWrap.classList.add("hidden");
       const defIntl = INTL_EXPORT_FORMAT_DEFS.find((x) => x.id === state.exportIntlFormat) || INTL_EXPORT_FORMAT_DEFS[0];
@@ -3048,23 +3686,31 @@
   }
 
   function openExportModal(preferredScope) {
-    const isIntl = state.accountEdition === "intl";
-    const accounts = getEditionAccounts(state.accountEdition);
+    const ed = state.accountEdition || "cn";
+    const isIntl = ed === "intl";
+    const isGen = isGenericPlatform(ed);
+    const meta = PLATFORM_UI_META[ed] || {};
+    const accounts = getEditionAccounts(ed);
     if (!accounts.length) {
-      showToast(isIntl ? "当前国际版保险库为空，暂无可导出的凭据" : "当前账号保险库为空，暂无可导出的凭据", true);
+      showToast("当前" + (meta.name || "账号") + "保险库为空，暂无可导出的凭据", true);
       return;
     }
+    const defs = getActiveExportFormatDefs(ed);
     const titleEl = $("modal-export-title");
     const subEl = $("modal-export-subtitle");
     if (titleEl) {
-      titleEl.textContent = isIntl
-        ? ("导出国际版账号凭据（" + INTL_EXPORT_FORMAT_DEFS.length + " 种格式）")
-        : ("导出账号凭据（" + EXPORT_FORMAT_DEFS.length + " 种格式）");
+      titleEl.textContent = isGen
+        ? ("导出 " + meta.name + " 凭据（" + defs.length + " 种格式）")
+        : (isIntl
+          ? ("导出国际版账号凭据（" + INTL_EXPORT_FORMAT_DEFS.length + " 种格式）")
+          : ("导出账号凭据（" + EXPORT_FORMAT_DEFS.length + " 种格式）"));
     }
     if (subEl) {
-      subEl.textContent = isIntl
-        ? "仅导出国际版独立保险库，兼容 Magpie、Agent2API 国际版、上游脚本与跨机无损恢复"
-        : "按需生成标准文件或复制文本，适配 Magpie、Agent2API、跨机迁移与上游脚本";
+      subEl.textContent = isGen
+        ? ("仅导出 " + meta.name + " 隔离保险库，按需生成原生格式或跨机无损备份")
+        : (isIntl
+          ? "仅导出国际版独立保险库，兼容 Magpie、Agent2API 国际版、上游脚本与跨机无损恢复"
+          : "按需生成标准文件或复制文本，适配 Magpie、Agent2API、跨机迁移与上游脚本");
     }
     const counts = getExportScopeCounts();
     if (preferredScope === "selected" && counts.selected > 0) {
@@ -3085,13 +3731,17 @@
   async function runExportAction(mode, btn) {
     const fb = $("export-feedback");
     if (fb) fb.classList.add("hidden");
-    const isIntl = state.accountEdition === "intl";
-    const selSet = getSelectedSetForEdition(state.accountEdition);
-    const defs = isIntl ? INTL_EXPORT_FORMAT_DEFS : EXPORT_FORMAT_DEFS;
-    const activeId = isIntl ? state.exportIntlFormat : state.exportFormat;
+    const ed = state.accountEdition || "cn";
+    const isIntl = ed === "intl";
+    const isGen = isGenericPlatform(ed);
+    const selSet = getSelectedSetForEdition(ed);
+    const defs = getActiveExportFormatDefs(ed);
+    const activeId = isIntl ? state.exportIntlFormat : (isGen ? state.exportPlatformFormat[ed] : state.exportFormat);
     const def = defs.find((x) => x.id === activeId) || defs[0];
-    const exportUrl = isIntl ? "/api/intl/accounts/export" : "/api/accounts/export";
-    const payload = isIntl
+    const exportUrl = isGen
+      ? ("/api/platforms/" + encodeURIComponent(ed) + "/accounts/export")
+      : (isIntl ? "/api/intl/accounts/export" : "/api/accounts/export");
+    const payload = (isIntl || isGen)
       ? {
           format: def.id,
           scope: state.exportScope,
@@ -3113,13 +3763,13 @@
     try {
       await withBusyButton(btn, mode === "download" ? "生成文件中..." : "正在复制...", async () => {
         if (mode === "download") {
-          const defaultFname = (isIntl ? "workbuddy-intl-accounts" : "workbuddy-accounts") + def.ext;
+          const defaultFname = (isGen ? (ed + "-credentials") : (isIntl ? "workbuddy-intl-accounts" : "workbuddy-accounts")) + def.ext;
           const fname = await apiDownload(exportUrl, payload, defaultFname);
           showToast("已开始下载凭据文件：" + fname);
         } else {
           const res = await api(exportUrl, { method: "POST", body: payload });
           await copyTextSafe(res.content || "");
-          showToast("已复制 " + res.count + " 个" + (isIntl ? "国际版" : "") + "账号凭据（" + def.name + "），请妥善保管");
+          showToast("已复制 " + res.count + " 个" + (PLATFORM_UI_META[ed] ? PLATFORM_UI_META[ed].shortName : "") + "账号凭据（" + def.name + "），请妥善保管");
         }
       });
       setModalBusy(false);
@@ -3135,8 +3785,101 @@
     }
   }
 
+  function renderGenericAccountsManage(accounts, pid) {
+    const selSet = getSelectedSetForEdition(pid);
+    const wrap = $("accounts-manage-list");
+    const summaryEl = $("accounts-filter-summary");
+    const clearBtn = $("btn-clear-account-search");
+    const meta = PLATFORM_UI_META[pid] || {};
+    if (clearBtn) clearBtn.classList.toggle("hidden", !state.accountSearch);
+
+    if (!accounts.length) {
+      if (summaryEl) summaryEl.textContent = "";
+      updateBatchBar([], pid);
+      const hint = meta.hasInteractiveAuth
+        ? ("请点击上方「" + meta.authLabel + "」或「导入 " + meta.shortName + " 凭据」接入账号。")
+        : ("请点击上方「导入 " + meta.shortName + " 凭据」粘贴或上传凭据文件接入账号。");
+      wrap.innerHTML = '<div class="empty-box"><div>当前 ' + escapeHtml(meta.name || pid) + " 保险库为空，" + escapeHtml(hint) + "</div></div>";
+      return;
+    }
+
+    const kw = (state.accountSearch || "").trim().toLowerCase();
+    const filter = state.accountFilter || "all";
+    const filtered = accounts.filter((acc) => {
+      if (filter !== "all" && acc.health !== filter) return false;
+      if (!kw) return true;
+      const hay = [acc.display_name, acc.label, acc.remark, acc.cred_summary, acc.last_run_message, acc.last_expiry_text].join(" ").toLowerCase();
+      return hay.indexOf(kw) !== -1;
+    });
+    if (summaryEl) {
+      summaryEl.textContent = (kw || filter !== "all")
+        ? ("显示 " + filtered.length + " / " + accounts.length + " 个账号")
+        : ("共 " + accounts.length + " 个账号");
+    }
+    if (!filtered.length) {
+      updateBatchBar([], pid);
+      wrap.innerHTML = '<div class="empty-box"><div>未找到符合条件的账号。</div><button type="button" class="btn btn-xs btn-secondary" data-reset-acc-filter="1">清空筛选</button></div>';
+      return;
+    }
+
+    updateBatchBar(filtered.map((a) => a.id), pid);
+    const modes = EDITION_MODE_OPTIONS[pid] || [["full", "立即签到"]];
+    const secondMode = modes[1] || null;
+
+    wrap.innerHTML = filtered.map((acc) => {
+      const checked = selSet.has(acc.id);
+      const hCls = HEALTH_BADGE[acc.health] || "badge-ok";
+      const creditsText = acc.last_credits != null ? (formatNumber(acc.last_credits) + " 积分/额度") : "等待首次同步";
+      const badges = (acc.meta_badges || []).map((b) => '<span class="plat-meta-pill">' + escapeHtml(b) + "</span>").join("");
+      const manualHtml = acc.needs_manual_action && acc.manual_action_url
+        ? ('<div class="raccoon-manual-notice"><span>今日每日积分尚未自动发放（可能需人工前往官网完成滑块验证）</span>' +
+           '<a class="btn btn-xs btn-primary" href="' + escapeHtml(acc.manual_action_url) + '" target="_blank" rel="noopener noreferrer">前往官网领取</a></div>')
+        : "";
+      return (
+        '<div class="account-manage-row' + (acc.health === "expired" ? " is-danger" : "") + '">' +
+        '  <div class="acc-row-head">' +
+        '    <div class="acc-row-identity">' +
+        '      <input type="checkbox" class="acc-select-check" data-acc-select="' + escapeHtml(acc.id) + '"' + (checked ? " checked" : "") + ' aria-label="勾选账号 ' + escapeHtml(acc.display_name) + '">' +
+        '      <div class="phone-avatar"><span class="plat-dot is-' + escapeHtml(pid) + '"></span></div>' +
+        '      <div class="acc-id-stack">' +
+        '        <div class="acc-id-line">' +
+        '          <strong class="account-phone">' + escapeHtml(acc.display_name || acc.id) + "</strong>" +
+        '          <span class="badge ' + hCls + '">' + escapeHtml(acc.health_label) + "</span>" +
+        '          <span class="credit-pill">' + escapeHtml(creditsText) + "</span>" +
+        (acc.last_streak ? ('<span class="plat-meta-pill">' + escapeHtml(acc.last_streak) + "</span>") : "") +
+        "        </div>" +
+        '        <div class="plat-meta-badges">' + badges + (acc.last_expiry_text ? ('<span class="plat-meta-pill">' + escapeHtml(acc.last_expiry_text) + "</span>") : "") + "</div>" +
+        "      </div>" +
+        "    </div>" +
+        '    <div class="account-actions-group">' +
+        (acc.health === "expired" && meta.hasInteractiveAuth
+          ? ('<button type="button" class="btn btn-xs btn-danger" data-acc-relogin="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">重新登录</button>')
+          : "") +
+        '      <button type="button" class="btn btn-xs btn-primary" data-acc-run="full" data-acc-id="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">' + escapeHtml(modes[0][1]) + "</button>" +
+        (secondMode ? ('<button type="button" class="btn btn-xs btn-secondary" data-acc-run="' + escapeHtml(secondMode[0]) + '" data-acc-id="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">' + escapeHtml(secondMode[1]) + "</button>") : "") +
+        (meta.supportsSingleRefresh ? ('<button type="button" class="btn btn-xs btn-secondary" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">立即续期</button>') : "") +
+        '      <button type="button" class="btn btn-xs btn-ghost" data-acc-remark="' + escapeHtml(acc.id) + '" data-acc-masked="' + escapeHtml(acc.display_name) + '" data-cur-remark="' + escapeHtml(acc.remark || "") + '" data-acc-edition="' + escapeHtml(pid) + '">改备注</button>' +
+        '      <button type="button" class="btn btn-xs btn-ghost" data-acc-toggle="' + escapeHtml(acc.id) + '" data-cur-enabled="' + (acc.enabled ? "1" : "0") + '" data-acc-edition="' + escapeHtml(pid) + '">' + (acc.enabled ? "暂停" : "启用") + "</button>" +
+        '      <button type="button" class="btn btn-xs btn-danger" data-acc-delete="' + escapeHtml(acc.id) + '" data-acc-masked="' + escapeHtml(acc.display_name) + '" data-acc-edition="' + escapeHtml(pid) + '">删除</button>' +
+        "    </div>" +
+        "  </div>" +
+        manualHtml +
+        '  <div class="acc-status-tail muted">' +
+        "    <span>" + escapeHtml(acc.cred_summary || "") + "</span>" +
+        "    <span> · " + escapeHtml(acc.last_run_message || "尚无执行记录") + "</span>" +
+        (acc.last_run_at ? ("<span>（" + escapeHtml(acc.last_run_at) + "）</span>") : "") +
+        "  </div>" +
+        "</div>"
+      );
+    }).join("");
+  }
+
   function renderAccountsManage(accounts, edition) {
     const ed = edition || state.accountEdition || "cn";
+    if (isGenericPlatform(ed)) {
+      renderGenericAccountsManage(accounts, ed);
+      return;
+    }
     const isIntl = ed === "intl";
     const selSet = getSelectedSetForEdition(ed);
     const wrap = $("accounts-manage-list");
@@ -3466,7 +4209,8 @@
   }
 
   function buildScheduleModeOptionsHtml(edition, selectedMode) {
-    const opts = EDITION_MODE_OPTIONS[edition === "intl" ? "intl" : "cn"] || EDITION_MODE_OPTIONS.cn;
+    const ed = ALL_PLATFORM_IDS.indexOf(String(edition || "")) !== -1 ? String(edition) : "cn";
+    const opts = EDITION_MODE_OPTIONS[ed] || EDITION_MODE_OPTIONS.cn;
     const valid = opts.some((pair) => pair[0] === selectedMode) ? selectedMode : opts[0][0];
     return opts
       .map((pair) => '<option value="' + pair[0] + '"' + (pair[0] === valid ? " selected" : "") + ">" + escapeHtml(pair[1]) + "</option>")
@@ -3474,17 +4218,21 @@
   }
 
   function appendScheduleRow(item) {
-    const ed = item.edition === "intl" ? "intl" : "cn";
+    const rawEd = String(item.edition || "cn");
+    const ed = ALL_PLATFORM_IDS.indexOf(rawEd) !== -1 ? rawEd : "cn";
     const row = document.createElement("div");
-    row.className = "schedule-row" + (ed === "intl" ? " is-intl-row" : "");
+    row.className = "schedule-row" + (ed !== "cn" ? " is-intl-row" : "");
     row.dataset.sid = item.id || "";
+    const platOptionsHtml = ALL_PLATFORM_IDS.map((pid) => {
+      const lbl = (PLATFORM_UI_META[pid] && PLATFORM_UI_META[pid].shortName) || pid;
+      return '<option value="' + pid + '"' + (ed === pid ? " selected" : "") + ">" + escapeHtml(lbl) + "</option>";
+    }).join("");
     row.innerHTML =
-      '<input type="text" class="sch-name" maxlength="32" placeholder="计划名称" value="' + escapeHtml(item.name || (ed === "intl" ? "国际版每日活跃" : "定时签到")) + '">' +
-      '<select class="sch-edition" aria-label="计划版区">' +
-      '  <option value="cn"' + (ed === "cn" ? " selected" : "") + ">国内版</option>" +
-      '  <option value="intl"' + (ed === "intl" ? " selected" : "") + ">国际版</option>" +
+      '<input type="text" class="sch-name" maxlength="32" placeholder="计划名称" value="' + escapeHtml(item.name || ((EDITION_LABEL[ed] || "定时") + "自动签到")) + '">' +
+      '<select class="sch-edition" aria-label="计划所属平台">' +
+      platOptionsHtml +
       "</select>" +
-      '<input type="time" class="sch-time" value="' + escapeHtml(item.time || (ed === "intl" ? "08:30" : "07:00")) + '">' +
+      '<input type="time" class="sch-time" value="' + escapeHtml(item.time || (ed === "qoder_cn" || ed === "qoder_global" ? "10:15" : "08:30")) + '">' +
       '<select class="sch-mode" aria-label="执行模式">' +
       buildScheduleModeOptionsHtml(ed, item.mode || "full") +
       "</select>" +
@@ -3493,8 +4241,8 @@
     const edSel = row.querySelector(".sch-edition");
     const modeSel = row.querySelector(".sch-mode");
     edSel.addEventListener("change", () => {
-      const nextEd = edSel.value === "intl" ? "intl" : "cn";
-      row.classList.toggle("is-intl-row", nextEd === "intl");
+      const nextEd = ALL_PLATFORM_IDS.indexOf(edSel.value) !== -1 ? edSel.value : "cn";
+      row.classList.toggle("is-intl-row", nextEd !== "cn");
       modeSel.innerHTML = buildScheduleModeOptionsHtml(nextEd, modeSel.value);
       refreshSchedulePreview();
     });
@@ -4540,7 +5288,7 @@
       const fb = $("remark-feedback");
       fb.classList.add("hidden");
       const newRemark = $("remark-input").value.trim();
-      const basePath = state.remarkTargetEdition === "intl" ? "/api/intl/accounts/" : "/api/accounts/";
+      const basePath = getAccountApiBase(state.remarkTargetEdition);
       setModalBusy(true);
       try {
         await withBusyButton($("btn-remark-submit"), "保存中...", async () => {
@@ -4592,15 +5340,320 @@
     $("btn-log-stop").onclick = () => stopActiveRun($("btn-log-stop"));
     $("btn-goto-schedule").onclick = () => switchTab("schedule");
     $("btn-goto-add-account").onclick = () => {
-      const targetEd = state.overviewEdition === "intl" ? "intl" : "cn";
+      const targetEd = state.overviewEdition || "cn";
       setAccountEdition(targetEd);
       switchTab("accounts");
       if (targetEd === "intl") {
         openIntlOauthModal(null);
-      } else {
+      } else if (targetEd === "cn") {
         openSmsLoginModal(null);
+      } else if (PLATFORM_UI_META[targetEd] && PLATFORM_UI_META[targetEd].hasInteractiveAuth) {
+        openPlatformAuthModal(targetEd);
+      } else {
+        syncImportModalForEdition(targetEd);
+        $("import-feedback").classList.add("hidden");
+        resetImportPreview();
+        updateImportFileIndicator();
+        openModal("modal-import", $("import-raw"));
       }
     };
+
+    const stripEl = $("overview-platform-strip");
+    if (stripEl) {
+      stripEl.addEventListener("click", (ev) => {
+        const card = ev.target && ev.target.closest("[data-strip-platform]");
+        if (!card) return;
+        const pid = card.dataset.stripPlatform;
+        if (!pid) return;
+        setCmdEdition(pid);
+        setOverviewEdition(pid);
+        renderPlatformStrip((state.overview && state.overview.platforms) || []);
+      });
+    }
+
+    async function startRaccoonQrInModal() {
+      stopPlatformAuthPolling();
+      const fb = $("plat-auth-feedback");
+      if (fb) fb.classList.add("hidden");
+      if ($("plat-auth-qr-text")) $("plat-auth-qr-text").textContent = "正在生成登录二维码...";
+      try {
+        const res = await api("/api/platforms/raccoon/auth/start", { method: "POST", body: { method: "qr" } });
+        state.platAuthId = res.auth_id || "";
+        state.platAuthUrl = res.qr_url || "";
+        if ($("plat-auth-qr-img")) $("plat-auth-qr-img").src = res.qr_data_uri || "";
+        if ($("plat-auth-qr-text")) $("plat-auth-qr-text").textContent = "等待微信扫码确认...";
+        state.platAuthDeadline = Date.now() + Number(res.expires_in || 300) * 1000;
+        state.platAuthTimer = setInterval(async () => {
+          if (state.platAuthPolling || !state.platAuthId) return;
+          if (Date.now() > state.platAuthDeadline) {
+            stopPlatformAuthPolling();
+            if ($("plat-auth-qr-text")) $("plat-auth-qr-text").textContent = "二维码已超时，请点击「刷新二维码」";
+            return;
+          }
+          state.platAuthPolling = true;
+          try {
+            const pr = await api("/api/platforms/raccoon/auth/poll", {
+              method: "POST",
+              body: { auth_id: state.platAuthId, remark: ($("plat-auth-remark") && $("plat-auth-remark").value.trim()) || "" },
+            });
+            if (pr.status === "done") {
+              stopPlatformAuthPolling();
+              showToast(pr.message || "小浣熊扫码入库成功");
+              closeModal("modal-platform-auth", true);
+              await loadOverview(false);
+              await loadGenericPlatformAccounts("raccoon", true);
+            } else if (pr.status === "expired") {
+              stopPlatformAuthPolling();
+              if ($("plat-auth-qr-text")) $("plat-auth-qr-text").textContent = pr.message || "二维码已过期，请刷新";
+            } else if ($("plat-auth-qr-text")) {
+              $("plat-auth-qr-text").textContent = pr.message || "等待微信扫码...";
+            }
+          } catch (err) {
+            if (fb) {
+              fb.className = "alert alert-danger";
+              fb.textContent = err.message;
+              fb.classList.remove("hidden");
+            }
+            stopPlatformAuthPolling();
+          } finally {
+            state.platAuthPolling = false;
+          }
+        }, 2200);
+      } catch (e) {
+        if (fb) {
+          fb.className = "alert alert-danger";
+          fb.textContent = e.message;
+          fb.classList.remove("hidden");
+        }
+      }
+    }
+
+    async function startRaccoonWebInModal() {
+      stopPlatformAuthPolling();
+      const fb = $("plat-auth-feedback");
+      if (fb) fb.classList.add("hidden");
+      try {
+        const res = await api("/api/platforms/raccoon/auth/start", { method: "POST", body: { method: "web" } });
+        state.platAuthId = res.auth_id || "";
+        state.platAuthUrl = res.authorize_url || "";
+        if ($("plat-auth-web-link")) $("plat-auth-web-link").href = state.platAuthUrl || "#";
+        if ($("plat-auth-web-callback")) $("plat-auth-web-callback").value = "";
+      } catch (e) {
+        if (fb) {
+          fb.className = "alert alert-danger";
+          fb.textContent = e.message;
+          fb.classList.remove("hidden");
+        }
+      }
+    }
+
+    function updatePlatformOauthCountdown() {
+      const el = $("plat-oauth-poll-timer");
+      if (!el || !state.platAuthDeadline) return;
+      const left = Math.max(0, Math.floor((state.platAuthDeadline - Date.now()) / 1000));
+      const mm = String(Math.floor(left / 60)).padStart(2, "0");
+      const ss = String(left % 60).padStart(2, "0");
+      el.textContent = mm + ":" + ss;
+    }
+
+    async function startGenericOauthFlow(btn) {
+      stopPlatformAuthPolling();
+      const pid = state.platAuthPlatform;
+      const fb = $("plat-auth-feedback");
+      if (fb) fb.classList.add("hidden");
+      const bodyPayload = pid === "minimax"
+        ? { site: ($("plat-auth-site-select") && $("plat-auth-site-select").value) || "cn" }
+        : {};
+      await withBusyButton(btn || $("btn-plat-oauth-start"), "申请授权链接...", async () => {
+        try {
+          const res = await api("/api/platforms/" + encodeURIComponent(pid) + "/auth/start", {
+            method: "POST",
+            body: bodyPayload,
+          });
+          state.platAuthId = res.auth_id || "";
+          state.platAuthUrl = res.authorize_url || "";
+          if ($("plat-oauth-open-link")) $("plat-oauth-open-link").href = state.platAuthUrl || "#";
+          if ($("plat-oauth-usercode-box")) {
+            if (res.user_code) {
+              $("plat-oauth-usercode").textContent = res.user_code;
+              $("plat-oauth-usercode-box").classList.remove("hidden");
+            } else {
+              $("plat-oauth-usercode-box").classList.add("hidden");
+            }
+          }
+          if ($("plat-oauth-step1")) $("plat-oauth-step1").classList.add("hidden");
+          if ($("plat-oauth-step2")) $("plat-oauth-step2").classList.remove("hidden");
+          if ($("plat-oauth-poll-text")) $("plat-oauth-poll-text").textContent = res.message || "等待在浏览器中点击确认授权...";
+          state.platAuthDeadline = Date.now() + Number(res.expires_in || 300) * 1000;
+          updatePlatformOauthCountdown();
+          state.platAuthTickTimer = setInterval(updatePlatformOauthCountdown, 1000);
+          const intervalMs = Math.max(2500, Number(res.interval || 3) * 1000);
+          state.platAuthTimer = setInterval(async () => {
+            if (state.platAuthPolling || !state.platAuthId) return;
+            if (Date.now() > state.platAuthDeadline) {
+              stopPlatformAuthPolling();
+              if ($("plat-oauth-poll-text")) $("plat-oauth-poll-text").textContent = "授权已超时，请点击「重新生成」";
+              return;
+            }
+            state.platAuthPolling = true;
+            try {
+              const pr = await api("/api/platforms/" + encodeURIComponent(pid) + "/auth/poll", {
+                method: "POST",
+                body: { auth_id: state.platAuthId, remark: ($("plat-auth-remark") && $("plat-auth-remark").value.trim()) || "" },
+              });
+              if (pr.status === "done") {
+                stopPlatformAuthPolling();
+                showToast(pr.message || "授权入库成功");
+                closeModal("modal-platform-auth", true);
+                await loadOverview(false);
+                await loadGenericPlatformAccounts(pid, true);
+              } else if ($("plat-oauth-poll-text")) {
+                $("plat-oauth-poll-text").textContent = pr.message || "等待浏览器确认授权...";
+              }
+            } catch (err) {
+              stopPlatformAuthPolling();
+              if (fb) {
+                fb.className = "alert alert-danger";
+                fb.textContent = err.message;
+                fb.classList.remove("hidden");
+              }
+            } finally {
+              state.platAuthPolling = false;
+            }
+          }, intervalMs);
+        } catch (e) {
+          if (fb) {
+            fb.className = "alert alert-danger";
+            fb.textContent = e.message;
+            fb.classList.remove("hidden");
+          }
+        }
+      });
+    }
+
+    function openPlatformAuthModal(pid) {
+      stopPlatformAuthPolling();
+      state.platAuthPlatform = pid;
+      const meta = PLATFORM_UI_META[pid] || {};
+      if ($("modal-plat-auth-title")) $("modal-plat-auth-title").textContent = (meta.name || pid) + " · 在线登录授权";
+      if ($("modal-plat-auth-subtitle")) $("modal-plat-auth-subtitle").textContent = "凭据自动以 0600 权限存入 " + (meta.name || pid) + " 独立隔离保险库";
+      if ($("plat-auth-remark")) $("plat-auth-remark").value = "";
+      if ($("plat-auth-feedback")) $("plat-auth-feedback").classList.add("hidden");
+      if ($("plat-auth-mode-tabs")) $("plat-auth-mode-tabs").classList.toggle("hidden", pid !== "raccoon");
+      if ($("plat-auth-site-wrap")) $("plat-auth-site-wrap").classList.toggle("hidden", pid !== "minimax");
+      if ($("plat-auth-qr-pane")) $("plat-auth-qr-pane").classList.add("hidden");
+      if ($("plat-auth-web-pane")) $("plat-auth-web-pane").classList.add("hidden");
+      if ($("plat-auth-oauth-pane")) $("plat-auth-oauth-pane").classList.add("hidden");
+      if ($("plat-oauth-step1")) $("plat-oauth-step1").classList.remove("hidden");
+      if ($("plat-oauth-step2")) $("plat-oauth-step2").classList.add("hidden");
+
+      if (pid === "raccoon") {
+        state.platAuthMode = "qr";
+        document.querySelectorAll("#plat-auth-mode-tabs [data-plat-auth-mode]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.platAuthMode === "qr");
+        });
+        if ($("plat-auth-qr-pane")) $("plat-auth-qr-pane").classList.remove("hidden");
+        openModal("modal-platform-auth", $("plat-auth-remark"));
+        startRaccoonQrInModal();
+      } else {
+        if ($("plat-auth-oauth-pane")) $("plat-auth-oauth-pane").classList.remove("hidden");
+        if ($("plat-oauth-intro")) {
+          $("plat-oauth-intro").textContent = pid === "minimax"
+            ? "选择国内站或国际站后点击生成授权链接，在官方页核对确认码即可免抓包自动入库。"
+            : ("点击下方按钮生成 " + (meta.name || pid) + " 官方设备授权链接，在浏览器确认后自动入库。");
+        }
+        openModal("modal-platform-auth", $("btn-plat-oauth-start"));
+      }
+    }
+
+    if ($("btn-open-platform-auth")) {
+      $("btn-open-platform-auth").onclick = () => openPlatformAuthModal(state.accountEdition);
+    }
+    document.querySelectorAll("#plat-auth-mode-tabs [data-plat-auth-mode]").forEach((btn) => {
+      btn.onclick = () => {
+        const mode = btn.dataset.platAuthMode || "qr";
+        state.platAuthMode = mode;
+        document.querySelectorAll("#plat-auth-mode-tabs [data-plat-auth-mode]").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+        });
+        if ($("plat-auth-qr-pane")) $("plat-auth-qr-pane").classList.toggle("hidden", mode !== "qr");
+        if ($("plat-auth-web-pane")) $("plat-auth-web-pane").classList.toggle("hidden", mode !== "web");
+        if (mode === "qr") startRaccoonQrInModal();
+        else startRaccoonWebInModal();
+      };
+    });
+    if ($("btn-plat-qr-refresh")) $("btn-plat-qr-refresh").onclick = () => startRaccoonQrInModal();
+    if ($("btn-plat-qr-copy-url")) {
+      $("btn-plat-qr-copy-url").onclick = async () => {
+        if (!state.platAuthUrl) return;
+        try { await copyTextSafe(state.platAuthUrl); showToast("已复制微信扫码登录链接"); } catch (_) {}
+      };
+    }
+    if ($("btn-plat-web-regen")) $("btn-plat-web-regen").onclick = () => startRaccoonWebInModal();
+    if ($("btn-plat-web-submit")) {
+      $("btn-plat-web-submit").onclick = async () => {
+        const cbUrl = ($("plat-auth-web-callback") && $("plat-auth-web-callback").value.trim()) || "";
+        const fb = $("plat-auth-feedback");
+        if (fb) fb.classList.add("hidden");
+        if (!cbUrl) {
+          if (fb) { fb.className = "alert alert-danger"; fb.textContent = "请先粘贴完整的 office-raccoon://auth/callback?... 回调地址"; fb.classList.remove("hidden"); }
+          return;
+        }
+        await withBusyButton($("btn-plat-web-submit"), "兑换中...", async () => {
+          try {
+            const res = await api("/api/platforms/raccoon/auth/exchange", {
+              method: "POST",
+              body: { auth_id: state.platAuthId, callback_url: cbUrl, remark: ($("plat-auth-remark") && $("plat-auth-remark").value.trim()) || "" },
+            });
+            showToast(res.message || "兑换入库成功");
+            closeModal("modal-platform-auth", true);
+            await loadOverview(false);
+            await loadGenericPlatformAccounts("raccoon", true);
+          } catch (e) {
+            if (fb) { fb.className = "alert alert-danger"; fb.textContent = e.message; fb.classList.remove("hidden"); }
+          }
+        });
+      };
+    }
+    if ($("btn-plat-oauth-start")) $("btn-plat-oauth-start").onclick = () => startGenericOauthFlow($("btn-plat-oauth-start"));
+    if ($("btn-plat-oauth-regen")) $("btn-plat-oauth-regen").onclick = () => startGenericOauthFlow($("btn-plat-oauth-regen"));
+    if ($("btn-plat-oauth-copy")) {
+      $("btn-plat-oauth-copy").onclick = async () => {
+        if (!state.platAuthUrl) return;
+        try { await copyTextSafe(state.platAuthUrl); showToast("已复制官方设备授权链接"); } catch (_) {}
+      };
+    }
+
+    if ($("platform-options-form")) {
+      $("platform-options-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const pid = state.accountEdition;
+        if (!isGenericPlatform(pid)) return;
+        const payload = {};
+        document.querySelectorAll("#platform-options-fields [data-popt-key]").forEach((el) => {
+          payload[el.dataset.poptKey] = el.value.trim();
+        });
+        document.querySelectorAll("#platform-options-fields [data-popt-clear]").forEach((el) => {
+          if (el.checked) payload["clear_" + el.dataset.poptClear] = true;
+        });
+        document.querySelectorAll("#platform-options-fields [data-popt-bool]").forEach((el) => {
+          payload[el.dataset.poptBool] = Boolean(el.checked);
+        });
+        document.querySelectorAll("#platform-options-fields [data-popt-int]").forEach((el) => {
+          payload[el.dataset.poptInt] = Number(el.value);
+        });
+        await withBusyButton($("btn-save-platform-options"), "保存中...", async () => {
+          try {
+            const res = await api("/api/platforms/" + encodeURIComponent(pid) + "/options", { method: "PUT", body: payload });
+            state.platformOptions[pid] = res.options || {};
+            renderPlatformOptionsDrawer(pid, state.platformOptions[pid]);
+            showToast(res.message || "平台策略已保存");
+          } catch (e) {
+            showToast(e.message, true);
+          }
+        });
+      });
+    }
     $("btn-goto-logs").onclick = () => switchTab("logs");
     $("btn-reload-runs").onclick = () => loadRunsList(false).catch((e) => showToast(e.message, true));
 
@@ -4665,7 +5718,7 @@
       const ed = state.accountEdition;
       const selSet = getSelectedSetForEdition(ed);
       const allAccounts = getEditionAccounts(ed);
-      const basePath = ed === "intl" ? "/api/intl/accounts/" : "/api/accounts/";
+      const basePath = getAccountApiBase(ed);
       const targets = allAccounts.filter(
         (a) => selSet.has(String(a.id)) && Boolean(a.enabled) !== targetEnabled
       );
@@ -4890,6 +5943,9 @@
         if (state.accountEdition === "intl") {
           if (fmt === state.exportIntlFormat) return;
           state.exportIntlFormat = fmt;
+        } else if (isGenericPlatform(state.accountEdition)) {
+          if (fmt === state.exportPlatformFormat[state.accountEdition]) return;
+          state.exportPlatformFormat[state.accountEdition] = fmt;
         } else {
           if (fmt === state.exportFormat) return;
           state.exportFormat = fmt;
@@ -5123,7 +6179,9 @@
         return;
       }
       setModalBusy(true);
-      const importUrl = state.accountEdition === "intl" ? "/api/intl/accounts/import" : "/api/accounts/import";
+      const importUrl = isGenericPlatform(state.accountEdition)
+        ? ("/api/platforms/" + encodeURIComponent(state.accountEdition) + "/accounts/import")
+        : (state.accountEdition === "intl" ? "/api/intl/accounts/import" : "/api/accounts/import");
       try {
         await withBusyButton($("btn-import-submit"), "校验导入中...", async () => {
           const res = await api(importUrl, {
@@ -5193,14 +6251,67 @@
         setAccountManageFilter("all");
         return;
       }
+      if (btn.dataset.stripGotoAccounts) {
+        setAccountEdition(btn.dataset.stripGotoAccounts);
+        switchTab("accounts");
+        return;
+      }
+      if (btn.dataset.engineCheck) {
+        const gid = btn.dataset.engineCheck;
+        const msgEl = document.querySelector('[data-engine-msg="' + gid + '"]');
+        await withBusyButton(btn, "检查中...", async () => {
+          try {
+            const res = await api("/api/engines/" + encodeURIComponent(gid) + "/check-update", { method: "POST", body: {} });
+            const rem = res.remote || {};
+            if (msgEl) {
+              msgEl.className = "multi-engine-msg is-ok";
+              msgEl.textContent = res.has_update
+                ? ("发现新版本：" + (rem.release_tag || rem.commit_sha || "") + "（" + (rem.commit_message || "") + "）")
+                : ("已是上游最新提交（" + (rem.release_tag || rem.commit_sha || "") + "）");
+              msgEl.classList.remove("hidden");
+            }
+          } catch (e) {
+            if (msgEl) {
+              msgEl.className = "multi-engine-msg is-danger";
+              msgEl.textContent = e.message;
+              msgEl.classList.remove("hidden");
+            }
+          }
+        });
+        return;
+      }
+      if (btn.dataset.engineUpdate) {
+        const gid = btn.dataset.engineUpdate;
+        const msgEl = document.querySelector('[data-engine-msg="' + gid + '"]');
+        openConfirmModal({
+          title: "安全更新上游平台引擎",
+          desc: "确认从上游 MIT 仓库拉取最新脚本并经语法编译门禁原子替换吗？",
+          extra: "如拉取异常或语法校验未通过，将自动完整回滚保留当前版本。",
+          confirmText: "确认安全更新",
+          tone: "info",
+          onConfirm: async () => {
+            const res = await api("/api/engines/" + encodeURIComponent(gid) + "/update", { method: "POST", body: {} });
+            showToast(res.message || "引擎已更新");
+            if (msgEl) {
+              msgEl.className = "multi-engine-msg is-ok";
+              msgEl.textContent = res.message || "已同步至上游最新版";
+              msgEl.classList.remove("hidden");
+            }
+            await loadOverview(true);
+          },
+        });
+        return;
+      }
       if (btn.dataset.accRelogin) {
-        const relEd = btn.dataset.accEdition === "intl" ? "intl" : "cn";
+        const relEd = btn.dataset.accEdition || "cn";
         const accList = getEditionAccounts(relEd);
         const targetAcc = accList.find((a) => String(a.id) === String(btn.dataset.accRelogin)) || { id: btn.dataset.accRelogin };
         if (relEd === "intl") {
           openIntlOauthModal(targetAcc);
-        } else {
+        } else if (relEd === "cn") {
           openSmsLoginModal(targetAcc);
+        } else {
+          openPlatformAuthModal(relEd);
         }
         return;
       }
@@ -5217,8 +6328,8 @@
         return;
       }
       if (btn.dataset.accRefresh) {
-        const refEd = btn.dataset.accEdition === "intl" ? "intl" : "cn";
-        const refBase = refEd === "intl" ? "/api/intl/accounts/" : "/api/accounts/";
+        const refEd = btn.dataset.accEdition || "cn";
+        const refBase = getAccountApiBase(refEd);
         await withBusyButton(btn, "续期中...", async () => {
           try {
             const res = await api(refBase + encodeURIComponent(btn.dataset.accRefresh) + "/refresh", { method: "POST", body: {} });
@@ -5231,8 +6342,8 @@
         return;
       }
       if (btn.dataset.accToggle) {
-        const togEd = btn.dataset.accEdition === "intl" ? "intl" : "cn";
-        const togBase = togEd === "intl" ? "/api/intl/accounts/" : "/api/accounts/";
+        const togEd = btn.dataset.accEdition || "cn";
+        const togBase = getAccountApiBase(togEd);
         const nextEnabled = btn.dataset.curEnabled !== "1";
         await withBusyButton(btn, nextEnabled ? "启用中..." : "暂停中...", async () => {
           try {
@@ -5279,25 +6390,44 @@
       }
       if (btn.dataset.accDelete) {
         const accId = btn.dataset.accDelete;
-        const delEd = btn.dataset.accEdition === "intl" ? "intl" : "cn";
-        const delBase = delEd === "intl" ? "/api/intl/accounts/" : "/api/accounts/";
+        const delEd = btn.dataset.accEdition || "cn";
+        const delBase = getAccountApiBase(delEd);
+        const pName = (PLATFORM_UI_META[delEd] && PLATFORM_UI_META[delEd].name) || "托管";
         const masked = btn.dataset.accMasked || "该账号";
         openConfirmModal({
-          title: delEd === "intl" ? "删除国际版托管账号" : "删除托管账号",
-          desc: "确认从本地保险库中永久删除" + (delEd === "intl" ? "国际版" : "") + "账号 " + masked + " 吗？",
-          extra: delEd === "intl"
-            ? "删除后将立即移除该国际版账号的全部凭据，如需恢复需重新网页授权或导入。"
-            : "删除后将立即移除该账号的全部凭据，如需恢复需重新通过短信验证码登录或重新导入。",
+          title: "删除 " + pName + " 账号",
+          desc: "确认从本地隔离保险库中永久删除 " + pName + " 账号 " + masked + " 吗？",
+          extra: "删除后将立即移除该账号的全部凭据，如需恢复需重新登录授权或重新导入。",
           confirmText: "确认删除",
           danger: true,
           onConfirm: async () => {
             await api(delBase + encodeURIComponent(accId), { method: "DELETE" });
-            showToast(delEd === "intl" ? "国际版账号已删除" : "账号已删除");
+            showToast(pName + " 账号已删除");
             await loadOverview(false);
           },
         });
       }
     });
+
+    if ($("btn-add-platform-schedule")) {
+      $("btn-add-platform-schedule").onclick = () => {
+        const count = document.querySelectorAll("#schedule-rows .schedule-row").length;
+        if (count >= MAX_SCHEDULES) {
+          showToast("最多支持配置 " + MAX_SCHEDULES + " 个定时节点", true);
+          return;
+        }
+        const pid = ($("schedule-add-platform-select") && $("schedule-add-platform-select").value) || "raccoon";
+        const defTimes = { raccoon: "08:10", qoder_cn: "10:15", qoder_global: "10:20", minimax: "08:40", trae: "00:23", doubaowork: "09:10" };
+        appendScheduleRow({
+          name: (EDITION_LABEL[pid] || pid) + "自动签到",
+          edition: pid,
+          time: defTimes[pid] || "09:00",
+          mode: "full",
+          enabled: true,
+        });
+        refreshSchedulePreview();
+      };
+    }
 
     // 定时计划保存与恢复推荐三档
     $("btn-add-schedule").onclick = () => {

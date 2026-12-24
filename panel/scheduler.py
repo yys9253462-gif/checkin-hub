@@ -4,6 +4,7 @@
 import datetime
 import threading
 
+from .platforms import ALL_PLATFORM_IDS
 from .runner import RunManager
 from .storage import PanelStore, TZ_SHANGHAI, now_shanghai
 
@@ -93,14 +94,14 @@ class ScheduleManager:
                     continue
             mode = str(item.get("mode") or "full")
             edition = str(item.get("edition") or "cn").strip().lower()
-            if edition not in ("cn", "intl"):
+            if edition not in ALL_PLATFORM_IDS:
                 edition = "cn"
-            if edition == "intl":
+            if edition != "cn":
                 ok, payload, status_code = self.runner.start_run(
                     trigger_type="schedule",
                     mode=mode,
                     target_account="",
-                    edition="intl",
+                    edition=edition,
                 )
             else:
                 ok, payload, status_code = self.runner.start_run(
@@ -148,6 +149,8 @@ class ScheduleManager:
             if target <= now_dt:
                 target = target + datetime.timedelta(days=1)
             delta_sec = int((target - now_dt).total_seconds())
+            raw_ed = str(item.get("edition") or "cn").strip().lower()
+            safe_ed = raw_ed if raw_ed in ALL_PLATFORM_IDS else "cn"
             candidates.append(
                 (
                     delta_sec,
@@ -156,7 +159,7 @@ class ScheduleManager:
                         "name": item.get("name", t_str),
                         "time": t_str,
                         "mode": item.get("mode", "full"),
-                        "edition": "intl" if str(item.get("edition") or "cn").strip().lower() == "intl" else "cn",
+                        "edition": safe_ed,
                         "next_at": target.astimezone(TZ_SHANGHAI).strftime("%Y-%m-%d %H:%M"),
                         "in_seconds": delta_sec,
                     },
