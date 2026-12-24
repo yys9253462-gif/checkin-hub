@@ -459,8 +459,8 @@
               </div>
               <div class="btn-group vault-hero-actions">
                 <button id="btn-open-sms-modal" type="button" class="btn btn-primary btn-vault-primary">
-                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
-                  <span>短信验证码登录添加</span>
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
+                  <span>网页授权 / 短信登录</span>
                 </button>
                 <button id="btn-open-intl-oauth-modal" type="button" class="btn btn-primary btn-intl-primary hidden">
                   <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
@@ -1029,17 +1029,17 @@
     </main>
   </div>
 
-  <!-- 弹窗：短信验证码登录 -->
+  <!-- 弹窗：国内版登录（网页一键授权推荐 + 短信验证码备选） -->
   <div id="modal-sms" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-sms-title">
     <div class="modal-card" tabindex="-1">
       <div class="modal-header">
         <div>
-          <h3 id="modal-sms-title">短信验证码登录（国内版）</h3>
-          <p id="modal-sms-subtitle" class="muted">直连官方短信接口，自动校验令牌结构与签发域</p>
+          <h3 id="modal-sms-title">国内版登录与授权（workbuddy.cn）</h3>
+          <p id="modal-sms-subtitle" class="muted">推荐使用网页一键授权（微信扫码或官方网页登录，彻底告别机房 12155 短信风控）</p>
         </div>
         <button type="button" class="btn-close" data-close-modal="modal-sms" aria-label="关闭">×</button>
       </div>
-      <form id="sms-login-form" class="stack-md" novalidate>
+      <div class="stack-md">
         <div id="sms-relogin-banner" class="relogin-context-banner hidden" role="status">
           <div class="relogin-banner-main">
             <strong id="sms-relogin-target">正在为失效账号重新登录</strong>
@@ -1047,32 +1047,73 @@
           </div>
           <button id="btn-sms-unlock-phone" type="button" class="btn btn-xs btn-ghost">更换号码</button>
         </div>
-        <label class="field">
-          <span>国内版手机号</span>
-          <div class="inline-input">
-            <input id="sms-phone" type="tel" inputmode="tel" maxlength="24" placeholder="例如：13800138000（支持 +86）" required>
-            <button id="btn-send-sms" type="button" class="btn btn-secondary">发送验证码</button>
-          </div>
-        </label>
-        <label class="field">
-          <span>短信验证码</span>
-          <input id="sms-code" type="text" inputmode="numeric" maxlength="12" placeholder="输入收到的数字验证码" required>
-        </label>
-        <label class="field">
-          <span>账号备注（可选）</span>
-          <input id="sms-remark" type="text" maxlength="40" placeholder="例如：主力号 / 备用号">
-        </label>
-        <label class="toggle-switch">
-          <input id="sms-verify-refresh" type="checkbox" checked>
-          <span class="toggle-track"></span>
-          <span class="toggle-label">登录成功后立即核验刷新令牌可用性（推荐）</span>
-        </label>
-        <div id="sms-feedback" class="alert hidden" role="alert"></div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-ghost" data-close-modal="modal-sms">取消</button>
-          <button id="btn-sms-submit" type="submit" class="btn btn-primary">提交登录并入库</button>
+
+        <div id="cn-login-mode-tabs" class="seg-group" role="tablist" aria-label="国内版登录方式">
+          <button type="button" class="seg-btn active" data-cn-login-mode="oauth">网页一键授权（推荐）</button>
+          <button type="button" class="seg-btn" data-cn-login-mode="sms">短信验证码（备选）</button>
         </div>
-      </form>
+
+        <!-- 方式一：国内版网页一键设备授权（支持微信扫码/官方网页，免 12155 风控） -->
+        <div id="cn-oauth-pane" class="stack-md">
+          <label class="field">
+            <span>账号备注（可选）</span>
+            <input id="cn-oauth-remark" type="text" maxlength="40" placeholder="例如：主力号 / 备用号">
+          </label>
+          <div id="cn-oauth-step1" class="intl-oauth-panel">
+            <ol class="intl-oauth-steps">
+              <li>点击下方按钮生成国内版一次性官方授权链接。</li>
+              <li>在你自己电脑或手机浏览器中打开链接，使用 <strong>微信扫码</strong> 或官方网页验证登录。</li>
+              <li>确认授权后本页面自动回收最新凭据并无损覆盖入库，彻底绕开服务器 <code>12155</code> 短信风控。</li>
+            </ol>
+            <button id="btn-cn-oauth-start" type="button" class="btn btn-primary btn-block">生成国内版官方授权链接</button>
+          </div>
+          <div id="cn-oauth-step2" class="intl-oauth-panel hidden">
+            <div class="intl-oauth-actions">
+              <a id="cn-oauth-open-link" class="btn btn-primary" href="#" target="_blank" rel="noopener noreferrer">打开官方登录页</a>
+              <button id="btn-cn-oauth-copy" type="button" class="btn btn-secondary">复制链接</button>
+              <button id="btn-cn-oauth-regen" type="button" class="btn btn-ghost">重新生成</button>
+            </div>
+            <div id="cn-oauth-poll-box" class="intl-poll-status" role="status">
+              <span class="pulse-dot"></span>
+              <span id="cn-oauth-poll-text">等待在浏览器中完成国内版登录并同意授权...</span>
+              <span id="cn-oauth-poll-timer" class="intl-poll-timer">05:00</span>
+            </div>
+          </div>
+          <div id="cn-oauth-feedback" class="alert hidden" role="alert"></div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" data-close-modal="modal-sms">关闭窗口</button>
+          </div>
+        </div>
+
+        <!-- 方式二：原短信验证码登录（保留作备选） -->
+        <form id="sms-login-form" class="stack-md hidden" novalidate>
+          <label class="field">
+            <span>国内版手机号</span>
+            <div class="inline-input">
+              <input id="sms-phone" type="tel" inputmode="tel" maxlength="24" placeholder="例如：13800138000（支持 +86）" required>
+              <button id="btn-send-sms" type="button" class="btn btn-secondary">发送验证码</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>短信验证码</span>
+            <input id="sms-code" type="text" inputmode="numeric" maxlength="12" placeholder="输入收到的数字验证码" required>
+          </label>
+          <label class="field">
+            <span>账号备注（可选）</span>
+            <input id="sms-remark" type="text" maxlength="40" placeholder="例如：主力号 / 备用号">
+          </label>
+          <label class="toggle-switch">
+            <input id="sms-verify-refresh" type="checkbox" checked>
+            <span class="toggle-track"></span>
+            <span class="toggle-label">登录成功后立即核验刷新令牌可用性（推荐）</span>
+          </label>
+          <div id="sms-feedback" class="alert hidden" role="alert"></div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" data-close-modal="modal-sms">取消</button>
+            <button id="btn-sms-submit" type="submit" class="btn btn-primary">提交登录并入库</button>
+          </div>
+        </form>
+      </div>
     </div>
   </div>
 

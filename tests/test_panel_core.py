@@ -4153,6 +4153,118 @@ def test_network_center_http_endpoints_and_probes(tmp_path):
         server.server_close()
 
 
+def test_cn_device_oauth_start_poll_relogin_and_validation(tmp_path):
+    """端到端核验国内版网页一键设备授权：生成授权链接、11217 等待轮询、凭据校验入库与失效账号无缝覆盖重登。"""
+    import urllib.error
+    import urllib.request
+
+    data_dir = tmp_path / "data"
+    engine_dir = tmp_path / "engine"
+    engine_dir.mkdir(parents=True)
+    app = PanelApp(data_dir=str(data_dir), engine_dir=str(engine_dir), auto_version_check=False)
+    app.auth.set_password("CnOauth2026!", clear_sessions=True)
+    # 预置一个失效国内版账号，测试网页授权覆盖恢复后保留原备注
+    old_at = make_fake_jwt(typ="Bearer", user="19100001136", exp_offset_days=25, tag="old", sub="sub-cn-oauth-1")
+    old_rt = make_fake_jwt(typ="Offline", user="19100001136", exp_offset_days=28, tag="old", sub="sub-cn-oauth-1")
+    app.store.upsert_account("19100001136", old_at, old_rt, remark="老主力号", enabled=True, source="sms")
+
+    server = create_server(app, "127.0.0.1", 0)
+    port = server.server_address[1]
+    th = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    th.start()
+    base = f"http://127.0.0.1:{port}"
+
+    def _req(method, path, payload=None, cookie=""):
+        headers = {"X-Requested-With": "fetch"}
+        data = None
+        if cookie:
+            headers["Cookie"] = cookie
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=8) as r:
+                return r.status, json.loads(r.read().decode("utf-8")), r.headers
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read().decode("utf-8")), e.headers
+            finally:
+                e.close()
+
+    try:
+        st_l, _, hdrs = _req("POST", "/api/auth/login", {"password": "CnOauth2026!"})
+        assert st_l == 200
+        cookie = hdrs.get("Set-Cookie", "").split(";", 1)[0]
+
+        # 1. 发起国内版网页授权
+        def _fake_state_post(_self, url, **_kwargs):
+            assert "platform=workbuddy" in url
+            r = MagicMock()
+            r.status_code = 200
+            r.json.return_value = {
+                "code": 0,
+                "data": {
+                    "state": "cn-state-fake-001",
+                    "authUrl": "https://www.workbuddy.cn/login?platform=workbuddy&state=cn-state-fake-001",
+                },
+            }
+            return r
+
+        with patch("panel.login_client.requests.Session.post", new=_fake_state_post):
+            st_s, s_body, _ = _req("POST", "/api/accounts/oauth/start", {}, cookie=cookie)
+        assert st_s == 200 and s_body["ok"] is True
+        assert s_body["state"] == "cn-state-fake-001"
+        assert "www.workbuddy.cn/login" in s_body["auth_url"]
+
+        # 2. 首次轮询返回 11217 -> pending
+        def _fake_poll_pending(_self, _url, **_kwargs):
+            r = MagicMock()
+            r.status_code = 200
+            r.json.return_value = {"code": 11217, "msg": "login ing..."}
+            return r
+
+        with patch("panel.login_client.requests.Session.get", new=_fake_poll_pending):
+            st_p1, p1_body, _ = _req(
+                "POST",
+                "/api/accounts/oauth/poll",
+                {"state": "cn-state-fake-001", "target_phone": "19100001136"},
+                cookie=cookie,
+            )
+        assert st_p1 == 200 and p1_body["status"] == "pending"
+
+        # 3. 浏览器确认后轮询返回新国内版 AT/RT -> 自动覆盖恢复原账号并消耗 state
+        new_at = make_fake_jwt(typ="Bearer", user="19100001136", exp_offset_days=25, tag="new", sub="sub-cn-oauth-1")
+        new_rt = make_fake_jwt(typ="Offline", user="19100001136", exp_offset_days=28, tag="new", sub="sub-cn-oauth-1")
+
+        def _fake_poll_done(_self, url, **_kwargs):
+            r = MagicMock()
+            r.status_code = 200
+            if "/auth/token" in url:
+                r.json.return_value = {"code": 0, "data": {"accessToken": new_at, "refreshToken": new_rt}}
+            else:
+                r.json.return_value = {"code": 0, "data": {"phone": "19100001136", "nickname": "老大测试号"}}
+            return r
+
+        with patch("panel.login_client.requests.Session.get", new=_fake_poll_done):
+            st_p2, p2_body, _ = _req(
+                "POST",
+                "/api/accounts/oauth/poll",
+                {"state": "cn-state-fake-001", "remark": "老主力号", "target_phone": "19100001136"},
+                cookie=cookie,
+            )
+        assert st_p2 == 200 and p2_body["status"] == "done" and p2_body["relogin"] is True
+        vault = app.store.load_vault()
+        assert vault["19100001136"]["access_token"] == new_at
+        assert vault["19100001136"]["refresh_token"] == new_rt
+        assert vault["19100001136"]["remark"] == "老主力号"
+        assert app.has_valid_cn_oauth_state("cn-state-fake-001") is False
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+
 
 
 

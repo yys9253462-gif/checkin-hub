@@ -603,6 +603,13 @@
     networkHostProbe: null,
     editingNetworkProfileId: "",
     netProfSource: "manual",
+    cnLoginMode: "oauth",
+    cnOauthState: "",
+    cnOauthUrl: "",
+    cnOauthTimer: null,
+    cnOauthTickTimer: null,
+    cnOauthDeadline: 0,
+    cnOauthPolling: false,
     runs: [],
     cmdEdition: "cn",
     overviewEdition: "cn",
@@ -900,6 +907,8 @@
       state.remarkTargetEdition = "cn";
     } else if (targetId === "modal-intl-oauth") {
       stopIntlOauthPolling();
+    } else if (targetId === "modal-sms") {
+      stopCnOauthPolling();
     } else if (targetId === "modal-platform-auth") {
       stopPlatformAuthPolling();
     }
@@ -5236,9 +5245,118 @@
     if (txtEl) txtEl.textContent = "正在等待你在浏览器中完成授权确认...";
   }
 
+  function stopCnOauthPolling() {
+    if (state.cnOauthTimer) {
+      clearInterval(state.cnOauthTimer);
+      state.cnOauthTimer = null;
+    }
+    if (state.cnOauthTickTimer) {
+      clearInterval(state.cnOauthTickTimer);
+      state.cnOauthTickTimer = null;
+    }
+    state.cnOauthPolling = false;
+    state.cnOauthState = "";
+    state.cnOauthUrl = "";
+    state.cnOauthDeadline = 0;
+  }
+
+  function setCnLoginModeUI(mode) {
+    const m = mode === "sms" ? "sms" : "oauth";
+    state.cnLoginMode = m;
+    document.querySelectorAll("#cn-login-mode-tabs [data-cn-login-mode]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.cnLoginMode === m);
+    });
+    if ($("cn-oauth-pane")) $("cn-oauth-pane").classList.toggle("hidden", m !== "oauth");
+    if ($("sms-login-form")) $("sms-login-form").classList.toggle("hidden", m !== "sms");
+    const unlockBtn = $("btn-sms-unlock-phone");
+    if (unlockBtn) {
+      const hasLockedPhone = Boolean(state.smsReloginAccountId && /^1[3-9]\d{9}$/.test(normalizeCnPhone(state.smsReloginAccountId)));
+      unlockBtn.classList.toggle("hidden", m !== "sms" || !hasLockedPhone);
+    }
+    if (m === "sms") {
+      stopCnOauthPolling();
+    }
+  }
+
+  function updateCnOauthCountdown() {
+    const el = $("cn-oauth-poll-timer");
+    if (!el || !state.cnOauthDeadline) return;
+    const left = Math.max(0, Math.floor((state.cnOauthDeadline - Date.now()) / 1000));
+    const mm = String(Math.floor(left / 60)).padStart(2, "0");
+    const ss = String(left % 60).padStart(2, "0");
+    el.textContent = mm + ":" + ss;
+  }
+
+  async function startCnOauthFlow(btn) {
+    stopCnOauthPolling();
+    const fb = $("cn-oauth-feedback");
+    if (fb) fb.classList.add("hidden");
+    await withBusyButton(btn || $("btn-cn-oauth-start"), "申请授权链接...", async () => {
+      try {
+        const res = await api("/api/accounts/oauth/start", { method: "POST", body: {} });
+        state.cnOauthState = res.state || "";
+        state.cnOauthUrl = res.auth_url || "";
+        if ($("cn-oauth-open-link")) $("cn-oauth-open-link").href = state.cnOauthUrl || "#";
+        if ($("cn-oauth-step1")) $("cn-oauth-step1").classList.add("hidden");
+        if ($("cn-oauth-step2")) $("cn-oauth-step2").classList.remove("hidden");
+        if ($("cn-oauth-poll-text")) $("cn-oauth-poll-text").textContent = "等待在浏览器中完成国内版登录并同意授权...";
+        state.cnOauthDeadline = Date.now() + Number(res.expires_in || 300) * 1000;
+        updateCnOauthCountdown();
+        state.cnOauthTickTimer = setInterval(updateCnOauthCountdown, 1000);
+        state.cnOauthTimer = setInterval(async () => {
+          if (state.cnOauthPolling || !state.cnOauthState) return;
+          if (Date.now() > state.cnOauthDeadline) {
+            stopCnOauthPolling();
+            if ($("cn-oauth-poll-text")) $("cn-oauth-poll-text").textContent = "授权已超时，请点击「重新生成」";
+            return;
+          }
+          state.cnOauthPolling = true;
+          try {
+            const pr = await api("/api/accounts/oauth/poll", {
+              method: "POST",
+              body: {
+                state: state.cnOauthState,
+                remark: ($("cn-oauth-remark") && $("cn-oauth-remark").value.trim()) || "",
+                target_phone: state.smsReloginAccountId || "",
+              },
+            });
+            if (pr.status === "done") {
+              stopCnOauthPolling();
+              showToast(pr.message || "国内版网页授权入库成功");
+              closeModal("modal-sms", true);
+              await loadOverview(false);
+            } else if ($("cn-oauth-poll-text") && pr.message) {
+              $("cn-oauth-poll-text").textContent = pr.message;
+            }
+          } catch (err) {
+            stopCnOauthPolling();
+            if (fb) {
+              fb.className = "alert alert-danger";
+              fb.textContent = err.message;
+              fb.classList.remove("hidden");
+            }
+          } finally {
+            state.cnOauthPolling = false;
+          }
+        }, 2200);
+      } catch (e) {
+        if (fb) {
+          fb.className = "alert alert-danger";
+          fb.textContent = e.message;
+          fb.classList.remove("hidden");
+        }
+      }
+    });
+  }
+
   function openSmsLoginModal(reloginAcc) {
+    stopCnOauthPolling();
     const fb = $("sms-feedback");
     if (fb) fb.classList.add("hidden");
+    const oauthFb = $("cn-oauth-feedback");
+    if (oauthFb) oauthFb.classList.add("hidden");
+    if ($("cn-oauth-step1")) $("cn-oauth-step1").classList.remove("hidden");
+    if ($("cn-oauth-step2")) $("cn-oauth-step2").classList.add("hidden");
     const titleEl = $("modal-sms-title");
     const subEl = $("modal-sms-subtitle");
     const banner = $("sms-relogin-banner");
@@ -5246,8 +5364,8 @@
     const phoneInp = $("sms-phone");
     const codeInp = $("sms-code");
     const remarkInp = $("sms-remark");
+    const oauthRemarkInp = $("cn-oauth-remark");
     const submitBtn = $("btn-sms-submit");
-    const sendBtn = $("btn-send-sms");
     const unlockBtn = $("btn-sms-unlock-phone");
 
     const acc = reloginAcc && typeof reloginAcc === "object" ? reloginAcc : null;
@@ -5259,8 +5377,8 @@
       const normalized = normalizeCnPhone(acc.id);
       const isCnPhone = /^1[3-9]\d{9}$/.test(normalized);
       const label = acc.remark ? (acc.masked_phone + "（" + acc.remark + "）") : (acc.masked_phone || String(acc.id));
-      if (titleEl) titleEl.textContent = "重新短信登录（国内版）";
-      if (subEl) subEl.textContent = "重新获取官方短信验证码覆盖失效凭据，原有积分趋势与备注无损保留";
+      if (titleEl) titleEl.textContent = "重新登录失效账号（国内版）";
+      if (subEl) subEl.textContent = "推荐点击下方网页一键授权（微信扫码或网页登录，免 12155 风控），原备注与积分无损保留";
       if (banner) banner.classList.remove("hidden");
       if (targetEl) targetEl.textContent = "正在为失效账号 " + label + " 重新登录";
       if (phoneInp) {
@@ -5268,13 +5386,13 @@
         phoneInp.readOnly = isCnPhone;
         phoneInp.classList.toggle("is-locked-phone", isCnPhone);
       }
-      if (unlockBtn) unlockBtn.classList.toggle("hidden", !isCnPhone);
+      if (unlockBtn) unlockBtn.classList.add("hidden");
       if (remarkInp) remarkInp.value = acc.remark || "";
+      if (oauthRemarkInp) oauthRemarkInp.value = acc.remark || "";
       if (submitBtn) submitBtn.textContent = "验证并恢复账号凭据";
-      openModal("modal-sms", isCnPhone ? (sendBtn || codeInp) : phoneInp);
     } else {
-      if (titleEl) titleEl.textContent = "短信验证码登录（国内版）";
-      if (subEl) subEl.textContent = "直连官方短信接口，自动校验令牌结构与签发域";
+      if (titleEl) titleEl.textContent = "国内版登录与授权（workbuddy.cn）";
+      if (subEl) subEl.textContent = "推荐使用网页一键授权（微信扫码或官方网页登录，彻底告别机房 12155 短信风控）";
       if (banner) banner.classList.add("hidden");
       if (phoneInp) {
         phoneInp.readOnly = false;
@@ -5283,9 +5401,11 @@
       }
       if (unlockBtn) unlockBtn.classList.add("hidden");
       if (remarkInp) remarkInp.value = "";
+      if (oauthRemarkInp) oauthRemarkInp.value = "";
       if (submitBtn) submitBtn.textContent = "提交登录并入库";
-      openModal("modal-sms", phoneInp);
     }
+    setCnLoginModeUI("oauth");
+    openModal("modal-sms", $("btn-cn-oauth-start"));
   }
 
   function openIntlOauthModal(reloginAcc) {
@@ -6134,6 +6254,20 @@
     };
 
     $("btn-open-sms-modal").onclick = () => openSmsLoginModal(null);
+    document.querySelectorAll("#cn-login-mode-tabs [data-cn-login-mode]").forEach((btn) => {
+      btn.onclick = () => setCnLoginModeUI(btn.dataset.cnLoginMode || "oauth");
+    });
+    if ($("btn-cn-oauth-start")) $("btn-cn-oauth-start").onclick = () => startCnOauthFlow($("btn-cn-oauth-start"));
+    if ($("btn-cn-oauth-regen")) $("btn-cn-oauth-regen").onclick = () => startCnOauthFlow($("btn-cn-oauth-regen"));
+    if ($("btn-cn-oauth-copy")) {
+      $("btn-cn-oauth-copy").onclick = async () => {
+        if (!state.cnOauthUrl) return;
+        try {
+          await copyTextSafe(state.cnOauthUrl);
+          showToast("已复制国内版官方授权链接");
+        } catch (_) {}
+      };
+    }
     if ($("btn-sms-unlock-phone")) {
       $("btn-sms-unlock-phone").onclick = () => {
         const inp = $("sms-phone");

@@ -4,16 +4,23 @@
 import re
 import secrets
 import time
+import urllib.parse
 import requests
 
 from .storage import decode_jwt_payload, validate_credential_pair
 
-# 国内版官方登录与令牌刷新接口常量（严格对齐 engine/workbuddy_login.py v2.1 与 workbuddy_daily.py）
+# 国内版官方登录与令牌刷新接口常量（严格对齐 engine/workbuddy_login.py v2.1 与官方网页设备授权协议）
 CN_BASE = "https://www.workbuddy.cn"
 REFRESH_DOMAIN = "www.workbuddy.cn"
 SEND_SMS_URL = f"{CN_BASE}/v2/plugin/login/send-sms"
 LOGIN_URL = f"{CN_BASE}/v2/plugin/login/token"
 REFRESH_URL = "https://copilot.tencent.com/v2/plugin/auth/token/refresh"
+CN_OAUTH_STATE_URL = f"{CN_BASE}/v2/plugin/auth/state"
+CN_OAUTH_TOKEN_URL = f"{CN_BASE}/v2/plugin/auth/token"
+CN_OAUTH_ACCOUNT_URL = f"{CN_BASE}/v2/plugin/login/account"
+CN_OAUTH_PLATFORM = "workbuddy"
+CN_OAUTH_UA = "WorkBuddy/5.7.0"
+CN_OAUTH_RETRY_CODE = 11217
 DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.7204.251 Safari/537.36"
@@ -235,3 +242,150 @@ def login_with_sms(phone: str, sms_code: str, verify_refresh: bool = False, prox
         "refresh_token": rt,
         "message": "短信登录成功，凭据校验通过",
     }
+
+
+def _cn_oauth_anon_headers() -> dict:
+    """国内版官方网页设备授权匿名请求头。"""
+    return {
+        "User-Agent": CN_OAUTH_UA,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "X-Domain": REFRESH_DOMAIN,
+        "X-No-Authorization": "true",
+        "X-No-User-Id": "true",
+        "X-No-Enterprise-Id": "true",
+        "X-No-Department-Info": "true",
+    }
+
+
+def start_cn_device_login(proxy: str = "") -> dict:
+    """第一步：向国内版申请网页设备授权会话（支持浏览器微信扫码/官方网页登录，彻底规避机房 12155 短信风控）。"""
+    clean_proxy = str(proxy or "").strip()
+    url = f"{CN_OAUTH_STATE_URL}?platform={CN_OAUTH_PLATFORM}"
+    try:
+        with _new_session(clean_proxy) as sess:
+            resp = sess.post(url, headers=_cn_oauth_anon_headers(), json={}, timeout=20)
+        data, parse_err = _parse_json_dict(resp)
+        if parse_err:
+            return {"ok": False, "message": f"申请国内版网页授权链接失败：{parse_err}"}
+    except Exception as exc:
+        return {"ok": False, "message": f"申请国内版网页授权链接异常：{_format_net_error(exc, has_proxy=bool(clean_proxy))}"}
+
+    inner = data.get("data") if isinstance(data.get("data"), dict) else {}
+    state = str(inner.get("state") or "").strip()
+    auth_url = str(inner.get("authUrl") or "").strip()
+    if not state or not auth_url:
+        msg = str(data.get("msg") or data.get("message") or f"状态码 {resp.status_code}")[:100]
+        return {"ok": False, "message": f"国内版未返回有效授权链接：{msg}"}
+    return {
+        "ok": True,
+        "state": state,
+        "auth_url": auth_url,
+        "expires_in": 300,
+        "message": "已生成国内版官方授权链接，请在浏览器中完成微信扫码或官方网页登录",
+    }
+
+
+def fetch_cn_account_info(state: str, access_token: str, proxy: str = "") -> dict:
+    """授权完成后查询国内版账号信息（获取手机号/昵称，非关键步骤失败安全降级）。"""
+    clean_state = str(state or "").strip()
+    clean_at = str(access_token or "").strip()
+    if not clean_state or not clean_at:
+        return {}
+    url = f"{CN_OAUTH_ACCOUNT_URL}?state={urllib.parse.quote(clean_state, safe='')}"
+    headers = {
+        "User-Agent": CN_OAUTH_UA,
+        "Accept": "application/json",
+        "Authorization": f"Bearer {clean_at}",
+        "X-Domain": REFRESH_DOMAIN,
+        "X-No-User-Id": "true",
+        "X-No-Enterprise-Id": "true",
+        "X-No-Department-Info": "true",
+    }
+    try:
+        with _new_session(proxy) as sess:
+            for _ in range(2):
+                resp = sess.get(url, headers=headers, timeout=12)
+                data, err = _parse_json_dict(resp)
+                if not err:
+                    inner = data.get("data") if isinstance(data.get("data"), dict) else {}
+                    if inner:
+                        return inner
+                time.sleep(0.4)
+    except Exception:
+        pass
+    return {}
+
+
+def poll_cn_device_login(state: str, proxy: str = "", target_phone: str = "") -> dict:
+    """第二步：单次轮询国内版网页设备授权结果，返回 pending / done / error。"""
+    clean_state = str(state or "").strip()
+    clean_proxy = str(proxy or "").strip()
+    if not clean_state:
+        return {"ok": False, "status": "error", "message": "缺少国内版授权会话标识"}
+
+    url = f"{CN_OAUTH_TOKEN_URL}?state={urllib.parse.quote(clean_state, safe='')}"
+    try:
+        with _new_session(clean_proxy) as sess:
+            resp = sess.get(url, headers=_cn_oauth_anon_headers(), timeout=15)
+        data, parse_err = _parse_json_dict(resp)
+        if parse_err:
+            return {"ok": False, "status": "error", "message": f"轮询国内版授权结果失败：{parse_err}"}
+    except Exception as exc:
+        return {"ok": False, "status": "error", "message": f"轮询国内版授权异常：{_format_net_error(exc, has_proxy=bool(clean_proxy))}"}
+
+    inner = data.get("data") if isinstance(data.get("data"), dict) else {}
+    at = str(inner.get("accessToken") or inner.get("access_token") or "").strip()
+    if at:
+        rt = str(inner.get("refreshToken") or inner.get("refresh_token") or "").strip()
+        errs = validate_credential_pair(at, rt)
+        if errs:
+            return {"ok": False, "status": "error", "message": "获取到的国内版凭据校验未通过：" + "；".join(errs)}
+
+        jwt_pay = decode_jwt_payload(at)
+        acct_info = fetch_cn_account_info(clean_state, at, proxy=clean_proxy)
+
+        candidates = [
+            jwt_pay.get("preferred_username"),
+            jwt_pay.get("phone_number"),
+            acct_info.get("phone"),
+            acct_info.get("mobile"),
+            acct_info.get("phoneNumber"),
+            acct_info.get("username"),
+        ]
+        resolved_phone = ""
+        for cand in candidates:
+            norm = normalize_phone(str(cand or ""))
+            if CN_MOBILE_RE.match(norm):
+                resolved_phone = norm
+                break
+        if not resolved_phone:
+            fallback_target = normalize_phone(target_phone)
+            if fallback_target and PHONE_RE.match(fallback_target):
+                resolved_phone = fallback_target
+        if not resolved_phone:
+            for cand in (
+                jwt_pay.get("preferred_username"),
+                acct_info.get("uid"),
+                jwt_pay.get("sub"),
+            ):
+                s = str(cand or "").strip()
+                if s:
+                    resolved_phone = s[:32]
+                    break
+        nickname = str(acct_info.get("nickname") or acct_info.get("name") or "").strip()
+        return {
+            "ok": True,
+            "status": "done",
+            "phone": resolved_phone,
+            "nickname": nickname,
+            "access_token": at,
+            "refresh_token": rt,
+            "message": "国内版网页授权成功，凭据校验通过",
+        }
+
+    code = data.get("code")
+    if code in (CN_OAUTH_RETRY_CODE, 0, None):
+        return {"ok": True, "status": "pending", "message": "等待你在浏览器中完成国内版登录并同意授权..."}
+    msg = str(data.get("msg") or data.get("message") or f"状态码 {resp.status_code}")[:120]
+    return {"ok": False, "status": "error", "message": f"国内版网页授权失败：{msg}"}

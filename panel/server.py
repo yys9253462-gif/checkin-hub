@@ -22,7 +22,13 @@ from .intl_login_client import (
     refresh_intl_token,
     start_intl_device_login,
 )
-from .login_client import login_with_sms, send_sms_code, verify_and_refresh_token
+from .login_client import (
+    login_with_sms,
+    poll_cn_device_login,
+    send_sms_code,
+    start_cn_device_login,
+    verify_and_refresh_token,
+)
 from .network_probe import (
     NETWORK_TARGET_MAP,
     probe_proxy_exit,
@@ -170,6 +176,8 @@ class PanelApp:
         self.trusted_proxies = _load_trusted_proxies()
         self._intl_oauth_lock = threading.Lock()
         self._intl_oauth_states = {}
+        self._cn_oauth_lock = threading.Lock()
+        self._cn_oauth_states = {}
         self._platform_auth_lock = threading.Lock()
         self._platform_auth_sessions = {}
 
@@ -241,6 +249,29 @@ class PanelApp:
     def consume_intl_oauth_state(self, state_token: str) -> None:
         with self._intl_oauth_lock:
             self._intl_oauth_states.pop(state_token, None)
+
+    def register_cn_oauth_state(self, state_token: str) -> None:
+        now_m = time.monotonic()
+        with self._cn_oauth_lock:
+            expired = [k for k, ts in self._cn_oauth_states.items() if now_m - ts > 660.0]
+            for k in expired:
+                self._cn_oauth_states.pop(k, None)
+            self._cn_oauth_states[state_token] = now_m
+
+    def has_valid_cn_oauth_state(self, state_token: str) -> bool:
+        now_m = time.monotonic()
+        with self._cn_oauth_lock:
+            ts = self._cn_oauth_states.get(state_token)
+            if ts is None:
+                return False
+            if now_m - ts > 660.0:
+                self._cn_oauth_states.pop(state_token, None)
+                return False
+            return True
+
+    def consume_cn_oauth_state(self, state_token: str) -> None:
+        with self._cn_oauth_lock:
+            self._cn_oauth_states.pop(state_token, None)
 
     def get_cn_proxy(self) -> str:
         cfg = self.store.load_config()
@@ -954,6 +985,57 @@ def make_handler(app: PanelApp):
                     return
 
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "请指定要探测的线路、目标或代理地址"})
+                return
+
+            if path == "/api/accounts/oauth/start":
+                res = start_cn_device_login(proxy=app.get_cn_proxy())
+                if res.get("ok") and res.get("state"):
+                    app.register_cn_oauth_state(res["state"])
+                self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+                return
+
+            if path == "/api/accounts/oauth/poll":
+                state_tok = str(body.get("state") or "").strip()
+                remark = str(body.get("remark") or "").strip()
+                target_phone = str(body.get("target_phone") or "").strip()
+                if not state_tok or not app.has_valid_cn_oauth_state(state_tok):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "status": "error", "message": "授权会话不存在或已超时，请重新生成授权链接"},
+                    )
+                    return
+                res = poll_cn_device_login(state_tok, proxy=app.get_cn_proxy(), target_phone=target_phone)
+                if res.get("status") == "done":
+                    app.consume_cn_oauth_state(state_tok)
+                    phone_key = str(res.get("phone") or "").strip()
+                    existed_before = phone_key in app.store.load_vault()
+                    try:
+                        acc = app.store.upsert_account(
+                            phone=phone_key,
+                            access_token=res.get("access_token", ""),
+                            refresh_token=res.get("refresh_token", ""),
+                            remark=remark or res.get("nickname", ""),
+                            enabled=True,
+                            source="oauth",
+                        )
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "status": "error", "message": str(exc)})
+                        return
+                    msg = (
+                        f"国内版账号 {acc['masked_phone']} 网页授权重新登录成功，凭据已恢复正常"
+                        if existed_before
+                        else f"国内版账号 {acc['masked_phone']} 网页授权登录并入库成功"
+                    )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "status": "done", "relogin": existed_before, "message": msg, "account": acc},
+                    )
+                    return
+                if res.get("status") == "error":
+                    app.consume_cn_oauth_state(state_tok)
+                    self._send_json(HTTPStatus.BAD_REQUEST, res)
+                    return
+                self._send_json(HTTPStatus.OK, res)
                 return
 
             if path == "/api/accounts/sms/send":
