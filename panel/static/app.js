@@ -2813,6 +2813,7 @@
         '    <button type="button" class="btn btn-xs btn-primary" data-acc-run="full" data-acc-id="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">' + escapeHtml(modes[0][1]) + "</button>" +
         (secondMode ? ('<button type="button" class="btn btn-xs btn-secondary" data-acc-run="' + escapeHtml(secondMode[0]) + '" data-acc-id="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">' + escapeHtml(secondMode[1]) + "</button>") : "") +
         (meta.supportsSingleRefresh ? ('<button type="button" class="btn btn-xs btn-ghost" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">续期</button>') : "") +
+        '    <button type="button" class="btn btn-xs btn-danger-ghost btn-card-delete" data-acc-delete="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '" data-acc-masked="' + escapeHtml(shownName) + '" title="删除该账号">删除</button>' +
         "  </div>" +
         "</article>"
       );
@@ -2928,13 +2929,15 @@
           const rawSubLine = acc.masked_uid + (acc.nickname && acc.remark && acc.nickname !== acc.remark ? (" · " + acc.nickname) : "");
           const subLine = isPrivacyOn() ? "隐私模式已隐藏标识" : rawSubLine;
           const isExpired = acc.health === "expired";
-          const intlFootBtns = isExpired
+          const intlDeleteBtn =
+            '      <button type="button" class="btn btn-xs btn-danger-ghost btn-card-delete" data-acc-delete="' + escapeHtml(acc.id) + '" data-acc-edition="intl" data-acc-masked="' + escapeHtml(dispName) + '" title="删除该账号">删除</button>';
+          const intlFootBtns = (isExpired
             ? '      <button type="button" class="btn btn-xs btn-relogin-intl" data-acc-relogin="' + escapeHtml(acc.id) + '" data-acc-edition="intl">重新授权</button>' +
               '      <button type="button" class="btn btn-xs btn-secondary" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="intl">尝试续期</button>' +
               '      <button type="button" class="btn btn-xs btn-ghost" data-acc-run="query" data-acc-edition="intl" data-acc-id="' + escapeHtml(acc.id) + '">查资产</button>'
             : '      <button type="button" class="btn btn-xs btn-primary btn-intl-primary" data-acc-run="full" data-acc-edition="intl" data-acc-id="' + escapeHtml(acc.id) + '">活跃签到</button>' +
               '      <button type="button" class="btn btn-xs btn-secondary" data-acc-run="query" data-acc-edition="intl" data-acc-id="' + escapeHtml(acc.id) + '">查资产</button>' +
-              '      <button type="button" class="btn btn-xs btn-ghost" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="intl">续期</button>';
+              '      <button type="button" class="btn btn-xs btn-ghost" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="intl">续期</button>') + intlDeleteBtn;
           return (
             '<article class="account-card' + cardStateCls + '">' +
             '  <div class="account-card-head">' +
@@ -2985,13 +2988,15 @@
         const energy = sm.energy != null && sm.energy !== "?" ? "能量 " + sm.energy : "能量 --";
 
         const isExpired = acc.health === "expired";
-        const cnFootBtns = isExpired
+        const cnDeleteBtn =
+          '      <button type="button" class="btn btn-xs btn-danger-ghost btn-card-delete" data-acc-delete="' + escapeHtml(acc.id) + '" data-acc-edition="cn" data-acc-masked="' + escapeHtml(cnPhoneShown) + '" title="删除该账号">删除</button>';
+        const cnFootBtns = (isExpired
           ? '      <button type="button" class="btn btn-xs btn-relogin" data-acc-relogin="' + escapeHtml(acc.id) + '" data-acc-edition="cn">重新登录</button>' +
             '      <button type="button" class="btn btn-xs btn-secondary" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="cn">尝试续期</button>' +
             '      <button type="button" class="btn btn-xs btn-ghost" data-acc-run="query" data-acc-edition="cn" data-acc-id="' + escapeHtml(acc.id) + '">查资产</button>'
           : '      <button type="button" class="btn btn-xs btn-primary" data-acc-run="full" data-acc-edition="cn" data-acc-id="' + escapeHtml(acc.id) + '">签到</button>' +
             '      <button type="button" class="btn btn-xs btn-secondary" data-acc-run="query" data-acc-edition="cn" data-acc-id="' + escapeHtml(acc.id) + '">查资产</button>' +
-            '      <button type="button" class="btn btn-xs btn-ghost" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="cn">续期</button>';
+            '      <button type="button" class="btn btn-xs btn-ghost" data-acc-refresh="' + escapeHtml(acc.id) + '" data-acc-edition="cn">续期</button>') + cnDeleteBtn;
 
         return (
           '<article class="account-card' + cardStateCls + '">' +
@@ -6941,6 +6946,9 @@
             await api(delBase + encodeURIComponent(accId), { method: "DELETE" });
             showToast(pName + " 账号已删除");
             await loadOverview(false);
+            if (isGenericPlatform(delEd)) {
+              await loadGenericPlatformAccounts(delEd, true);
+            }
           },
         });
       }

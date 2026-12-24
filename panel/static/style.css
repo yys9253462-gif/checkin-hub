@@ -2314,6 +2314,19 @@ h1, h2, h3, p {
   flex-wrap: wrap;
 }
 
+.account-card-foot .btn-group,
+.account-card-actions {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.btn-card-delete {
+  margin-left: auto;
+}
+
 .account-meta-line {
   font-size: 12px;
   color: var(--text-muted);
@@ -2774,6 +2787,20 @@ h1, h2, h3, p {
   background: var(--danger);
   border-color: var(--danger);
   color: #ffffff;
+}
+
+.btn-danger-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--danger);
+  opacity: 0.85;
+}
+
+.btn-danger-ghost:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger);
+  opacity: 1;
 }
 
 .btn-relogin {
