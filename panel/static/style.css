@@ -854,6 +854,156 @@ h1, h2, h3, p {
   width: 100%;
   justify-content: center;
 }
+.ver-detail-foot .btn.is-upgrading,
+.ver-detail-foot .btn.is-upgrading:disabled {
+  opacity: 1;
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+  border: 1px solid var(--accent-border);
+  box-shadow: none;
+  cursor: wait;
+}
+.ver-commit-date {
+  display: inline-block;
+  white-space: nowrap;
+  margin-left: 2px;
+}
+.ver-cmd-inline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+.ver-cmd-inline-tip {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+.ver-link-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.ver-link-btn:hover {
+  text-decoration: underline;
+}
+.ver-cap-hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.ver-upgrade-panel {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--hairline-strong);
+}
+.ver-upgrade-panel.is-running {
+  border-color: var(--sky-border);
+  background: linear-gradient(180deg, var(--sky-soft), var(--surface-2) 60%);
+}
+.ver-upgrade-panel.is-ok {
+  border-color: var(--accent-border);
+  background: linear-gradient(180deg, var(--accent-soft), var(--surface-2) 60%);
+}
+.ver-upgrade-panel.is-warn {
+  border-color: var(--amber-border);
+  background: linear-gradient(180deg, var(--amber-soft), var(--surface-2) 60%);
+}
+.ver-upgrade-panel.is-err {
+  border-color: var(--danger-border);
+  background: linear-gradient(180deg, var(--danger-soft), var(--surface-2) 60%);
+}
+.ver-upgrade-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ver-upgrade-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ver-upgrade-stage {
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+.ver-upgrade-ts {
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+}
+.ver-upgrade-ops {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ver-upgrade-msg {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.ver-upgrade-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.ver-step-item {
+  font-size: 11.5px;
+  text-align: center;
+  padding: 5px 8px;
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  border: 1px solid var(--hairline);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ver-step-item.is-done {
+  color: var(--accent-bright);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+.ver-step-item.is-cur {
+  color: var(--sky);
+  border-color: var(--sky-border);
+  background: var(--sky-soft);
+  font-weight: 600;
+}
+.ver-upgrade-log {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 180px;
+  overflow: auto;
+  border-radius: var(--r-sm);
+  background: var(--terminal-bg);
+  border: 1px solid var(--hairline-strong);
+  color: #d7e2f0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+@media (max-width: 680px) {
+  .ver-upgrade-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .ver-modal-footer {
   display: flex;
   align-items: center;

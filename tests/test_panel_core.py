@@ -4419,7 +4419,10 @@ def test_generic_platform_trigger_remark_and_css_contract(tmp_path):
                 with urllib.request.urlopen(req, timeout=5) as resp:
                     return resp.status, json.loads(resp.read().decode("utf-8")), dict(resp.headers)
             except urllib.error.HTTPError as e:
-                return e.code, json.loads(e.read().decode("utf-8")), dict(e.headers)
+                try:
+                    return e.code, json.loads(e.read().decode("utf-8")), dict(e.headers)
+                finally:
+                    e.close()
 
         st_l, _, hdrs = _req("POST", "/api/auth/login", {"password": "test-password-123"})
         assert st_l == 200
@@ -4473,6 +4476,171 @@ def test_generic_platform_trigger_remark_and_css_contract(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_panel_self_upgrade_capability_api_and_guards(tmp_path):
+    """端到端核验网页端脱钩一键升级能力探测、并发/签到冲突拦截、systemd-run 拉起参数与状态日志读取。"""
+    import urllib.error
+    import urllib.request
+    from panel.self_upgrade import PanelSelfUpgradeManager
+
+    root = Path(__file__).resolve().parents[1]
+    install_root = tmp_path / "inst"
+    app_root = install_root / "app"
+    data_dir = install_root / "data"
+    app_root.mkdir(parents=True)
+    data_dir.mkdir(parents=True)
+
+    # 1) 未满足标准部署条件（缺 install.conf）时应优雅降级为 supported=False
+    mgr = PanelSelfUpgradeManager(app_root, data_dir)
+    cap_unready = mgr.probe_capability()
+    assert cap_unready["supported"] is False and cap_unready["reason"]
+
+    # 2) 模拟标准 Linux systemd + root 环境，验证 HTTP 接口完整契约与脱钩拉起参数
+    (install_root / "install.conf").write_text("SAVED_PORT=8765\n", encoding="utf-8")
+    fake_installer = install_root / "install.sh"
+    fake_installer.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+
+    app = PanelApp(data_dir=str(data_dir), engine_dir=str(root / "engine"), auto_version_check=False)
+    app.self_upgrader = mgr
+    app.auth.set_password("SelfUpgrade2026!", clear_sessions=True)
+    server = create_server(app, "127.0.0.1", 0)
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    t_srv = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    t_srv.start()
+
+    try:
+        def _req(method, path, payload=None, cookie=""):
+            data = json.dumps(payload).encode("utf-8") if payload is not None else None
+            headers = {"X-Requested-With": "fetch"}
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            if cookie:
+                headers["Cookie"] = cookie
+            req = urllib.request.Request(base_url + path, data=data, method=method, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8")), dict(resp.headers)
+            except urllib.error.HTTPError as e:
+                try:
+                    return e.code, json.loads(e.read().decode("utf-8")), dict(e.headers)
+                finally:
+                    e.close()
+
+        st_l, _, hdrs = _req("POST", "/api/auth/login", {"password": "SelfUpgrade2026!"})
+        assert st_l == 200
+        cookie = hdrs.get("Set-Cookie", "").split(";", 1)[0]
+
+        fake_cap = {
+            "supported": True,
+            "reason": "已就绪",
+            "installer_path": str(fake_installer),
+            "install_root": str(install_root),
+            "command": "sudo wbcheckin --upgrade --yes",
+        }
+
+        # 2a) 有签到任务运行中必须返回 409 拦截，避免拦腰砍断正在签到的账号
+        with patch.object(mgr, "probe_capability", return_value=fake_cap), \
+             patch.object(app.runner, "get_active_state", return_value={"running": True, "run_id": 99}):
+            st_busy, body_busy, _ = _req("POST", "/api/panel/upgrade/start", {}, cookie=cookie)
+        assert st_busy == 409 and body_busy["ok"] is False and "签到任务" in body_busy["message"]
+
+        # 2b) 正常发起脱钩升级，校验 systemd-run 关键参数、环境变量与状态落盘
+        captured_cmds = []
+
+        def _fake_subproc_run(cmd, **kwargs):
+            captured_cmds.append(list(cmd))
+            r = MagicMock()
+            r.returncode = 0
+            r.stdout = "Running as unit: wbcheckin-web-upgrade-test.service\n"
+            r.stderr = ""
+            return r
+
+        with patch.object(mgr, "probe_capability", return_value=fake_cap), \
+             patch("panel.self_upgrade.shutil.which", return_value="/usr/bin/systemd-run"), \
+             patch("panel.self_upgrade.subprocess.run", side_effect=_fake_subproc_run):
+            st_go, body_go, _ = _req("POST", "/api/panel/upgrade/start", {}, cookie=cookie)
+        assert st_go == 202 and body_go["ok"] is True
+        assert body_go["upgrade"]["state"] == "starting" and body_go["upgrade"]["active"] is True
+        assert len(captured_cmds) == 1
+        cmd0 = captured_cmds[0]
+        assert cmd0[0] == "/usr/bin/systemd-run"
+        assert "--no-block" in cmd0 and "--collect" in cmd0
+        assert any(a.startswith("--unit=wbcheckin-web-upgrade-") for a in cmd0)
+        assert any(a == f"--setenv=WB_UPGRADE_INSTALLER={fake_installer}" for a in cmd0)
+        assert any(a == f"--setenv=WB_UPGRADE_STATUS_FILE={mgr.status_path}" for a in cmd0)
+
+        # 2c) 升级进行中再次点击必须返回 409 防重入
+        with patch.object(mgr, "probe_capability", return_value=fake_cap), \
+             patch("panel.self_upgrade._is_systemd_unit_active", return_value=True):
+            st_dup, body_dup, _ = _req("POST", "/api/panel/upgrade/start", {}, cookie=cookie)
+        assert st_dup == 409 and body_dup["ok"] is False
+
+        # 2d) 写入带 ANSI 颜色符的日志并核验状态轮询接口正确去色并返回终态
+        mgr.log_path.write_text("\x1b[32m✓ 升级完成，全部健康核验通过！\x1b[0m\n", encoding="utf-8")
+        st_payload = json.loads(mgr.status_path.read_text(encoding="utf-8"))
+        st_payload.update({"state": "succeeded", "stage": "升级完成", "to_version": "2.1.6", "to_commit": "abcdef12"})
+        mgr.status_path.write_text(json.dumps(st_payload, ensure_ascii=False), encoding="utf-8")
+
+        with patch.object(mgr, "probe_capability", return_value=fake_cap):
+            st_q, body_q, _ = _req("GET", "/api/panel/upgrade/status", cookie=cookie)
+        assert st_q == 200 and body_q["ok"] is True
+        assert body_q["upgrade"]["state"] == "succeeded" and body_q["upgrade"]["active"] is False
+        assert body_q["upgrade"]["log_lines"] == ["✓ 升级完成，全部健康核验通过！"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_install_script_preserve_newer_engines_guard(tmp_path):
+    """核验 install.sh 内置的保高引擎保护逻辑：旧版引擎更高时绝不降级，新版更高时正常升级。"""
+    import re
+    import subprocess as sp
+
+    root = Path(__file__).resolve().parents[1]
+    script_text = (root / "install.sh").read_text(encoding="utf-8")
+    assert "preserve_newer_engines" in script_text
+    assert "write_upgrade_status" in script_text
+    assert "WB_UPGRADE_STATUS_FILE" in script_text
+
+    # 精确提取 preserve_newer_engines 中的内联 Python 逻辑并真实运行验证
+    m = re.search(
+        r"preserve_newer_engines\(\)\s*\{[\s\S]*?<<'PYEOF'[^\n]*\n([\s\S]*?)\nPYEOF",
+        script_text,
+    )
+    assert m is not None, "未能提取 preserve_newer_engines 逻辑"
+    py_code = m.group(1)
+
+    # 场景 A：线上已更新为 v3.61，仓库附带为 v3.57 -> 必须保留 v3.61 及国际版与元数据
+    old_e = tmp_path / "old_eng"
+    new_e = tmp_path / "new_eng"
+    (old_e / "multi" / "raccoon").mkdir(parents=True)
+    (new_e / "multi" / "raccoon").mkdir(parents=True)
+    (old_e / "workbuddy_daily.py").write_text('"""WorkBuddy Daily - 全能签到脚本 v3.61"""\n# ONLINE_HIGH\n', encoding="utf-8")
+    (old_e / "workbuddy_intl_daily.py").write_text("# INTL_ONLINE_HIGH\n", encoding="utf-8")
+    (old_e / "upstream_meta.json").write_text('{"tag":"v67"}\n', encoding="utf-8")
+    (old_e / "multi" / "raccoon" / "raccoon_daily.py").write_text("# RACCOON_UPDATED\n", encoding="utf-8")
+    (old_e / "multi" / "raccoon" / "upstream_meta.json").write_text('{"commit":"abc"}\n', encoding="utf-8")
+
+    (new_e / "workbuddy_daily.py").write_text('"""WorkBuddy Daily - 全能签到脚本 v3.57"""\n# REPO_OLD\n', encoding="utf-8")
+    (new_e / "workbuddy_intl_daily.py").write_text("# INTL_REPO_OLD\n", encoding="utf-8")
+    (new_e / "multi" / "raccoon" / "raccoon_daily.py").write_text("# RACCOON_REPO\n", encoding="utf-8")
+
+    r1 = sp.run([sys.executable, "-c", py_code, str(old_e), str(new_e)], capture_output=True, text=True)
+    assert r1.returncode == 0
+    assert "ONLINE_HIGH" in (new_e / "workbuddy_daily.py").read_text(encoding="utf-8")
+    assert "INTL_ONLINE_HIGH" in (new_e / "workbuddy_intl_daily.py").read_text(encoding="utf-8")
+    assert (new_e / "upstream_meta.json").is_file()
+    assert "RACCOON_UPDATED" in (new_e / "multi" / "raccoon" / "raccoon_daily.py").read_text(encoding="utf-8")
+
+    # 场景 B：仓库升级到更高版本 v3.65 > 线上 v3.61 -> 必须采用新版 v3.65
+    (new_e / "workbuddy_daily.py").write_text('"""WorkBuddy Daily - 全能签到脚本 v3.65"""\n# REPO_NEWER\n', encoding="utf-8")
+    (new_e / "upstream_meta.json").unlink()
+    r2 = sp.run([sys.executable, "-c", py_code, str(old_e), str(new_e)], capture_output=True, text=True)
+    assert r2.returncode == 0
+    assert "REPO_NEWER" in (new_e / "workbuddy_daily.py").read_text(encoding="utf-8")
+
 
 
 

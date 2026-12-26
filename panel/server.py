@@ -61,6 +61,7 @@ from .platforms import (
 )
 from .runner import RunManager, send_direct_test_notification
 from .scheduler import ScheduleManager
+from .self_upgrade import PanelSelfUpgradeManager
 from .version_checker import VersionCheckManager
 from .storage import (
     CREDENTIAL_EXPORT_FORMATS,
@@ -172,6 +173,7 @@ class PanelApp:
             app_root=self.app_root,
             auto_enabled=bool(auto_version_check),
         )
+        self.self_upgrader = PanelSelfUpgradeManager(self.app_root, self.store.data_dir)
         self.static_dir = Path(static_dir).resolve() if static_dir else (Path(__file__).resolve().parent / "static")
         self.trusted_proxies = _load_trusted_proxies()
         self._intl_oauth_lock = threading.Lock()
@@ -608,6 +610,9 @@ def make_handler(app: PanelApp):
                         "engine": app.runner.get_engine_info(),
                         "panel_meta": app.version_checker.get_local_panel_info(),
                         "version_check": app.version_checker.get_snapshot(trigger_if_stale=True),
+                        "panel_upgrade": app.self_upgrader.get_status(
+                            local_info=app.version_checker.get_local_panel_info()
+                        ),
                         "notify_configured": pub_cfg["notify"]["configured_channels"],
                     },
                 )
@@ -657,7 +662,24 @@ def make_handler(app: PanelApp):
             if path == "/api/version/status":
                 trig_raw = str((query.get("trigger") or ["0"])[0] or "0").strip().lower()
                 snap = app.version_checker.get_snapshot(trigger_if_stale=(trig_raw in ("1", "true", "yes")))
+                snap = dict(snap)
+                snap["panel_upgrade"] = app.self_upgrader.get_status(
+                    local_info=app.version_checker.get_local_panel_info()
+                )
                 self._send_json(HTTPStatus.OK, snap)
+                return
+
+            if path == "/api/panel/upgrade/status":
+                local_meta = app.version_checker.get_local_panel_info()
+                upg = app.self_upgrader.get_status(local_info=local_meta)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "upgrade": upg,
+                        "panel_meta": local_meta,
+                    },
+                )
                 return
 
             if path == "/api/diagnostics":
@@ -1646,7 +1668,24 @@ def make_handler(app: PanelApp):
                 if not isinstance(force, bool):
                     force = True
                 res = app.version_checker.check_now(force=force)
+                if isinstance(res, dict):
+                    res = dict(res)
+                    res["panel_upgrade"] = app.self_upgrader.get_status(
+                        local_info=app.version_checker.get_local_panel_info()
+                    )
                 self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/panel/upgrade/start":
+                local_meta = app.version_checker.get_local_panel_info()
+                snap = app.version_checker.get_snapshot(trigger_if_stale=False) or {}
+                remote_meta = ((snap.get("panel") or {}).get("remote")) or {}
+                ok, payload, status_code = app.self_upgrader.start_upgrade(
+                    app.runner,
+                    local_info=local_meta,
+                    remote_info=remote_meta,
+                )
+                self._send_json(status_code, {"ok": ok, **payload})
                 return
 
             if path == "/api/engine/check-update":

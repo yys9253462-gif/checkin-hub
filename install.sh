@@ -5,7 +5,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2.1.4"
+SCRIPT_VERSION="2.1.6"
 APP_REPO_DEFAULT="yys9253462-gif/checkin-hub"
 APP_REF_DEFAULT="main"
 DEFAULT_INSTALL_DIR="/opt/workbuddy-checkin-panel"
@@ -1242,6 +1242,9 @@ with open(out_path, "wb") as fp:
 os.chmod(out_path, 0o644)
 PYEOF
 
+  # 自动保护线上已更新的更高版本签到引擎，避免升级面板时被仓库内置旧版倒退覆盖
+  preserve_newer_engines "$target_app/engine" "${target_app}.new/engine"
+
   # 若随源码附带合法的 install.sh，则暂存以便健康门禁通过后一并刷新管理脚本
   if [ -s "$stage/install.sh" ] && bash -n "$stage/install.sh" >/dev/null 2>&1 && grep -qF -e "WorkBuddy 自动签到管理面板" "$stage/install.sh"; then
     cp "$stage/install.sh" "${target_app}.new/.installer.sh"
@@ -2263,6 +2266,138 @@ do_reset_password() {
   printf '\n  %s新管理员密码：%s%s\n\n' "$C_BOLD" "$new_pwd" "$C_RESET"
 }
 
+preserve_newer_engines() {
+  local old_eng="$1" new_eng="$2"
+  [ -d "$old_eng" ] && [ -d "$new_eng" ] || return 0
+  python3 -B - "$old_eng" "$new_eng" <<'PYEOF' || true
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+old_dir = Path(sys.argv[1])
+new_dir = Path(sys.argv[2])
+TITLE_VER_RE = re.compile(r"(?:WorkBuddy[^\n]{0,40}|全能签到脚本\s+)v([0-9]+(?:\.[0-9]+)*)", re.I)
+VER_RE = re.compile(r"""(?m)^\s*(?:SCRIPT_VERSION|VERSION)\s*=\s*["']v?([0-9]+(?:\.[0-9]+)*)["']""")
+HEADER_VER_RE = re.compile(r"\bv([0-9]+\.[0-9]+(?:\.[0-9]+)?)\b")
+
+def read_ver(path: Path) -> tuple:
+    if not path.is_file():
+        return ()
+    try:
+        head = path.read_text(encoding="utf-8", errors="ignore")[:4096]
+    except OSError:
+        return ()
+    m = TITLE_VER_RE.search(head[:1024]) or VER_RE.search(head) or HEADER_VER_RE.search(head[:1024])
+    if not m:
+        return ()
+    return tuple(int(x) for x in m.group(1).split("."))
+
+def cmp_ver(a: tuple, b: tuple) -> int:
+    if not a or not b:
+        return 0
+    n = max(len(a), len(b))
+    pa = a + (0,) * (n - len(a))
+    pb = b + (0,) * (n - len(b))
+    return 1 if pa > pb else (-1 if pa < pb else 0)
+
+def syntax_ok(path: Path) -> bool:
+    try:
+        compile(path.read_bytes(), str(path), "exec")
+        return True
+    except Exception:
+        return False
+
+# 1. WorkBuddy 国内/国际双引擎保高不降级
+old_cn = old_dir / "workbuddy_daily.py"
+new_cn = new_dir / "workbuddy_daily.py"
+old_meta = old_dir / "upstream_meta.json"
+new_meta = new_dir / "upstream_meta.json"
+old_v = read_ver(old_cn)
+new_v = read_ver(new_cn)
+keep_wb = False
+if old_cn.is_file() and syntax_ok(old_cn):
+    c = cmp_ver(old_v, new_v)
+    if c > 0:
+        keep_wb = True
+    elif c == 0 and old_meta.is_file() and not new_meta.is_file():
+        keep_wb = True
+if keep_wb:
+    shutil.copy2(old_cn, new_cn)
+    old_intl = old_dir / "workbuddy_intl_daily.py"
+    new_intl = new_dir / "workbuddy_intl_daily.py"
+    if old_intl.is_file() and syntax_ok(old_intl):
+        shutil.copy2(old_intl, new_intl)
+    if old_meta.is_file():
+        shutil.copy2(old_meta, new_meta)
+    v_str = ".".join(str(x) for x in old_v) if old_v else "已同步上游版"
+    sys.stderr.write(f"  ✓ 已自动保留线上更高版本 WorkBuddy 双签到引擎（v{v_str}，防止降级）\n")
+
+# 2. 多平台 6 组扩展引擎：若旧目录已有面板拉取的 upstream_meta.json 且语法合法则一并保留
+old_multi = old_dir / "multi"
+new_multi = new_dir / "multi"
+if old_multi.is_dir() and new_multi.is_dir():
+    for sub in sorted(old_multi.iterdir()):
+        if not sub.is_dir():
+            continue
+        meta_f = sub / "upstream_meta.json"
+        dst_sub = new_multi / sub.name
+        if not (meta_f.is_file() and dst_sub.is_dir() and not (dst_sub / "upstream_meta.json").is_file()):
+            continue
+        py_files = [p for p in sub.glob("*.py") if p.is_file()]
+        if py_files and all(syntax_ok(p) for p in py_files):
+            for p in py_files:
+                shutil.copy2(p, dst_sub / p.name)
+            shutil.copy2(meta_f, dst_sub / "upstream_meta.json")
+            sys.stderr.write(f"  ✓ 已自动保留线上已同步的 {sub.name} 扩展引擎脚本\n")
+PYEOF
+}
+
+write_upgrade_status() {
+  local st="$1" stage="$2" msg="$3" to_ver="${4:-}" to_sha="${5:-}"
+  local status_file="${WB_UPGRADE_STATUS_FILE:-}"
+  [ -n "$status_file" ] || return 0
+  python3 -B - "$status_file" "$st" "$stage" "$msg" "$to_ver" "$to_sha" <<'PYEOF' || true
+import datetime
+import json
+import os
+import sys
+from pathlib import Path
+
+sf = Path(sys.argv[1])
+st, stage, msg, to_ver, to_sha = sys.argv[2:7]
+tz = datetime.timezone(datetime.timedelta(hours=8))
+now_s = datetime.datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S")
+data = {}
+if sf.is_file():
+    try:
+        raw = json.loads(sf.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            data = raw
+    except Exception:
+        data = {}
+data["state"] = st
+data["stage"] = stage
+data["message"] = msg
+data["updated_at"] = now_s
+if not data.get("started_at"):
+    data["started_at"] = now_s
+if st in ("succeeded", "rolled_back", "failed"):
+    data["finished_at"] = now_s
+if to_ver:
+    data["to_version"] = to_ver
+if to_sha:
+    data["to_commit"] = to_sha
+sf.parent.mkdir(parents=True, exist_ok=True)
+tmp = sf.with_suffix(".tmp")
+tmp.write_bytes((json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+os.chmod(tmp, 0o600)
+os.replace(tmp, sf)
+PYEOF
+}
+
 do_upgrade() {
   require_root "--upgrade"
   need_state
@@ -2281,17 +2416,38 @@ do_upgrade() {
     APP_REF="$SAVED_APP_REF"
   fi
 
+  # 互斥锁：防止网页连点与命令行并发升级相互踩踏
+  if [ "$DRY_RUN" != "1" ] && command -v flock >/dev/null 2>&1; then
+    mkdir -p "$INSTALL_DIR/data"
+    exec 9>"$INSTALL_DIR/data/.upgrade.lock"
+    if ! flock -n 9; then
+      write_upgrade_status "failed" "locked" "已有另一个面板升级任务正在进行中，请等待其完成"
+      die "已有另一个面板升级任务正在进行中，请稍候再试。"
+    fi
+  fi
+
   info "开始带健康门禁的原地升级（账号与日志目录 ${INSTALL_DIR}/data 完整保留）..."
-  sync_app_code
+  write_upgrade_status "downloading" "拉取源码与语法门禁" "正在从仓库拉取最新源码并执行全量语法与高版本引擎保护..."
+  if ! sync_app_code; then
+    write_upgrade_status "failed" "拉取失败" "源码拉取或语法门禁校验未通过，旧版本保持运行未受影响"
+    return 1
+  fi
 
   local upgrade_ok=1
+  write_upgrade_status "deps" "核验运行环境" "正在核验独立运行环境与依赖..."
   if ! setup_python_venv; then
     upgrade_ok=0
-  elif [ "$DRY_RUN" != "1" ] && ! systemctl restart "${SERVICE_NAME}"; then
-    err "重启服务 ${SERVICE_NAME} 失败。"
-    upgrade_ok=0
-  elif ! verify_panel_health "$PANEL_PORT"; then
-    upgrade_ok=0
+  else
+    write_upgrade_status "restarting" "重启后台服务" "正在平滑重启后台服务以切换至新版本，页面将短暂重连..."
+    if [ "$DRY_RUN" != "1" ] && ! systemctl restart "${SERVICE_NAME}"; then
+      err "重启服务 ${SERVICE_NAME} 失败。"
+      upgrade_ok=0
+    else
+      write_upgrade_status "verifying" "健康探针核验" "服务已重启，正在执行本地健康接口核验..."
+      if ! verify_panel_health "$PANEL_PORT"; then
+        upgrade_ok=0
+      fi
+    fi
   fi
 
   if [ "$upgrade_ok" = "0" ]; then
@@ -2304,9 +2460,13 @@ do_upgrade() {
       systemctl restart "${SERVICE_NAME}" 2>/dev/null || true
       if verify_panel_health "$PANEL_PORT"; then
         ok "已自动回滚至上一版本并恢复服务"
+        write_upgrade_status "rolled_back" "已自动回滚" "新版启动或健康检查未通过，已自动回滚到上一版本并恢复正常服务"
       else
         err "回滚后服务仍异常，请查看后台日志"
+        write_upgrade_status "failed" "回滚后异常" "升级失败且回滚后健康检查仍未通过，请登录服务器查看服务日志"
       fi
+    else
+      write_upgrade_status "failed" "升级失败" "新版健康核验未通过且未找到旧版目录，请检查服务器日志"
     fi
     return 1
   fi
@@ -2315,6 +2475,12 @@ do_upgrade() {
     rm -rf "$INSTALL_DIR/app.prev" 2>/dev/null || true
   fi
   save_state_file
+  local new_ver="" new_sha=""
+  if [ "$DRY_RUN" != "1" ]; then
+    new_ver="$(python3 -B -c 'import re,sys;m=re.search(r"PANEL_VERSION\s*=\s*[\x27\"]([^\x27\"]+)",open(sys.argv[1],encoding="utf-8").read());print(m.group(1) if m else "")' "$INSTALL_DIR/app/panel/__init__.py" 2>/dev/null || true)"
+    new_sha="$(python3 -B -c 'import json,sys;d=json.load(open(sys.argv[1],encoding="utf-8"));print(str(d.get("commit_sha",""))[:8])' "$INSTALL_DIR/app/panel_meta.json" 2>/dev/null || true)"
+  fi
+  write_upgrade_status "succeeded" "升级完成" "面板已成功无损热升级并全部通过健康门禁校验！" "$new_ver" "$new_sha"
   ok "升级完成，全部健康核验通过！"
 }
 

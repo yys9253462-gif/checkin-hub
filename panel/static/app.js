@@ -677,6 +677,11 @@
     versionChecking: false,
     versionPollTimer: null,
     versionPollTries: 0,
+    panelUpgrade: null,
+    panelUpgradePollTimer: null,
+    panelUpgradeReconnects: 0,
+    panelUpgradeLogOpen: false,
+    panelUpgradeReloadTimer: null,
     smsReloginAccountId: "",
     intlReloginAccountId: "",
   };
@@ -1348,6 +1353,18 @@
     state.versionPollTries = 0;
   }
 
+  function stopPanelUpgradePollTimer() {
+    if (state.panelUpgradePollTimer) {
+      clearTimeout(state.panelUpgradePollTimer);
+      state.panelUpgradePollTimer = null;
+    }
+    if (state.panelUpgradeReloadTimer) {
+      clearTimeout(state.panelUpgradeReloadTimer);
+      state.panelUpgradeReloadTimer = null;
+    }
+    state.panelUpgradeReconnects = 0;
+  }
+
   function stopTimers() {
     stopLiveTimer();
     stopPlatformAuthPolling();
@@ -1355,6 +1372,7 @@
     if (state.clockTimer) { clearInterval(state.clockTimer); state.clockTimer = null; }
     if (state.logSearchDebounce) { clearTimeout(state.logSearchDebounce); state.logSearchDebounce = null; }
     stopVersionPollTimer();
+    stopPanelUpgradePollTimer();
     resetSmsTimer();
     stopIntlOauthPolling();
   }
@@ -2006,6 +2024,12 @@
     renderTopActiveBanner(data.active_run);
     renderSidebarInfo(data);
     renderPlatformStrip(data.platforms || []);
+    if (data.panel_upgrade) {
+      state.panelUpgrade = data.panel_upgrade;
+      if (data.panel_upgrade.active) {
+        schedulePanelUpgradePoll();
+      }
+    }
     if (data.version_check) {
       state.versionCheck = data.version_check;
       renderVersionStatus(data.version_check, data);
@@ -2246,6 +2270,9 @@
       try {
         const nextSnap = await api("/api/version/status?trigger=1");
         state.versionCheck = nextSnap;
+        if (nextSnap && nextSnap.panel_upgrade) {
+          state.panelUpgrade = nextSnap.panel_upgrade;
+        }
         renderVersionStatus(nextSnap);
         if (nextSnap.status === "ready") {
           stopVersionPollTimer();
@@ -2262,10 +2289,111 @@
     try {
       const snap = await api("/api/version/status");
       state.versionCheck = snap;
+      if (snap && snap.panel_upgrade) {
+        state.panelUpgrade = snap.panel_upgrade;
+      }
       renderVersionStatus(snap);
     } catch (_) {
       // 静默同步失败不影响主流程
     }
+  }
+
+  function schedulePanelUpgradePoll(delayMs) {
+    if (state.panelUpgradePollTimer) return;
+    state.panelUpgradePollTimer = setTimeout(() => {
+      state.panelUpgradePollTimer = null;
+      pollPanelUpgradeStatus();
+    }, delayMs || 1800);
+  }
+
+  async function pollPanelUpgradeStatus() {
+    try {
+      const res = await api("/api/panel/upgrade/status");
+      state.panelUpgradeReconnects = 0;
+      const upg = (res && res.upgrade) || null;
+      if (upg) {
+        state.panelUpgrade = upg;
+      }
+      if (state.activeModalId === "modal-version-info") {
+        renderVersionModalBody();
+      }
+      if (upg && upg.active) {
+        schedulePanelUpgradePoll(1800);
+        return;
+      }
+      stopPanelUpgradePollTimer();
+      if (upg && upg.state === "succeeded") {
+        const verTag = upg.to_version ? (" v" + String(upg.to_version).replace(/^v/i, "")) : "";
+        showToast("面板已成功热升级至" + (verTag || "最新版本") + "，正在刷新页面...");
+        if (state.activeModalId === "modal-version-info") {
+          renderVersionModalBody();
+        }
+        state.panelUpgradeReloadTimer = setTimeout(() => {
+          window.location.reload();
+        }, 2200);
+      } else if (upg && upg.state === "rolled_back") {
+        state.panelUpgradeLogOpen = true;
+        showToast("新版未通过健康检查，已自动回滚至上一版本", true);
+        if (state.activeModalId === "modal-version-info") {
+          renderVersionModalBody();
+        }
+      } else if (upg && upg.state === "failed") {
+        state.panelUpgradeLogOpen = true;
+        showToast(upg.message || "面板升级未完成，请展开升级日志排查", true);
+        if (state.activeModalId === "modal-version-info") {
+          renderVersionModalBody();
+        }
+      }
+    } catch (err) {
+      // 重启切换新版本期间接口短暂不可达属于正常现象，静默自动重连
+      if (err && err.status === 401) {
+        stopPanelUpgradePollTimer();
+        window.location.reload();
+        return;
+      }
+      state.panelUpgradeReconnects += 1;
+      if (state.activeModalId === "modal-version-info") {
+        renderVersionModalBody();
+      }
+      if (state.panelUpgradeReconnects <= 45) {
+        schedulePanelUpgradePoll(1800);
+      } else {
+        stopPanelUpgradePollTimer();
+        showToast("重连超时，请刷新页面或检查服务器服务状态", true);
+      }
+    }
+  }
+
+  function promptSelfUpgradePanel() {
+    const snap = state.versionCheck || {};
+    const panelPart = snap.panel || {};
+    const pLoc = panelPart.local || (state.overview && state.overview.panel_meta) || {};
+    const pRem = panelPart.remote || {};
+    const fromLabel = "v" + String(pLoc.version || "当前版").replace(/^v/i, "");
+    const toVerRaw = String(pRem.version || "").replace(/^v/i, "");
+    const targetLabel = toVerRaw ? ("v" + toVerRaw) : "远端最新提交";
+    openConfirmModal({
+      title: "网页端安全一键升级管理面板",
+      desc: "确认将当前管理面板从 " + fromLabel + " 原地无损升级至 " + targetLabel + " 吗？",
+      extra: "升级将在独立脱钩的系统单元中执行：完整保留全部账号、日志与代理配置，自动保护线上更高版本签到引擎不降级；重启切换约需 3~8 秒，若健康门禁未通过将自动回滚到当前版本。",
+      confirmText: "立即安全升级",
+      tone: "info",
+      onConfirm: async () => {
+        const res = await api("/api/panel/upgrade/start", { method: "POST", body: {} });
+        if (res && res.upgrade) {
+          state.panelUpgrade = res.upgrade;
+        }
+        state.panelUpgradeReconnects = 0;
+        state.panelUpgradeLogOpen = false;
+        showToast((res && res.message) || "已启动面板安全自升级，请稍候...");
+        schedulePanelUpgradePoll(1400);
+        // 等待确认弹窗解除 modalBusy 并关闭后，自动重新打开版本中心展示实时升级进度
+        setTimeout(() => {
+          openModal("modal-version-info");
+          renderVersionModalBody();
+        }, 60);
+      },
+    });
   }
 
   async function triggerManualVersionCheck(triggerBtn) {
@@ -2277,6 +2405,9 @@
       try {
         const res = await api("/api/version/check", { method: "POST", body: { force: true } });
         state.versionCheck = res;
+        if (res && res.panel_upgrade) {
+          state.panelUpgrade = res.panel_upgrade;
+        }
         state.versionChecking = false;
         renderVersionStatus(res);
         if (res.throttled) {
@@ -2355,7 +2486,7 @@
       ? '<div class="ver-commit-note is-err">' + escapeHtml(panelPart.message || "无法连接面板仓库") + "</div>"
       : (pRem.commit_message
         ? '<div class="ver-commit-note"><strong>最新提交：</strong>' + escapeHtml(pRem.commit_message) +
-          (pRem.commit_date ? (' <span class="muted">（' + escapeHtml(formatRemoteIsoDate(pRem.commit_date)) + "）</span>") : "") + "</div>"
+          (pRem.commit_date ? ('<span class="ver-commit-date muted">（' + escapeHtml(formatRemoteIsoDate(pRem.commit_date)) + "）</span>") : "") + "</div>"
         : '<div class="ver-commit-note muted">' + escapeHtml(panelPart.message || "点击下方「立即重新检查」获取远端面板最新提交") + "</div>");
 
     const eLocalMain = String(eLoc.script_version || "未知") + (eLoc.release_tag ? (" · " + eLoc.release_tag) : "") + (eLoc.commit_sha ? (" · " + eLoc.commit_sha) : "");
@@ -2390,18 +2521,89 @@
       ? '<div class="ver-commit-note is-err">' + escapeHtml(enginePart.message || "无法连接上游引擎仓库") + "</div>"
       : (eRem.commit_message
         ? '<div class="ver-commit-note"><strong>上游提交：</strong>' + escapeHtml(eRem.commit_message) +
-          (eRem.commit_date ? (' <span class="muted">（' + escapeHtml(formatRemoteIsoDate(eRem.commit_date)) + "）</span>") : "") + "</div>"
+          (eRem.commit_date ? ('<span class="ver-commit-date muted">（' + escapeHtml(formatRemoteIsoDate(eRem.commit_date)) + "）</span>") : "") + "</div>"
         : '<div class="ver-commit-note muted">' + escapeHtml(enginePart.message || "点击下方「立即重新检查」获取上游双引擎最新状态") + "</div>");
 
     const upgradeCmd = "sudo wbcheckin --upgrade --yes";
     const panelRepoLabel = (pLoc.repo || "yys9253462-gif/checkin-hub") + " (" + (pLoc.ref || "main") + ")";
     const engRepoLabel = eLoc.upstream_repo || "L0NE-6/WorkBuddy-Daily";
-    const panelBtnCls = panelPart.ok === true && panelPart.has_update ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
+    const upg = state.panelUpgrade || snap.panel_upgrade || ov.panel_upgrade || {};
+    const upgCap = upg.capability || {};
+    const canWebUpgrade = Boolean(upgCap.supported);
+    const upgActive = Boolean(upg.active || state.panelUpgradeReconnects > 0);
+    const panelHasUpd = Boolean(panelPart.ok === true && panelPart.has_update);
+    const panelBtnCls = panelHasUpd ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
     const engBtnCls = enginePart.ok === true && enginePart.has_update ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
     const engBtnTxt = enginePart.ok === true && enginePart.has_update ? "立即安全更新到上游新版" : "重新同步上游双引擎";
+    const panelUpgradeBtnTxt = upgActive
+      ? (state.panelUpgradeReconnects > 0 ? "服务重启重连中..." : "面板升级进行中...")
+      : (panelHasUpd ? "立即网页一键升级面板" : "重新同步并校准面板");
+
+    const panelFootHtml = canWebUpgrade
+      ? (
+        '  <div class="ver-detail-foot">' +
+        '    <button type="button" class="' + panelBtnCls + (upgActive ? " is-upgrading" : "") + '" data-ver-action="upgrade-panel"' + (upgActive ? " disabled" : "") + '>' + escapeHtml(panelUpgradeBtnTxt) + "</button>" +
+        '    <div class="ver-cmd-inline-row">' +
+        '      <span class="ver-cmd-inline-tip muted">独立脱钩热升 · 失败自动回滚 · 保高引擎</span>' +
+        '      <button type="button" class="ver-link-btn" data-ver-action="copy-upgrade" title="复制服务器命令行备用">复制命令</button>' +
+        "    </div>" +
+        "  </div>"
+      )
+      : (
+        '  <div class="ver-detail-foot">' +
+        '    <code class="ver-cmd-line" title="服务器原地无损热升级命令">' + escapeHtml(upgradeCmd) + "</code>" +
+        '    <button type="button" class="' + panelBtnCls + '" data-ver-action="copy-upgrade">复制服务器升级命令</button>' +
+        (upgCap.reason ? ('<div class="ver-cap-hint muted">' + escapeHtml(upgCap.reason) + "</div>") : "") +
+        "  </div>"
+      );
+
+    // 跨两列实时升级状态面板（仅在有升级活动或刚结束时展示，不破坏左右卡片对称高度）
+    let upgradeProgressHtml = "";
+    const upgState = String(upg.state || "idle");
+    if (upgState !== "idle" || state.panelUpgradeReconnects > 0) {
+      const stageOrder = ["downloading", "deps", "restarting", "verifying"];
+      const stageLabels = ["拉取与语法门禁", "核验运行环境", "平滑重启服务", "健康探针核验"];
+      const activeIdx = upgState === "starting" ? 0
+        : (state.panelUpgradeReconnects > 0 ? 2 : stageOrder.indexOf(upgState));
+      const allDone = upgState === "succeeded";
+      const isErr = upgState === "failed" || upgState === "rolled_back";
+      const panelCls = allDone ? " is-ok" : (upgState === "rolled_back" ? " is-warn" : (isErr ? " is-err" : " is-running"));
+      const stageTitle = state.panelUpgradeReconnects > 0
+        ? ("服务正在重启切换新版，自动重连中（第 " + state.panelUpgradeReconnects + " 次）...")
+        : (upg.stage || (allDone ? "升级完成" : "升级进行中"));
+      const stageDesc = state.panelUpgradeReconnects > 0
+        ? "短暂断连约 2~5 秒属正常现象，请勿关闭窗口，服务恢复后将自动完成校验并刷新页面。"
+        : (upg.message || "");
+      const stepsHtml = stageLabels.map((lbl, idx) => {
+        let sCls = "ver-step-item";
+        if (allDone || (activeIdx >= 0 && idx < activeIdx)) sCls += " is-done";
+        else if (!isErr && idx === activeIdx) sCls += " is-cur";
+        return '<span class="' + sCls + '">' + (idx + 1) + ". " + escapeHtml(lbl) + "</span>";
+      }).join("");
+      const logLines = Array.isArray(upg.log_lines) ? upg.log_lines : [];
+      const logToggleTxt = state.panelUpgradeLogOpen ? "收起升级日志" : ("查看升级日志" + (logLines.length ? ("（" + logLines.length + " 行）") : ""));
+      upgradeProgressHtml =
+        '<div class="ver-upgrade-panel' + panelCls + '">' +
+        '  <div class="ver-upgrade-top">' +
+        '    <div class="ver-upgrade-title-wrap">' +
+        '      <strong class="ver-upgrade-stage">' + escapeHtml(stageTitle) + "</strong>" +
+        (upg.updated_at ? ('<span class="ver-upgrade-ts muted">' + escapeHtml(upg.updated_at) + "</span>") : "") +
+        "    </div>" +
+        '    <div class="ver-upgrade-ops">' +
+        (allDone ? '<button type="button" class="btn btn-xs btn-primary" data-ver-action="reload-after-upgrade">立即刷新页面</button>' : "") +
+        (logLines.length ? ('<button type="button" class="btn btn-xs btn-ghost" data-ver-action="toggle-upgrade-log">' + escapeHtml(logToggleTxt) + "</button>") : "") +
+        "    </div>" +
+        "  </div>" +
+        (stageDesc ? ('<div class="ver-upgrade-msg">' + escapeHtml(stageDesc) + "</div>") : "") +
+        '  <div class="ver-upgrade-steps">' + stepsHtml + "</div>" +
+        (state.panelUpgradeLogOpen && logLines.length
+          ? ('<pre class="ver-upgrade-log">' + escapeHtml(logLines.join("\n")) + "</pre>")
+          : "") +
+        "</div>";
+    }
 
     host.innerHTML =
-      '<div class="ver-detail-card' + (panelPart.ok === true && panelPart.has_update ? " is-update" : "") + '">' +
+      '<div class="ver-detail-card' + (panelHasUpd ? " is-update" : "") + '">' +
       '  <div class="ver-detail-head">' +
       '    <span class="ver-detail-title">当前管理面板</span>' +
       '    <span class="' + pBadgeCls + '">' + escapeHtml(pBadgeTxt) + "</span>" +
@@ -2413,10 +2615,7 @@
       (pLoc.installed_at ? ('<div class="ver-kv-row"><span class="ver-kv-k">上次部署</span><span class="ver-kv-v">' + escapeHtml(pLoc.installed_at) + "</span></div>") : "") +
       "  </div>" +
       pNote +
-      '  <div class="ver-detail-foot">' +
-      '    <code class="ver-cmd-line" title="服务器原地无损热升级命令">' + escapeHtml(upgradeCmd) + "</code>" +
-      '    <button type="button" class="' + panelBtnCls + '" data-ver-action="copy-upgrade">复制服务器升级命令</button>' +
-      "  </div>" +
+      panelFootHtml +
       "</div>" +
       '<div class="ver-detail-card' + (enginePart.ok === true && enginePart.has_update ? " is-update" : "") + '">' +
       '  <div class="ver-detail-head">' +
@@ -2432,8 +2631,10 @@
       eNote +
       '  <div class="ver-detail-foot">' +
       '    <button type="button" class="' + engBtnCls + '" data-ver-action="update-engine">' + escapeHtml(engBtnTxt) + "</button>" +
+      '    <div class="ver-cmd-inline-row"><span class="ver-cmd-inline-tip muted">仅热替换引擎脚本 · 免重启面板服务</span></div>' +
       "  </div>" +
-      "</div>";
+      "</div>" +
+      upgradeProgressHtml;
 
     if (metaEl) {
       if (checking) {
@@ -2450,6 +2651,17 @@
   function openVersionModal() {
     renderVersionModalBody();
     openModal("modal-version-info", $("btn-modal-ver-check"));
+    api("/api/panel/upgrade/status").then((res) => {
+      if (res && res.upgrade) {
+        state.panelUpgrade = res.upgrade;
+        if (state.activeModalId === "modal-version-info") {
+          renderVersionModalBody();
+        }
+        if (res.upgrade.active) {
+          schedulePanelUpgradePoll(1600);
+        }
+      }
+    }).catch(() => {});
     if (!state.versionCheck || state.versionCheck.status === "idle") {
       triggerManualVersionCheck($("btn-modal-ver-check"));
     }
@@ -7262,6 +7474,14 @@
           } catch (_) {
             showToast("复制失败，请手动复制升级命令", true);
           }
+        } else if (act === "upgrade-panel") {
+          closeModal("modal-version-info");
+          promptSelfUpgradePanel();
+        } else if (act === "toggle-upgrade-log") {
+          state.panelUpgradeLogOpen = !state.panelUpgradeLogOpen;
+          renderVersionModalBody();
+        } else if (act === "reload-after-upgrade") {
+          window.location.reload();
         } else if (act === "update-engine") {
           closeModal("modal-version-info");
           promptUpdateUpstreamEngine();
