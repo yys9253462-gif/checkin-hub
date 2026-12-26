@@ -5188,9 +5188,9 @@ textarea {
   gap: 6px;
   padding: 11px 13px;
   border-radius: var(--r-md);
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
+  border: 1px solid var(--hairline);
+  background: var(--surface-2);
+  color: var(--text-primary);
   text-align: left;
   cursor: pointer;
   transition: border-color .16s ease, background .16s ease, transform .14s ease, box-shadow .16s ease;
@@ -5203,7 +5203,7 @@ textarea {
 }
 .plat-chip-card.is-active {
   border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface-2));
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .plat-chip-top {
@@ -5229,9 +5229,9 @@ textarea {
   font-variant-numeric: tabular-nums;
   padding: 1px 7px;
   border-radius: 999px;
-  background: var(--card);
+  background: var(--surface-1);
   border: 1px solid var(--hairline);
-  color: var(--text);
+  color: var(--text-primary);
   flex-shrink: 0;
 }
 .plat-chip-meta {
@@ -5240,7 +5240,7 @@ textarea {
   justify-content: space-between;
   gap: 6px;
   font-size: 11.5px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 .plat-chip-domain {
   overflow: hidden;
@@ -5323,9 +5323,9 @@ textarea {
 /* 平台策略折叠抽屉 */
 .platform-options-drawer {
   margin-top: 10px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--hairline);
   border-radius: var(--r-md);
-  background: var(--surface);
+  background: var(--surface-2);
   overflow: hidden;
 }
 .platform-options-drawer summary {
@@ -5337,7 +5337,7 @@ textarea {
   cursor: pointer;
   font-size: 13px;
   font-weight: 600;
-  color: var(--text);
+  color: var(--text-primary);
 }
 .platform-options-drawer summary::-webkit-details-marker { display: none; }
 .platform-options-body {
@@ -5364,7 +5364,7 @@ textarea {
   border: 1px solid rgba(217, 119, 6, .32);
   background: rgba(217, 119, 6, .09);
   font-size: 12px;
-  color: var(--text);
+  color: var(--text-primary);
   margin-top: 8px;
 }
 .raccoon-manual-notice .btn {
@@ -5379,8 +5379,8 @@ textarea {
   align-items: center;
   padding: 14px;
   border-radius: var(--r-md);
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border: 1px solid var(--hairline);
+  background: var(--surface-2);
 }
 .platform-qr-frame {
   width: 224px;
@@ -5419,7 +5419,7 @@ textarea {
   padding: 12px 14px;
   border-radius: var(--r-sm);
   border: 1px dashed var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface-2));
   font-size: 14px;
 }
 .plat-usercode-box strong {
@@ -5440,8 +5440,8 @@ textarea {
   gap: 8px;
   padding: 13px 14px;
   border-radius: var(--r-md);
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border: 1px solid var(--hairline);
+  background: var(--surface-2);
   height: 100%;
 }
 .multi-engine-top {
@@ -5456,7 +5456,7 @@ textarea {
 }
 .multi-engine-meta {
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-muted);
   display: flex;
   flex-wrap: wrap;
   gap: 5px 12px;
@@ -5478,8 +5478,9 @@ textarea {
   line-height: 1.45;
   padding: 6px 9px;
   border-radius: var(--r-sm);
-  background: var(--card);
+  background: var(--surface-2);
   border: 1px solid var(--hairline);
+  color: var(--text-secondary);
 }
 .multi-engine-msg.is-ok { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
 .multi-engine-msg.is-danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 30%, transparent); }
@@ -5495,23 +5496,209 @@ textarea {
   min-width: 130px;
 }
 
-/* 新平台卡片元信息徽标行 */
+/* 新平台卡片元信息徽标行与统一多平台布局（对齐现役双主题视觉规范） */
 .plat-meta-badges {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 6px;
+  margin-top: 4px;
 }
 .plat-meta-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   font-size: 11.5px;
+  line-height: 1.35;
   padding: 2px 8px;
   border-radius: 999px;
-  background: var(--surface);
+  background: var(--surface-2);
   border: 1px solid var(--hairline);
-  color: var(--muted);
+  color: var(--text-secondary);
+}
+
+.account-card.is-danger,
+.account-manage-row.is-danger {
+  border-color: var(--danger-border);
+}
+.account-card.is-warn,
+.account-manage-row.is-warn {
+  border-color: var(--amber-border);
+}
+
+/* 扩展平台徽标头像（与国内/国际版 .account-avatar 视觉尺寸和质感对齐） */
+.phone-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: linear-gradient(145deg, var(--surface-2), var(--surface-3));
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--specular);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.phone-avatar .plat-dot {
+  width: 10px;
+  height: 10px;
+  box-shadow: 0 0 0 3px var(--surface-1);
+}
+
+/* 总览仪表盘 · 扩展平台账号卡片 */
+.account-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.account-id-block {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+.account-id-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.account-id-copy .account-remark {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.account-phone-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.account-phone-row .account-phone {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-phone-row .badge {
+  flex-shrink: 0;
+}
+.credit-hero-box {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--hairline);
+}
+.credit-num {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.credit-num strong {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--text-primary);
+}
+.level-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent-bright);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  white-space: nowrap;
+}
+.account-last-msg {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.account-card-actions .btn-ghost,
+.account-manage-row .account-actions-group .btn-ghost {
+  border-color: var(--hairline-strong);
+  color: var(--text-secondary);
+}
+.account-card-actions .btn-card-delete {
+  padding-right: 2px;
+}
+
+/* 账号与凭据页 · 扩展平台管理行 */
+.acc-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+}
+.acc-row-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.acc-id-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.acc-id-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.credit-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--surface-2);
+  border: 1px solid var(--hairline);
+  white-space: nowrap;
+}
+.acc-status-tail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  padding-top: 9px;
+  border-top: 1px solid var(--hairline);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
 }
 
 /* ══════════════════ 隐私模式开关与防泄露态 ══════════════════ */

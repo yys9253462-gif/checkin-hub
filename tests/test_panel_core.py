@@ -3091,16 +3091,22 @@ def test_sms_relogin_recovers_expired_account_and_preserves_history(tmp_path):
 
 def test_parse_intl_run_output_timestamped_credits_expiry_and_preserve(tmp_path):
     """核验国际版带 [HH:MM:SS] 时间戳前缀的 ⏰ 积分到期行精准解析，以及空回传不覆盖已有到期数据。"""
+    from datetime import datetime, timedelta, timezone
     from panel.runner import parse_intl_run_output
+
+    bj_today = datetime.now(timezone(timedelta(hours=8))).date()
+    d1 = (bj_today + timedelta(days=1)).strftime("%m-%d")
+    d2 = (bj_today + timedelta(days=2)).strftime("%m-%d")
+    d7 = (bj_today + timedelta(days=7)).strftime("%m-%d")
 
     uid = "f09e-intl-uid-0001"
     log_text = "\n".join(
         [
-            "[2026-12-24 11:27:51] 启动国际版任务 #72 | 触发来源：manual | 模式：query | 目标账号数：1",
+            f"[{bj_today.isoformat()} 11:27:51] 启动国际版任务 #72 | 触发来源：manual | 模式：query | 目标账号数：1",
             "[11:27:51] 👥 账号数: 1",
             "[11:27:51] 👤 [1] teyircom@gmail.com  token=<密钥已脱敏>",
             "[11:27:52]    💰 积分 1105 → 1105（仅查询）",
-            "[11:27:52]    ⏰ 12-25 到期 30 分（1 天后）｜12-26 到期 30 分（2 天后）｜7 天内共 6 批 180 分｜12-31 到期 375 分（7 天后）",
+            f"[11:27:52]    ⏰ {d1} 到期 30 分（1 天后）｜{d2} 到期 30 分（2 天后）｜7 天内共 6 批 180 分｜{d7} 到期 375 分（7 天后）",
             "[11:27:53]    探测: 今日已领取",
             "[11:27:53]    🌱 成长: 连登 24 天",
         ]
@@ -3109,13 +3115,13 @@ def test_parse_intl_run_output_timestamped_credits_expiry_and_preserve(tmp_path)
     assert parsed["overall_status"] == "success"
     summary = parsed["account_results"][uid]["summary"]
     assert summary["credits_num"] == 1105.0
-    assert summary["credits_expiry"].startswith("⏰ 12-25 到期 30 分")
+    assert summary["credits_expiry"].startswith(f"⏰ {d1} 到期 30 分")
     assert "[11:27:52]" not in summary["credits_expiry"]
     detail = summary["credits_expiry_detail"]
     assert detail["has_data"] is True
-    assert detail["nearest_date"] == "12-25"
+    assert detail["nearest_date"] == d1
     assert detail["nearest_points"] == 30
-    # 12-31 恰好在 7 天窗口边界（7 天后），故 7 天内可视分批之和为 30+30+375=435 > 180
+    # 第 7 天恰好在 7 天窗口边界（7 天后），故 7 天内可视分批之和为 30+30+375=435 > 180
     assert detail["soon_points"] >= 180
     assert detail["soon_batches"] == 6
     assert len(detail["buckets"]) == 3
@@ -3128,7 +3134,7 @@ def test_parse_intl_run_output_timestamped_credits_expiry_and_preserve(tmp_path)
     store.sync_back_from_intl_engine_state([uid], parsed["account_results"])
 
     pub1 = store.list_intl_accounts_public()[0]
-    assert pub1["last_summary"]["credits_expiry"].startswith("⏰ 12-25 到期 30 分")
+    assert pub1["last_summary"]["credits_expiry"].startswith(f"⏰ {d1} 到期 30 分")
     assert pub1["last_summary"]["credits_expiry_detail"]["has_data"] is True
 
     # 模拟一次没有查到到期行的后续运行（credits_expiry=""）
@@ -3141,7 +3147,7 @@ def test_parse_intl_run_output_timestamped_credits_expiry_and_preserve(tmp_path)
     parsed2 = parse_intl_run_output(log_no_exp, [uid], mode="report_only", exit_code=0)
     store.sync_back_from_intl_engine_state([uid], parsed2["account_results"])
     pub2 = store.list_intl_accounts_public()[0]
-    assert pub2["last_summary"]["credits_expiry"].startswith("⏰ 12-25 到期 30 分")
+    assert pub2["last_summary"]["credits_expiry"].startswith(f"⏰ {d1} 到期 30 分")
     assert pub2["last_summary"]["credits_expiry_detail"]["has_data"] is True
     assert pub2["last_summary"]["report_ok"] is True
 
@@ -4348,6 +4354,126 @@ def test_raccoon_iam_v1_qr_start_poll_confirm_flow():
     assert any(u.endswith("/api/iam/v1/auth/mp/qrcode") for u in urls)
     assert any(u.endswith("/api/iam/v1/auth/mp/qrcode/login") for u in urls)
     assert any(u.endswith("/api/web/auth/v1/iam/confirm") for u in urls)
+
+
+def test_generic_platform_trigger_remark_and_css_contract(tmp_path):
+    """核验全 6 个扩展平台触发任务/改备注不再被抹成国内版，且多平台卡片双主题样式完整定义。"""
+    import re
+    import urllib.parse
+
+    root = Path(__file__).resolve().parents[1]
+    app_js = (root / "panel" / "static" / "app.js").read_text(encoding="utf-8")
+    style_css = (root / "panel" / "static" / "style.css").read_text(encoding="utf-8")
+
+    # 1) 前端 triggerRun 与 openRemarkModal 必须支持扩展平台，禁止双版区硬编码吞掉 minimax/raccoon 等
+    m_trig = re.search(r"async function triggerRun\([^\)]*\)\s*\{[\s\S]{0,420}", app_js)
+    assert m_trig is not None
+    assert 'edition === "intl" ? "intl" : "cn"' not in m_trig.group(0)
+    assert "isGenericPlatform" in m_trig.group(0)
+
+    m_rem = re.search(r"function openRemarkModal\([^\)]*\)\s*\{[\s\S]{0,420}", app_js)
+    assert m_rem is not None
+    assert 'edition === "intl" ? "intl" : "cn"' not in m_rem.group(0)
+    assert "isGenericPlatform" in m_rem.group(0)
+
+    # 2) 多平台管理行与仪表盘卡片核心类名必须在样式表有完整定义，且无悬空变量
+    for cls in (
+        ".phone-avatar",
+        ".acc-row-head",
+        ".acc-row-identity",
+        ".acc-id-stack",
+        ".acc-id-line",
+        ".credit-pill",
+        ".acc-status-tail",
+        ".account-card-top",
+        ".account-id-block",
+        ".account-id-copy",
+        ".credit-hero-box",
+        ".account-last-msg",
+    ):
+        assert cls in style_css, f"样式表缺少必要多平台类名：{cls}"
+    assert "var(--surface)" not in style_css
+    assert "var(--muted)" not in style_css
+    assert "var(--card)" not in style_css
+    assert "var(--text)" not in style_css
+    assert "var(--border)" not in style_css
+
+    # 3) 后端真实路由联调：MiniMax 单账号改备注与单账号启动签到任务均应命中对应平台而非报国内版账号不存在
+    app = PanelApp(data_dir=str(tmp_path / "data"), engine_dir=str(root / "engine"), auto_version_check=False)
+    app.auth.set_password("test-password-123", clear_sessions=True)
+    server = create_server(app, "127.0.0.1", 0)
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    t_srv = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    t_srv.start()
+    try:
+        def _req(method, path, payload=None, cookie=""):
+            data = json.dumps(payload).encode("utf-8") if payload is not None else None
+            headers = {"X-Requested-With": "fetch"}
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            if cookie:
+                headers["Cookie"] = cookie
+            req = urllib.request.Request(base_url + path, data=data, method=method, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8")), dict(resp.headers)
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read().decode("utf-8")), dict(e.headers)
+
+        st_l, _, hdrs = _req("POST", "/api/auth/login", {"password": "test-password-123"})
+        assert st_l == 200
+        cookie = hdrs.get("Set-Cookie", "").split(";", 1)[0]
+
+        saved = app.store.platforms.upsert_account(
+            "minimax",
+            {
+                "account_id": "minimax-test-58a09c",
+                "label": "MiniMax(国内) 58a09c",
+                "credentials": {
+                    "access_token": "mmoat_FAKE_TEST_ONLY_0001",
+                    "refresh_token": "rt_FAKE_TEST_ONLY_0001",
+                    "site": "cn",
+                },
+            },
+        )
+        aid = saved.get("account_id") or saved.get("id")
+
+        # 改备注与暂停/恢复
+        st_patch, body_patch, _ = _req(
+            "PATCH",
+            "/api/platforms/minimax/accounts/" + urllib.parse.quote(aid, safe=""),
+            {"remark": "编程主号测试"},
+            cookie=cookie,
+        )
+        assert st_patch == 200 and body_patch["ok"] is True
+        assert body_patch["account"]["remark"] == "编程主号测试"
+
+        # 单账号触发 MiniMax 签到（仅屏蔽真实子进程执行，完整走通 HTTP 线程、路由与 MiniMax 账号匹配）
+        ran_calls = []
+
+        def _fake_exec_worker(run_id, mode, selected_keys, ed, _intl_env, _generic_records):
+            ran_calls.append((run_id, mode, list(selected_keys), ed))
+            with app.runner._state_lock:
+                app.runner._current_run_id = None
+                app.runner._current_meta = None
+                app.runner._current_worker = None
+
+        with patch.object(app.runner, "_execute_worker", side_effect=_fake_exec_worker):
+            st_run, body_run, _ = _req(
+                "POST",
+                "/api/runs/start",
+                {"mode": "full", "target_account": aid, "edition": "minimax"},
+                cookie=cookie,
+            )
+            if app.runner._current_worker is not None:
+                app.runner._current_worker.join(timeout=2.0)
+        assert st_run == 202 and body_run["ok"] is True and body_run["edition"] == "minimax"
+        assert len(ran_calls) == 1 and ran_calls[0][1] == "full" and ran_calls[0][2] == [aid] and ran_calls[0][3] == "minimax"
+    finally:
+        server.shutdown()
+        server.server_close()
+
 
 
 

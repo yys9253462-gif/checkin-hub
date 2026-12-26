@@ -1080,9 +1080,11 @@
 
   function openRemarkModal(accountId, maskedPhone, currentRemark, edition) {
     if (state.modalBusy) return;
+    const rawEd = String(edition || "cn").trim().toLowerCase();
+    const ed = (rawEd === "intl" || isGenericPlatform(rawEd)) ? rawEd : "cn";
     state.remarkTargetId = accountId;
-    state.remarkTargetEdition = edition === "intl" ? "intl" : "cn";
-    const edPrefix = state.remarkTargetEdition === "intl" ? "[国际版] " : "";
+    state.remarkTargetEdition = ed;
+    const edPrefix = ed === "cn" ? "" : ("[" + (EDITION_LABEL[ed] || ed) + "] ");
     $("remark-account-label").textContent = "目标账号：" + edPrefix + (maskedPhone || "未知账号") + "（留空保存将清除备注）";
     const inp = $("remark-input");
     inp.value = currentRemark || "";
@@ -1496,10 +1498,11 @@
         if (chosenLane > maxLaneUsed) maxLaneUsed = chosenLane;
 
         const disCls = s.enabled === false ? " disabled" : "";
-        const intlCls = s.edition === "intl" ? " is-intl" : "";
+        const schedEd = String(s.edition || "cn").trim().toLowerCase();
+        const intlCls = schedEd === "intl" ? " is-intl" : "";
         const lanePinCls = chosenLane === 1 ? " lane-1 is-staggered" : (chosenLane >= 2 ? " lane-2" : "");
         const laneTagCls = chosenLane === 1 ? " lane-1 is-staggered" : (chosenLane >= 2 ? " lane-2" : "");
-        const edPrefix = s.edition === "intl" ? "[国际版] " : "[国内版] ";
+        const edPrefix = "[" + (EDITION_LABEL[schedEd] || (schedEd === "intl" ? "国际版" : "国内版")) + "] ";
         const title = escapeHtml(edPrefix + (s.name || "定时") + " " + s.time + "（" + (MODE_LABEL[s.mode] || s.mode) + "）");
         return (
           '<div class="tl-pin' + disCls + intlCls + lanePinCls + '" style="left:' + pct.toFixed(2) + '%" title="' + title + '">' +
@@ -2798,7 +2801,7 @@
         '      <div class="account-id-copy">' +
         '        <div class="account-phone-row"><strong class="account-phone' + (isPrivacyOn() ? " privacy-masked" : "") + '">' + escapeHtml(shownName) + "</strong>" +
         '          <span class="badge ' + hCls + '">' + escapeHtml(acc.health_label) + "</span></div>" +
-        '        <div class="account-remark muted">' + escapeHtml(shownCredSub) + "</div>" +
+        '        <div class="account-remark muted" title="' + escapeHtml(shownCredSub) + '">' + escapeHtml(shownCredSub) + "</div>" +
         "      </div>" +
         "    </div>" +
         "  </div>" +
@@ -3943,7 +3946,7 @@
            '<a class="btn btn-xs btn-primary" href="' + escapeHtml(acc.manual_action_url) + '" target="_blank" rel="noopener noreferrer">前往官网领取</a></div>')
         : "";
       return (
-        '<div class="account-manage-row' + (acc.health === "expired" ? " is-danger" : "") + '">' +
+        '<div class="account-manage-row' + (checked ? " is-selected" : "") + (acc.health === "expired" ? " is-danger" : (acc.health === "expiring" ? " is-warn" : "")) + '">' +
         '  <div class="acc-row-head">' +
         '    <div class="acc-row-identity">' +
         '      <input type="checkbox" class="acc-select-check" data-acc-select="' + escapeHtml(acc.id) + '"' + (checked ? " checked" : "") + ' aria-label="勾选账号 ' + escapeHtml(shownName) + '">' +
@@ -5286,7 +5289,8 @@
 
   async function triggerRun(mode, targetAccount, triggerBtn, edition) {
     if (state.startingRun) return;
-    const ed = edition === "intl" ? "intl" : "cn";
+    const rawEd = String(edition || "cn").trim().toLowerCase();
+    const ed = (rawEd === "intl" || isGenericPlatform(rawEd)) ? rawEd : "cn";
     state.startingRun = true;
     try {
       await withBusyButton(triggerBtn, "启动中...", async () => {
@@ -5814,6 +5818,9 @@
         closeModal("modal-remark", true);
         showToast(newRemark ? "账号备注已更新" : "账号备注已清除");
         await loadOverview(false);
+        if (isGenericPlatform(state.remarkTargetEdition)) {
+          await loadGenericPlatformAccounts(state.remarkTargetEdition, true);
+        }
       } catch (e) {
         setModalBusy(false);
         fb.className = "alert alert-danger";
@@ -6877,6 +6884,9 @@
             const res = await api(refBase + encodeURIComponent(btn.dataset.accRefresh) + "/refresh", { method: "POST", body: {} });
             showToast(res.message || "令牌已续期");
             await loadOverview(false);
+            if (isGenericPlatform(refEd)) {
+              await loadGenericPlatformAccounts(refEd, true);
+            }
           } catch (e) {
             showToast(e.message, true);
           }
@@ -6895,6 +6905,9 @@
             });
             showToast(nextEnabled ? "账号已启用" : "账号已暂停");
             await loadOverview(false);
+            if (isGenericPlatform(togEd)) {
+              await loadGenericPlatformAccounts(togEd, true);
+            }
           } catch (e) {
             showToast(e.message, true);
           }
