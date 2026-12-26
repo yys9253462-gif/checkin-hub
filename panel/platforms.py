@@ -348,134 +348,194 @@ PLATFORM_SECRET_OPTION_FIELDS = {
 PLATFORM_EXPORT_FORMATS = {
     "raccoon": {
         "lines": {
-            "label": "上游竖线行（备注|AT|RT|组织）",
+            "label": "上游竖线行",
             "ext": "txt",
             "mime": "text/plain; charset=utf-8",
-            "desc": "上游 raccoon_daily.py 原生推荐格式，每行一条",
+            "desc": "备注|AT|RT|组织，上游 raccoon_daily.py 原生推荐格式",
         },
         "env": {
-            "label": "环境变量单行（RACCOON_TOKENS）",
+            "label": "环境变量单行",
             "ext": "env",
             "mime": "text/plain; charset=utf-8",
-            "desc": "以 & 拼接多账号，可直接填入青龙 / 自动化变量",
+            "desc": "RACCOON_TOKENS 以 & 拼接，直填青龙 / 自动化变量",
         },
         "json": {
-            "label": "完整备份 JSON（无损迁移）",
+            "label": "完整备份 JSON",
             "ext": "json",
             "mime": "application/json; charset=utf-8",
-            "desc": "保留备注、组织身份与启停状态，跨机恢复首选",
+            "desc": "保留备注、组织身份与启停状态，跨机无损恢复首选",
         },
         "auth_json": {
-            "label": "桌面端 auth.json（单号或数组）",
+            "label": "桌面端 auth.json",
             "ext": "json",
             "mime": "application/json; charset=utf-8",
             "desc": "兼容官方小浣熊桌面客户端 auth.json 字段结构",
         },
-        "magpie": {
-            "label": "Magpie / 反代导入（JSON）",
+        "agent2api": {
+            "label": "Agent2API 批量导入",
             "ext": "json",
             "mime": "application/json; charset=utf-8",
-            "desc": "标准令牌对象数组（含 access_token / refresh_token / office_identity）",
+            "desc": "直导 Agent2API 小浣熊插件（version=2 + provider=raccoon）",
+        },
+        "magpie": {
+            "label": "通用反代令牌数组",
+            "ext": "json",
+            "mime": "application/json; charset=utf-8",
+            "desc": "标准令牌数组（含 access_token / office_identity；注：Magpie 暂未内置小浣熊）",
         },
     },
     "qoder_cn": {
         "lines": {
-            "label": "上游竖线行（备注|AT|RT）",
+            "label": "上游竖线行",
             "ext": "txt",
             "mime": "text/plain; charset=utf-8",
-            "desc": "上游 qoder_daily.py 中国版原生格式",
+            "desc": "备注|AT|RT，上游 qoder_daily.py 中国版原生格式",
         },
         "env": {
-            "label": "环境变量（QODER_TOKENS）",
+            "label": "环境变量单行",
             "ext": "env",
             "mime": "text/plain; charset=utf-8",
-            "desc": "以 & 拼接多账号，直填青龙环境变量",
+            "desc": "QODER_TOKENS 以 & 拼接，直填青龙环境变量",
         },
         "json": {
-            "label": "完整备份 JSON（无损迁移）",
+            "label": "完整备份 JSON",
             "ext": "json",
             "mime": "application/json; charset=utf-8",
-            "desc": "保留备注、用户标识与启停状态",
+            "desc": "保留备注、用户标识与启停状态，跨机无损迁移",
+        },
+        "agent2api": {
+            "label": "Agent2API 中国版",
+            "ext": "json",
+            "mime": "application/json; charset=utf-8",
+            "desc": "直导 Agent2API Qoder 中国版组（provider=qoder，不串国际区）",
+        },
+        "magpie": {
+            "label": "Magpie 专用导入",
+            "ext": "json",
+            "mime": "application/json; charset=utf-8",
+            "desc": "直导 Magpie 插件 opencode-qoder-auth 中国版（qoder-cn / qoder.com.cn）",
         },
     },
     "qoder_global": {
         "lines": {
-            "label": "上游竖线行（备注|AT|RT|uid）",
+            "label": "上游竖线行",
             "ext": "txt",
             "mime": "text/plain; charset=utf-8",
-            "desc": "上游 qoder_daily.py 国际版原生格式",
+            "desc": "备注|AT|RT|uid，上游 qoder_daily.py 国际版原生格式",
         },
         "env": {
-            "label": "环境变量（QODER_GLOBAL_TOKENS）",
+            "label": "环境变量单行",
             "ext": "env",
             "mime": "text/plain; charset=utf-8",
-            "desc": "以 & 拼接多账号，直填青龙环境变量",
+            "desc": "QODER_GLOBAL_TOKENS 以 & 拼接，直填青龙环境变量",
         },
         "json": {
-            "label": "完整备份 JSON（无损迁移）",
+            "label": "完整备份 JSON",
             "ext": "json",
             "mime": "application/json; charset=utf-8",
-            "desc": "保留备注、用户标识与启停状态",
+            "desc": "保留备注、用户标识与启停状态，跨机无损迁移",
+        },
+        "agent2api": {
+            "label": "Agent2API 国际版",
+            "ext": "json",
+            "mime": "application/json; charset=utf-8",
+            "desc": "直导 Agent2API Qoder 国际版组（provider=qoder-intl，防串区）",
+        },
+        "magpie": {
+            "label": "Magpie 专用导入",
+            "ext": "json",
+            "mime": "application/json; charset=utf-8",
+            "desc": "直导 Magpie 插件 opencode-qoder-auth 国际版（qoder / qoder.com）",
         },
     },
     "minimax": {
         "json": {
-            "label": "完整备份 JSON（无损迁移）",
+            "label": "完整备份 JSON",
             "ext": "json",
             "mime": "application/json; charset=utf-8",
-            "desc": "包含站点（国内/国际）、令牌、到期时间与代际号",
+            "desc": "包含站点（国内/国际）、令牌、到期时间与代际号，无损迁移",
         },
         "auth_json": {
-            "label": "桌面端 auth.json（单号或数组）",
+            "label": "桌面端 auth.json",
             "ext": "json",
             "mime": "application/json; charset=utf-8",
             "desc": "兼容 MiniMax Code 桌面客户端 Shared MCode OAuth 结构",
         },
+        "agent2api": {
+            "label": "Agent2API 批量导入",
+            "ext": "json",
+            "mime": "application/json; charset=utf-8",
+            "desc": "直导 Agent2API（按站点自动区分 minimax-code / minimax-code-global）",
+        },
+        "magpie": {
+            "label": "Magpie 专用导入",
+            "ext": "json",
+            "mime": "application/json; charset=utf-8",
+            "desc": "直导 Magpie 内置 MiniMax Code（自动带国内/国际域名防串区）",
+        },
         "lines": {
-            "label": "竖线文本行（备注|AT|RT|站点）",
+            "label": "竖线文本行",
             "ext": "txt",
             "mime": "text/plain; charset=utf-8",
-            "desc": "简洁单行格式，便于快速粘贴回导",
+            "desc": "备注|AT|RT|站点，简洁单行格式便于快速粘贴回导",
         },
     },
     "trae": {
         "trae_accounts": {
-            "label": "TRAE_ACCOUNTS 标准数组（JSON）",
+            "label": "TRAE_ACCOUNTS 数组",
             "ext": "json",
             "mime": "application/json; charset=utf-8",
             "desc": "与上游 trae_checkin.py / trae_credit_monitor.py 完全兼容",
         },
         "env": {
-            "label": "环境变量单行（TRAE_ACCOUNTS=...）",
+            "label": "环境变量单行",
             "ext": "env",
             "mime": "text/plain; charset=utf-8",
-            "desc": "压缩单行 JSON，可直接粘贴到青龙环境变量",
+            "desc": "TRAE_ACCOUNTS 压缩单行 JSON，直填青龙环境变量",
         },
-        "json": {
-            "label": "完整备份 JSON（无损迁移）",
+        "agent2api": {
+            "label": "Agent2API 批量导入",
             "ext": "json",
             "mime": "application/json; charset=utf-8",
-            "desc": "包含设备公私钥 PEM、设备号、备注与启停状态",
+            "desc": "直导 Agent2API Trae 国内版（含令牌、设备号与设备证明密钥）",
+        },
+        "magpie": {
+            "label": "Magpie 专用导入",
+            "ext": "json",
+            "mime": "application/json; charset=utf-8",
+            "desc": "直导 Magpie 内置 Trae 国内版（trae-cn，含 OAuth 令牌与设备标识）",
+        },
+        "json": {
+            "label": "完整备份 JSON",
+            "ext": "json",
+            "mime": "application/json; charset=utf-8",
+            "desc": "包含设备公私钥 PEM、设备号、备注与启停状态，无损迁移",
         },
     },
     "doubaowork": {
         "lines": {
-            "label": "上游竖线行（备注|Cookie）",
+            "label": "上游竖线行",
             "ext": "txt",
             "mime": "text/plain; charset=utf-8",
-            "desc": "上游 doubaowork_daily.py 原生推荐格式",
+            "desc": "备注|Cookie，上游 doubaowork_daily.py 原生推荐格式",
         },
         "env": {
-            "label": "环境变量（DOUBAOWORK_COOKIES）",
+            "label": "环境变量赋值",
             "ext": "env",
             "mime": "text/plain; charset=utf-8",
-            "desc": "多行或环境变量赋值形式，直填青龙",
+            "desc": "DOUBAOWORK_COOKIES 多行赋值形式，直填青龙",
         },
-        "json": {
-            "label": "完整备份 JSON（无损迁移）",
+        "agent2api": {
+            "label": "Agent2API 批量导入",
             "ext": "json",
             "mime": "application/json; charset=utf-8",
-            "desc": "保留备注、设备号字段与启停状态",
+            "desc": "直导 Agent2API 豆包工作插件（provider=doubaowork；注：Magpie 暂未内置）",
+        },
+        "json": {
+            "label": "完整备份 JSON",
+            "ext": "json",
+            "mime": "application/json; charset=utf-8",
+            "desc": "保留备注、设备号字段与启停状态，跨机无损迁移",
         },
     },
 }
@@ -597,14 +657,22 @@ def _sanitize_cookie_string(raw_cookie: str) -> str:
 
 
 def _normalize_platform_entry(pid: str, item: dict) -> dict:
-    """将各平台单条解析对象标准化为统一保险库条目输入结构，失败抛 ValueError。"""
-    remark = _clean_text(item.get("remark") or item.get("note") or item.get("name") or "", 48)
+    """将各平台单条解析对象标准化为统一保险库条目输入结构（兼容 Agent2API 与 Magpie 回导），失败抛 ValueError。"""
+    remark = _clean_text(
+        item.get("remark")
+        or item.get("note")
+        or item.get("name")
+        or item.get("nickname")
+        or item.get("accountId")
+        or "",
+        48,
+    )
     enabled = item.get("enabled")
     if enabled is not None:
         enabled = bool(enabled)
 
     if pid == "raccoon":
-        token = _strip_bearer(item.get("access_token") or item.get("accessToken") or item.get("token") or "")
+        token = _strip_bearer(item.get("access_token") or item.get("accessToken") or item.get("access") or item.get("token") or "")
         refresh = _strip_bearer(item.get("refresh_token") or item.get("refreshToken") or item.get("refresh") or "")
         org = _clean_text(item.get("office_identity") or item.get("officeIdentity") or "", 64)
         if org == "personal":
@@ -636,7 +704,7 @@ def _normalize_platform_entry(pid: str, item: dict) -> dict:
         }
 
     if pid in ("qoder_cn", "qoder_global"):
-        access = _strip_bearer(item.get("access_token") or item.get("accessToken") or item.get("token") or "")
+        access = _strip_bearer(item.get("access_token") or item.get("accessToken") or item.get("access") or item.get("token") or "")
         refresh = _strip_bearer(item.get("refresh_token") or item.get("refreshToken") or item.get("refresh") or "")
         uid = _clean_text(item.get("uid") or item.get("user_id") or item.get("userId") or "", 64)
         if not access:
@@ -662,13 +730,22 @@ def _normalize_platform_entry(pid: str, item: dict) -> dict:
         }
 
     if pid == "minimax":
-        access = _strip_bearer(item.get("access_token") or item.get("accessToken") or "")
-        refresh = _strip_bearer(item.get("refresh_token") or item.get("refreshToken") or "")
-        site = str(item.get("site") or item.get("region") or "cn").strip().lower()
-        site = "global" if site in ("global", "intl", "en", "io") else "cn"
-        exp_ms = item.get("expires_at_ms") or item.get("expiresAtMs") or 0
+        access = _strip_bearer(item.get("access_token") or item.get("accessToken") or item.get("access") or "")
+        refresh = _strip_bearer(item.get("refresh_token") or item.get("refreshToken") or item.get("refresh") or "")
+        raw_provider = str(item.get("provider") or "").strip().lower()
+        raw_domain = str(item.get("domain") or "").strip().lower()
+        raw_site = str(item.get("site") or item.get("region") or item.get("edition") or "").strip().lower()
+        if not raw_site:
+            if "global" in raw_provider or "minimax.io" in raw_domain:
+                raw_site = "global"
+            else:
+                raw_site = "cn"
+        site = "global" if raw_site in ("global", "intl", "en", "io") else "cn"
+        exp_ms = item.get("expires_at_ms") or item.get("expiresAtMs") or item.get("expiresAt") or item.get("expires") or 0
         try:
             exp_ms = int(float(exp_ms))
+            if 0 < exp_ms < 10_000_000_000:
+                exp_ms *= 1000
         except (TypeError, ValueError):
             exp_ms = 0
         gen = item.get("generation") or 1
@@ -676,7 +753,7 @@ def _normalize_platform_entry(pid: str, item: dict) -> dict:
             gen = max(1, int(gen))
         except (TypeError, ValueError):
             gen = 1
-        real_uid = _clean_text(item.get("real_user_id") or item.get("uid") or "", 64)
+        real_uid = _clean_text(item.get("real_user_id") or item.get("userId") or item.get("uid") or "", 64)
         record_key = _clean_text(item.get("record_key") or "", 180)
         if not access and not refresh:
             raise ValueError("缺少 MiniMax 访问令牌或刷新令牌（auth.json 内未找到 records 凭据）")
@@ -705,10 +782,10 @@ def _normalize_platform_entry(pid: str, item: dict) -> dict:
         }
 
     if pid == "trae":
-        rt = _clean_text(item.get("refreshToken") or item.get("refresh_token") or "", 1024)
-        at = _clean_text(item.get("accessToken") or item.get("access_token") or "", 2048)
+        rt = _clean_text(item.get("refreshToken") or item.get("refresh_token") or item.get("refresh") or "", 1024)
+        at = _clean_text(item.get("accessToken") or item.get("access_token") or item.get("access") or "", 2048)
         icube = _clean_text(item.get("icubeAuth") or item.get("icube_auth") or "", 4096)
-        uid = _clean_text(item.get("uid") or "", 64)
+        uid = _clean_text(item.get("uid") or item.get("userId") or item.get("user_id") or "", 64)
         device_id = _clean_text(item.get("deviceId") or item.get("device_id") or "", 64)
         real_device_id = _clean_text(item.get("realDeviceId") or item.get("real_device_id") or "", 64)
         machine_id = _clean_text(item.get("machineId") or item.get("machine_id") or "", 128)
@@ -823,15 +900,22 @@ def parse_platform_import_payload(
                     obj.setdefault("record_key", str(rec_k))
                     obj.setdefault("site", site_guess)
                     raw_objs.append(obj)
-            # 本面板完整备份 JSON 或 TRAE_CONFIG / 通用包装对象
+            # 本面板完整备份 JSON 或 Agent2API 批量导入 JSON（version=2 + accounts 扁平数组）
             elif isinstance(parsed_json.get("accounts"), list):
-                detected_format = "完整备份 JSON / 账号列表"
+                is_a2a = parsed_json.get("version") == 2 or any(
+                    isinstance(e, dict) and e.get("provider") and not isinstance(e.get("credentials"), dict)
+                    for e in parsed_json["accounts"]
+                )
+                detected_format = "Agent2API 批量导入 JSON" if is_a2a else "完整备份 JSON / 账号列表"
                 for entry in parsed_json["accounts"]:
                     if isinstance(entry, dict):
-                        flat = dict(entry.get("credentials") or {})
-                        for k in ("account_id", "remark", "note", "name", "enabled", "site", "uid"):
-                            if k in entry and k not in flat:
-                                flat[k] = entry[k]
+                        if isinstance(entry.get("credentials"), dict):
+                            flat = dict(entry["credentials"])
+                            for k in ("account_id", "remark", "note", "name", "enabled", "site", "uid", "provider"):
+                                if k in entry and k not in flat:
+                                    flat[k] = entry[k]
+                        else:
+                            flat = dict(entry)
                         raw_objs.append(flat)
             elif pid in ("qoder_cn", "qoder_global") and any(
                 isinstance(v, dict) and (v.get("access") or v.get("access_token"))
@@ -1161,6 +1245,36 @@ def export_platform_credentials(pid: str, vault: dict, fmt: str, scope: str = "a
                 }
                 arr.append(obj)
             content = json.dumps(arr[0] if len(arr) == 1 else arr, ensure_ascii=False, indent=2) + "\n"
+        elif fmt == "agent2api":
+            a2a_accounts = []
+            for aid, ent, pub in selected:
+                c = ent.get("credentials") or {}
+                at_tok = c.get("access_token", "")
+                rt_tok = c.get("refresh_token", "")
+                at_info = _jwt_exp_info(at_tok) if at_tok else {}
+                rt_info = _jwt_exp_info(rt_tok) if rt_tok else {}
+                uid_val = str(c.get("user_sub") or "").strip() or aid
+                a2a_accounts.append({
+                    "id": f"raccoon-{uid_val}",
+                    "provider": "raccoon",
+                    "edition": "cn",
+                    "uid": uid_val,
+                    "userId": uid_val,
+                    "name": pub["display_name"],
+                    "accessToken": at_tok,
+                    "refreshToken": rt_tok,
+                    "expiresAt": int(at_info["exp_ts"]) * 1000 if at_info.get("exp_ts") else None,
+                    "refreshExpiresAt": int(rt_info["exp_ts"]) * 1000 if rt_info.get("exp_ts") else None,
+                    "officeIdentity": c.get("office_identity", "") or "",
+                    "enabled": bool(ent.get("enabled", True)),
+                    "proxy": None,
+                })
+            payload = {
+                "version": 2,
+                "exportedAt": int(datetime.datetime.now(TZ_SHANGHAI).timestamp() * 1000),
+                "accounts": a2a_accounts,
+            }
+            content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         elif fmt == "magpie":
             arr = []
             for aid, ent, pub in selected:
@@ -1177,20 +1291,80 @@ def export_platform_credentials(pid: str, vault: dict, fmt: str, scope: str = "a
         else:
             raise ValueError(f"不支持的格式：{fmt}")
     elif pid in ("qoder_cn", "qoder_global"):
-        rows = []
-        for aid, ent, pub in selected:
-            c = ent.get("credentials") or {}
-            parts = [pub["display_name"].replace("|", " "), c.get("access_token", ""), c.get("refresh_token", "")]
-            if pid == "qoder_global" and c.get("uid"):
-                parts.append(c.get("uid", ""))
-            rows.append("|".join(parts))
-        if fmt == "lines":
-            content = "\n".join(rows) + "\n"
-        elif fmt == "env":
-            var_name = "QODER_GLOBAL_TOKENS" if pid == "qoder_global" else "QODER_TOKENS"
-            content = f"{var_name}=" + "&".join(rows) + "\n"
+        is_global = pid == "qoder_global"
+        if fmt == "agent2api":
+            a2a_provider = "qoder-intl" if is_global else "qoder"
+            a2a_edition = "intl" if is_global else "cn"
+            a2a_accounts = []
+            for aid, ent, pub in selected:
+                c = ent.get("credentials") or {}
+                at_tok = c.get("access_token", "")
+                rt_tok = c.get("refresh_token", "")
+                at_info = _jwt_exp_info(at_tok) if at_tok else {}
+                rt_info = _jwt_exp_info(rt_tok) if rt_tok else {}
+                uid_val = str(c.get("uid") or "").strip() or aid
+                a2a_accounts.append({
+                    "id": f"{a2a_provider}-{uid_val}",
+                    "provider": a2a_provider,
+                    "edition": a2a_edition,
+                    "uid": uid_val,
+                    "userId": uid_val,
+                    "name": pub["display_name"],
+                    "accessToken": at_tok,
+                    "refreshToken": rt_tok,
+                    "expiresAt": int(at_info["exp_ts"]) * 1000 if at_info.get("exp_ts") else None,
+                    "refreshExpiresAt": int(rt_info["exp_ts"]) * 1000 if rt_info.get("exp_ts") else None,
+                    "enabled": bool(ent.get("enabled", True)),
+                    "proxy": None,
+                })
+            payload = {
+                "version": 2,
+                "exportedAt": int(datetime.datetime.now(TZ_SHANGHAI).timestamp() * 1000),
+                "accounts": a2a_accounts,
+            }
+            content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        elif fmt == "magpie":
+            mp_provider = "qoder" if is_global else "qoder-cn"
+            mp_domain = "qoder.com" if is_global else "qoder.com.cn"
+            entries = []
+            for aid, ent, pub in selected:
+                c = ent.get("credentials") or {}
+                at_tok = c.get("access_token", "")
+                rt_tok = c.get("refresh_token", "")
+                at_info = _jwt_exp_info(at_tok) if at_tok else {}
+                rt_info = _jwt_exp_info(rt_tok) if rt_tok else {}
+                uid_val = str(c.get("uid") or "").strip()
+                item = {
+                    "type": "oauth",
+                    "provider": mp_provider,
+                    "domain": mp_domain,
+                    "access": at_tok,
+                    "refresh": rt_tok,
+                    "expires": int(at_info["exp_ts"]) * 1000 if at_info.get("exp_ts") else 0,
+                    "refreshExpiresAt": int(rt_info["exp_ts"]) * 1000 if rt_info.get("exp_ts") else 0,
+                    "tokenType": "Bearer",
+                    "accountId": pub["display_name"],
+                    "nickname": pub["display_name"],
+                }
+                if uid_val:
+                    item["uid"] = uid_val
+                entries.append(item)
+            content = json.dumps(entries, ensure_ascii=False, indent=2) + "\n"
         else:
-            raise ValueError(f"不支持的格式：{fmt}")
+            rows = []
+            for aid, ent, pub in selected:
+                c = ent.get("credentials") or {}
+                parts = [pub["display_name"].replace("|", " "), c.get("access_token", ""), c.get("refresh_token", "")]
+                if is_global and c.get("uid"):
+                    parts.append(c.get("uid", ""))
+                rows.append("|".join(parts))
+            if fmt == "lines":
+                content = "\n".join(rows) + "\n"
+            elif fmt == "env":
+                var_name = "QODER_GLOBAL_TOKENS" if is_global else "QODER_TOKENS"
+                content = f"{var_name}=" + "&".join(rows) + "\n"
+            else:
+                raise ValueError(f"不支持的格式：{fmt}")
     elif pid == "minimax":
         if fmt == "auth_json":
             arr = []
@@ -1216,6 +1390,59 @@ def export_platform_credentials(pid: str, vault: dict, fmt: str, scope: str = "a
                     },
                 })
             content = json.dumps(arr[0] if len(arr) == 1 else arr, ensure_ascii=False, indent=2) + "\n"
+        elif fmt == "agent2api":
+            a2a_accounts = []
+            for aid, ent, pub in selected:
+                c = ent.get("credentials") or {}
+                site = "global" if str(c.get("site") or ent.get("site") or "cn").strip().lower() == "global" else "cn"
+                a2a_provider = "minimax-code-global" if site == "global" else "minimax-code"
+                uid_val = str(c.get("real_user_id") or "").strip() or aid
+                exp_ms = int(float(c.get("expires_at_ms") or 0))
+                a2a_accounts.append({
+                    "id": f"{a2a_provider}-{uid_val}",
+                    "provider": a2a_provider,
+                    "edition": site,
+                    "site": site,
+                    "uid": uid_val,
+                    "userId": uid_val,
+                    "name": pub["display_name"],
+                    "accessToken": c.get("access_token", ""),
+                    "refreshToken": c.get("refresh_token", ""),
+                    "expiresAt": exp_ms if exp_ms > 0 else None,
+                    "enabled": bool(ent.get("enabled", True)),
+                    "proxy": None,
+                })
+            payload = {
+                "version": 2,
+                "exportedAt": int(datetime.datetime.now(TZ_SHANGHAI).timestamp() * 1000),
+                "accounts": a2a_accounts,
+            }
+            content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        elif fmt == "magpie":
+            entries = []
+            for aid, ent, pub in selected:
+                c = ent.get("credentials") or {}
+                site = "global" if str(c.get("site") or ent.get("site") or "cn").strip().lower() == "global" else "cn"
+                mp_provider = "minimax-code-global" if site == "global" else "minimax-code"
+                mp_domain = "agent.minimax.io" if site == "global" else "agent.minimax.cn"
+                uid_val = str(c.get("real_user_id") or "").strip()
+                exp_ms = int(float(c.get("expires_at_ms") or 0))
+                item = {
+                    "type": "oauth",
+                    "provider": mp_provider,
+                    "site": site,
+                    "domain": mp_domain,
+                    "access": c.get("access_token", ""),
+                    "refresh": c.get("refresh_token", ""),
+                    "expires": exp_ms,
+                    "tokenType": "Bearer",
+                    "accountId": pub["display_name"],
+                    "nickname": pub["display_name"],
+                }
+                if uid_val:
+                    item["uid"] = uid_val
+                entries.append(item)
+            content = json.dumps(entries, ensure_ascii=False, indent=2) + "\n"
         elif fmt == "lines":
             rows = []
             for _, ent, pub in selected:
@@ -1230,41 +1457,124 @@ def export_platform_credentials(pid: str, vault: dict, fmt: str, scope: str = "a
         else:
             raise ValueError(f"不支持的格式：{fmt}")
     elif pid == "trae":
-        arr = []
-        for aid, ent, pub in selected:
-            c = ent.get("credentials") or {}
-            item = {"name": pub["display_name"]}
-            for k in (
-                "refreshToken",
-                "accessToken",
-                "icubeAuth",
-                "uid",
-                "deviceId",
-                "realDeviceId",
-                "machineId",
-                "deviceKeyPem",
-                "devicePubPem",
-            ):
-                if c.get(k):
-                    item[k] = c[k]
-            arr.append(item)
-        if fmt == "trae_accounts":
-            content = json.dumps(arr, ensure_ascii=False, indent=2) + "\n"
-        elif fmt == "env":
-            content = "TRAE_ACCOUNTS=" + json.dumps(arr, ensure_ascii=False, separators=(",", ":")) + "\n"
+        if fmt == "agent2api":
+            a2a_accounts = []
+            for aid, ent, pub in selected:
+                c = ent.get("credentials") or {}
+                at_tok = c.get("accessToken", "")
+                rt_tok = c.get("refreshToken", "")
+                at_info = _jwt_exp_info(at_tok) if at_tok else {}
+                uid_val = str(c.get("uid") or "").strip() or aid
+                rec = {
+                    "id": f"trae-{uid_val}",
+                    "provider": "trae",
+                    "edition": "cn",
+                    "uid": uid_val,
+                    "userId": uid_val,
+                    "name": pub["display_name"],
+                    "accessToken": at_tok,
+                    "refreshToken": rt_tok,
+                    "expiresAt": int(at_info["exp_ts"]) * 1000 if at_info.get("exp_ts") else None,
+                    "enabled": bool(ent.get("enabled", True)),
+                    "proxy": None,
+                }
+                for opt_k in ("icubeAuth", "deviceId", "realDeviceId", "machineId", "deviceKeyPem", "devicePubPem"):
+                    if c.get(opt_k):
+                        rec[opt_k] = c[opt_k]
+                a2a_accounts.append(rec)
+            payload = {
+                "version": 2,
+                "exportedAt": int(datetime.datetime.now(TZ_SHANGHAI).timestamp() * 1000),
+                "accounts": a2a_accounts,
+            }
+            content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        elif fmt == "magpie":
+            entries = []
+            for aid, ent, pub in selected:
+                c = ent.get("credentials") or {}
+                at_tok = c.get("accessToken", "")
+                rt_tok = c.get("refreshToken", "")
+                at_info = _jwt_exp_info(at_tok) if at_tok else {}
+                uid_val = str(c.get("uid") or "").strip()
+                item = {
+                    "type": "oauth",
+                    "provider": "trae-cn",
+                    "domain": "trae.cn",
+                    "access": at_tok,
+                    "refresh": rt_tok,
+                    "expires": int(at_info["exp_ts"]) * 1000 if at_info.get("exp_ts") else 0,
+                    "tokenType": "Bearer",
+                    "accountId": pub["display_name"],
+                    "nickname": pub["display_name"],
+                }
+                if uid_val:
+                    item["uid"] = uid_val
+                for opt_k in ("deviceId", "realDeviceId", "machineId", "deviceKeyPem", "devicePubPem", "icubeAuth"):
+                    if c.get(opt_k):
+                        item[opt_k] = c[opt_k]
+                entries.append(item)
+            content = json.dumps(entries, ensure_ascii=False, indent=2) + "\n"
         else:
-            raise ValueError(f"不支持的格式：{fmt}")
+            arr = []
+            for aid, ent, pub in selected:
+                c = ent.get("credentials") or {}
+                item = {"name": pub["display_name"]}
+                for k in (
+                    "refreshToken",
+                    "accessToken",
+                    "icubeAuth",
+                    "uid",
+                    "deviceId",
+                    "realDeviceId",
+                    "machineId",
+                    "deviceKeyPem",
+                    "devicePubPem",
+                ):
+                    if c.get(k):
+                        item[k] = c[k]
+                arr.append(item)
+            if fmt == "trae_accounts":
+                content = json.dumps(arr, ensure_ascii=False, indent=2) + "\n"
+            elif fmt == "env":
+                content = "TRAE_ACCOUNTS=" + json.dumps(arr, ensure_ascii=False, separators=(",", ":")) + "\n"
+            else:
+                raise ValueError(f"不支持的格式：{fmt}")
     elif pid == "doubaowork":
-        rows = []
-        for _, ent, pub in selected:
-            c = ent.get("credentials") or {}
-            rows.append(f"{pub['display_name'].replace('|', ' ')}|{c.get('cookie', '')}")
-        if fmt == "lines":
-            content = "\n".join(rows) + "\n"
-        elif fmt == "env":
-            content = "DOUBAOWORK_COOKIES=" + json.dumps("\n".join(rows), ensure_ascii=False) + "\n"
+        if fmt == "agent2api":
+            a2a_accounts = []
+            for aid, ent, pub in selected:
+                c = ent.get("credentials") or {}
+                rec = {
+                    "id": f"doubaowork-{aid}",
+                    "provider": "doubaowork",
+                    "edition": "cn",
+                    "name": pub["display_name"],
+                    "cookie": c.get("cookie", ""),
+                    "enabled": bool(ent.get("enabled", True)),
+                    "proxy": None,
+                }
+                if c.get("device_id"):
+                    rec["deviceId"] = c["device_id"]
+                if c.get("web_id"):
+                    rec["webId"] = c["web_id"]
+                a2a_accounts.append(rec)
+            payload = {
+                "version": 2,
+                "exportedAt": int(datetime.datetime.now(TZ_SHANGHAI).timestamp() * 1000),
+                "accounts": a2a_accounts,
+            }
+            content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         else:
-            raise ValueError(f"不支持的格式：{fmt}")
+            rows = []
+            for _, ent, pub in selected:
+                c = ent.get("credentials") or {}
+                rows.append(f"{pub['display_name'].replace('|', ' ')}|{c.get('cookie', '')}")
+            if fmt == "lines":
+                content = "\n".join(rows) + "\n"
+            elif fmt == "env":
+                content = "DOUBAOWORK_COOKIES=" + json.dumps("\n".join(rows), ensure_ascii=False) + "\n"
+            else:
+                raise ValueError(f"不支持的格式：{fmt}")
     else:
         raise ValueError(f"不支持的导出组合：{pid}/{fmt}")
 

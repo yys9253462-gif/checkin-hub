@@ -4642,6 +4642,195 @@ def test_install_script_preserve_newer_engines_guard(tmp_path):
     assert "REPO_NEWER" in (new_e / "workbuddy_daily.py").read_text(encoding="utf-8")
 
 
+def test_generic_platforms_agent2api_and_magpie_export_roundtrip(tmp_path):
+    """核验 6 个扩展平台的 Agent2API 与 Magpie 专用导出协议防串区精准性，及全部格式双向无损回导。"""
+    from panel.platforms import (
+        PLATFORM_EXPORT_FORMATS,
+        export_platform_credentials,
+        parse_platform_import_payload,
+    )
+
+    store = PanelStore(str(tmp_path / "data"))
+    pm = store.platforms
+
+    # 1) 商汤小浣熊：Agent2API 批量导入（provider=raccoon）导出与无损回导
+    rc_at = make_fake_jwt(typ="Bearer", user="rc-user-1", sub="rc-sub-001", exp_offset_days=25)
+    rc_rt = make_fake_jwt(typ="Offline", user="rc-user-1", sub="rc-sub-001", exp_offset_days=30)
+    pm.upsert_account(
+        "raccoon",
+        {
+            "account_id": "rc_001",
+            "label": "小浣熊主力",
+            "remark": "小浣熊主力",
+            "credentials": {
+                "access_token": rc_at,
+                "refresh_token": rc_rt,
+                "office_identity": "org_team_99",
+                "user_sub": "rc-sub-001",
+            },
+        },
+    )
+    rc_a2a = export_platform_credentials("raccoon", pm.load_vault("raccoon"), "agent2api")
+    rc_doc = json.loads(rc_a2a["content"])
+    assert rc_doc["version"] == 2 and len(rc_doc["accounts"]) == 1
+    assert rc_doc["accounts"][0]["provider"] == "raccoon"
+    assert rc_doc["accounts"][0]["accessToken"] == rc_at
+    assert rc_doc["accounts"][0]["officeIdentity"] == "org_team_99"
+    rc_back = parse_platform_import_payload("raccoon", rc_a2a["content"])
+    assert not rc_back["errors"] and len(rc_back["items"]) == 1
+    assert rc_back["items"][0]["credentials"]["access_token"] == rc_at
+    assert rc_back["items"][0]["credentials"]["office_identity"] == "org_team_99"
+
+    # 2) Qoder 国内与国际：Agent2API + Magpie 双格式导出防串区与无损回导
+    for pid, a2a_prov, a2a_ed, mp_prov, mp_dom in (
+        ("qoder_cn", "qoder", "cn", "qoder-cn", "qoder.com.cn"),
+        ("qoder_global", "qoder-intl", "intl", "qoder", "qoder.com"),
+    ):
+        pm.upsert_account(
+            pid,
+            {
+                "account_id": f"{pid}_001",
+                "label": f"{pid}测试号",
+                "remark": f"{pid}测试号",
+                "credentials": {
+                    "access_token": f"dt-FAKE-{pid}-AT",
+                    "refresh_token": f"drt-FAKE-{pid}-RT",
+                    "uid": f"uid-{pid}-88",
+                },
+            },
+        )
+        vault = pm.load_vault(pid)
+        exp_a2a = export_platform_credentials(pid, vault, "agent2api")
+        doc_a2a = json.loads(exp_a2a["content"])
+        assert doc_a2a["version"] == 2 and doc_a2a["accounts"][0]["provider"] == a2a_prov
+        assert doc_a2a["accounts"][0]["edition"] == a2a_ed
+        assert doc_a2a["accounts"][0]["userId"] == f"uid-{pid}-88"
+        back_a2a = parse_platform_import_payload(pid, exp_a2a["content"])
+        assert not back_a2a["errors"] and back_a2a["items"][0]["credentials"]["access_token"] == f"dt-FAKE-{pid}-AT"
+        assert back_a2a["items"][0]["credentials"]["uid"] == f"uid-{pid}-88"
+
+        exp_mp = export_platform_credentials(pid, vault, "magpie")
+        arr_mp = json.loads(exp_mp["content"])
+        assert isinstance(arr_mp, list) and arr_mp[0]["type"] == "oauth"
+        assert arr_mp[0]["provider"] == mp_prov and arr_mp[0]["domain"] == mp_dom
+        assert arr_mp[0]["access"] == f"dt-FAKE-{pid}-AT" and arr_mp[0]["refresh"] == f"drt-FAKE-{pid}-RT"
+        back_mp = parse_platform_import_payload(pid, exp_mp["content"])
+        assert not back_mp["errors"] and back_mp["items"][0]["credentials"]["refresh_token"] == f"drt-FAKE-{pid}-RT"
+
+    # 3) MiniMax 编程版：国内站 + 国际站混排自动区分 provider/domain 且双向无损回导
+    pm.upsert_account(
+        "minimax",
+        {
+            "account_id": "mm_cn_01",
+            "label": "MiniMax国内",
+            "remark": "MiniMax国内",
+            "site": "cn",
+            "credentials": {
+                "access_token": "mmoat_FAKE_CN_001",
+                "refresh_token": "rt_FAKE_CN_001",
+                "expires_at_ms": 1800000000000,
+                "site": "cn",
+                "real_user_id": "mm-u-cn",
+            },
+        },
+    )
+    pm.upsert_account(
+        "minimax",
+        {
+            "account_id": "mm_gl_02",
+            "label": "MiniMax国际",
+            "remark": "MiniMax国际",
+            "site": "global",
+            "credentials": {
+                "access_token": "mmoat_FAKE_GL_002",
+                "refresh_token": "rt_FAKE_GL_002",
+                "expires_at_ms": 1800000005000,
+                "site": "global",
+                "real_user_id": "mm-u-gl",
+            },
+        },
+    )
+    mm_vault = pm.load_vault("minimax")
+    mm_a2a = export_platform_credentials("minimax", mm_vault, "agent2api")
+    mm_a2a_doc = json.loads(mm_a2a["content"])
+    assert mm_a2a_doc["version"] == 2 and len(mm_a2a_doc["accounts"]) == 2
+    prov_by_tok = {x["accessToken"]: x["provider"] for x in mm_a2a_doc["accounts"]}
+    assert prov_by_tok["mmoat_FAKE_CN_001"] == "minimax-code"
+    assert prov_by_tok["mmoat_FAKE_GL_002"] == "minimax-code-global"
+    mm_back_a2a = parse_platform_import_payload("minimax", mm_a2a["content"])
+    assert not mm_back_a2a["errors"] and len(mm_back_a2a["items"]) == 2
+    sites_back = {x["credentials"]["access_token"]: x["site"] for x in mm_back_a2a["items"]}
+    assert sites_back == {"mmoat_FAKE_CN_001": "cn", "mmoat_FAKE_GL_002": "global"}
+
+    mm_mp = export_platform_credentials("minimax", mm_vault, "magpie")
+    mm_mp_arr = json.loads(mm_mp["content"])
+    assert len(mm_mp_arr) == 2
+    dom_by_tok = {x["access"]: (x["provider"], x["domain"]) for x in mm_mp_arr}
+    assert dom_by_tok["mmoat_FAKE_CN_001"] == ("minimax-code", "agent.minimax.cn")
+    assert dom_by_tok["mmoat_FAKE_GL_002"] == ("minimax-code-global", "agent.minimax.io")
+    mm_back_mp = parse_platform_import_payload("minimax", mm_mp["content"])
+    assert not mm_back_mp["errors"] and len(mm_back_mp["items"]) == 2
+    sites_mp_back = {x["credentials"]["access_token"]: x["site"] for x in mm_back_mp["items"]}
+    assert sites_mp_back == {"mmoat_FAKE_CN_001": "cn", "mmoat_FAKE_GL_002": "global"}
+
+    # 4) Trae：Agent2API + Magpie 双格式完整保留设备证明密钥并无损回导
+    fake_pem = "-----BEGIN TEST FAKE KEY-----\nFAKE-TEST-ONLY-0000\n-----END TEST FAKE KEY-----"
+    pm.upsert_account(
+        "trae",
+        {
+            "account_id": "tr_01",
+            "label": "Trae主力",
+            "remark": "Trae主力",
+            "credentials": {
+                "accessToken": make_fake_jwt(typ="Bearer", user="tr1", sub="tr-sub-1", exp_offset_days=10),
+                "refreshToken": "tr-FAKE-RT-001",
+                "uid": "tr-uid-1",
+                "deviceId": "1234567890",
+                "machineId": "mach-fake-01",
+                "deviceKeyPem": fake_pem,
+            },
+        },
+    )
+    tr_vault = pm.load_vault("trae")
+    tr_a2a = export_platform_credentials("trae", tr_vault, "agent2api")
+    tr_a2a_doc = json.loads(tr_a2a["content"])
+    assert tr_a2a_doc["accounts"][0]["provider"] == "trae"
+    assert tr_a2a_doc["accounts"][0]["deviceKeyPem"] == fake_pem
+    tr_back_a2a = parse_platform_import_payload("trae", tr_a2a["content"])
+    assert not tr_back_a2a["errors"] and tr_back_a2a["items"][0]["credentials"]["deviceKeyPem"] == fake_pem
+
+    tr_mp = export_platform_credentials("trae", tr_vault, "magpie")
+    tr_mp_arr = json.loads(tr_mp["content"])
+    assert tr_mp_arr[0]["provider"] == "trae-cn" and tr_mp_arr[0]["domain"] == "trae.cn"
+    assert tr_mp_arr[0]["deviceKeyPem"] == fake_pem
+    tr_back_mp = parse_platform_import_payload("trae", tr_mp["content"])
+    assert not tr_back_mp["errors"] and tr_back_mp["items"][0]["credentials"]["refreshToken"] == "tr-FAKE-RT-001"
+
+    # 5) 豆包工作：Agent2API 批量导出与无损回导，且诚实不提供 Magpie 假选项
+    assert "agent2api" in PLATFORM_EXPORT_FORMATS["doubaowork"]
+    assert "magpie" not in PLATFORM_EXPORT_FORMATS["doubaowork"]
+    pm.upsert_account(
+        "doubaowork",
+        {
+            "account_id": "db_01",
+            "label": "豆包主号",
+            "remark": "豆包主号",
+            "credentials": {
+                "cookie": "sessionid=FAKE-DB-SID-001; sessionid_ss=FAKE-DB-SID-001",
+                "device_id": "db-dev-01",
+                "web_id": "db-web-01",
+            },
+        },
+    )
+    db_a2a = export_platform_credentials("doubaowork", pm.load_vault("doubaowork"), "agent2api")
+    db_doc = json.loads(db_a2a["content"])
+    assert db_doc["version"] == 2 and db_doc["accounts"][0]["provider"] == "doubaowork"
+    assert "sessionid=FAKE-DB-SID-001" in db_doc["accounts"][0]["cookie"]
+    db_back = parse_platform_import_payload("doubaowork", db_a2a["content"])
+    assert not db_back["errors"] and "sessionid=FAKE-DB-SID-001" in db_back["items"][0]["credentials"]["cookie"]
+
+
+
 
 
 

@@ -4604,7 +4604,7 @@ textarea {
 }
 
 .modal-card-export .export-sample-code {
-  max-height: 74px;
+  max-height: 148px;
 }
 
 .modal-card-export .export-checks {
@@ -4888,8 +4888,9 @@ textarea {
   line-height: 1.5;
   color: var(--text-secondary);
   white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 92px;
+  overflow-wrap: break-word;
+  word-break: normal;
+  max-height: 148px;
   overflow-y: auto;
 }
 
