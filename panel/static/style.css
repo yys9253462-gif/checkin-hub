@@ -1192,11 +1192,11 @@ h1, h2, h3, p {
   background: var(--surface-1);
   border: 1px solid var(--hairline);
   border-radius: var(--r-md);
-  padding: 18px 18px 16px;
+  padding: 14px 16px 13px;
   box-shadow: var(--shadow-card), var(--specular);
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 7px;
   transition: border-color 160ms ease-out, transform 180ms var(--ease-quint), box-shadow 180ms var(--ease-quint);
 }
 
@@ -1243,10 +1243,13 @@ h1, h2, h3, p {
 .stat-value {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 27px;
+  font-size: clamp(19px, 1.65vw, 26px);
   font-weight: 700;
   letter-spacing: -0.03em;
-  line-height: 1.15;
+  line-height: 1.18;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .stat-sub {
@@ -1611,9 +1614,9 @@ h1, h2, h3, p {
 
 .trend-bar-track {
   width: 100%;
-  max-width: 34px;
-  height: 76px;
-  border-radius: 6px;
+  max-width: 30px;
+  height: 66px;
+  border-radius: 7px;
   background: var(--surface-2);
   border: 1px solid var(--hairline);
   padding: 2px;
@@ -1622,18 +1625,28 @@ h1, h2, h3, p {
   justify-content: flex-start;
   gap: 2px;
   overflow: hidden;
+  transition: opacity 150ms ease-out, border-color 150ms ease-out;
+}
+
+.trend-col:not(.has-data) .trend-bar-track {
+  opacity: 0.48;
+  border-style: dashed;
+}
+
+.trend-col:not(.has-data):hover .trend-bar-track {
+  opacity: 0.85;
 }
 
 .trend-seg {
   width: 100%;
-  border-radius: 3px;
-  min-height: 3px;
+  border-radius: 4px;
+  min-height: 4px;
   transition: height 0.35s var(--ease-quint);
 }
 
-.trend-seg-ok { background: var(--accent); }
-.trend-seg-warn { background: var(--amber); }
-.trend-seg-danger { background: var(--danger); }
+.trend-seg-ok { background: linear-gradient(180deg, #34d399, var(--accent)); }
+.trend-seg-warn { background: linear-gradient(180deg, #fbbf24, var(--amber)); }
+.trend-seg-danger { background: linear-gradient(180deg, #fb7185, var(--danger)); }
 .trend-seg-muted { background: var(--text-muted); opacity: 0.55; }
 
 .trend-empty-bar {
@@ -2213,25 +2226,40 @@ h1, h2, h3, p {
 /* ---------------- 账号资产卡片 ---------------- */
 .account-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 284px), 1fr));
   gap: 14px;
+  align-items: stretch;
   width: 100%;
   max-width: 100%;
   min-width: 0;
 }
 
 .account-card {
+  position: relative;
+  overflow: hidden;
   min-width: 0;
   max-width: 100%;
+  height: 100%;
   background: var(--surface-1);
   border: 1px solid var(--hairline);
   border-radius: var(--r-md);
-  padding: 18px;
+  padding: 15px 16px 14px;
   box-shadow: var(--shadow-card), var(--specular);
   display: flex;
   flex-direction: column;
-  gap: 13px;
-  transition: border-color 160ms ease-out, transform 180ms var(--ease-quint), box-shadow 180ms var(--ease-quint);
+  gap: 10px;
+  transition: border-color 180ms ease-out, transform 200ms var(--ease-quint), box-shadow 200ms var(--ease-quint);
+}
+
+.account-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2.5px;
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.72), rgba(45, 212, 191, 0.22) 70%, transparent);
+  opacity: 0.75;
+  pointer-events: none;
+  transition: opacity 180ms ease-out;
 }
 
 .account-card:hover {
@@ -2240,12 +2268,39 @@ h1, h2, h3, p {
   box-shadow: var(--shadow-card-hover), var(--specular);
 }
 
+.account-card:hover::before {
+  opacity: 1;
+}
+
 .account-card.is-expired {
   border-color: var(--danger-border);
 }
 
+.account-card.is-expired::before,
+.account-card.is-checkin-failed::before {
+  background: linear-gradient(90deg, var(--danger), rgba(244, 63, 94, 0.24) 75%, transparent);
+  opacity: 1;
+}
+
 .account-card.is-expiring {
   border-color: var(--amber-border);
+}
+
+.account-card.is-expiring::before,
+.account-card.is-checkin-warn::before {
+  background: linear-gradient(90deg, var(--amber), rgba(245, 158, 11, 0.22) 75%, transparent);
+  opacity: 0.95;
+}
+
+[data-theme="light"] .account-card {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.085);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px -6px rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="light"] .account-card:hover {
+  border-color: rgba(5, 150, 105, 0.36);
+  box-shadow: 0 12px 28px -10px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(5, 150, 105, 0.08);
 }
 
 .account-card.is-checkin-failed {
@@ -2747,15 +2802,20 @@ h1, h2, h3, p {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 14px;
-  background: var(--surface-2);
+  padding: 13px 14px;
+  background: linear-gradient(180deg, rgba(148, 163, 184, 0.055), var(--surface-2));
   border: 1px solid var(--hairline);
-  border-radius: var(--r-sm);
+  border-radius: 10px;
+}
+
+[data-theme="light"] .account-hero-credit {
+  background: linear-gradient(180deg, #f8fafc, #f3f6fa);
+  border-color: rgba(15, 23, 42, 0.075);
 }
 
 .account-hero-credit-top {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 12px;
   min-width: 0;
@@ -2768,6 +2828,7 @@ h1, h2, h3, p {
   padding-top: 9px;
   border-top: 1px dashed var(--hairline-strong);
   min-width: 0;
+  min-height: 76px;
 }
 
 .cep-main {
@@ -2879,27 +2940,30 @@ h1, h2, h3, p {
 .credit-val {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.03em;
+  font-size: 26px;
+  font-weight: 750;
+  letter-spacing: -0.035em;
+  line-height: 1.15;
   color: var(--text-primary);
 }
 
 .credit-unit {
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--text-muted);
-  margin-left: 4px;
+  margin-left: 5px;
 }
 
 .growth-chips {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 
 .g-chip {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   font-size: 11.5px;
   font-family: var(--font-mono);
@@ -2907,8 +2971,22 @@ h1, h2, h3, p {
   color: var(--text-secondary);
   background: var(--surface-2);
   border: 1px solid var(--hairline);
-  border-radius: 6px;
-  padding: 3px 8px;
+  border-radius: 7px;
+  padding: 4.5px 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-theme="light"] .g-chip {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.08);
+  color: #334155;
+}
+
+.account-hero-credit-top .g-chip {
+  padding: 3.5px 10px;
+  flex-shrink: 0;
 }
 
 .lifespan-block {
@@ -2919,9 +2997,9 @@ h1, h2, h3, p {
 
 .lifespan-row {
   display: grid;
-  grid-template-columns: 68px 1fr 68px;
+  grid-template-columns: 58px 1fr 62px;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   font-size: 11.5px;
 }
 
@@ -4301,7 +4379,11 @@ textarea {
 }
 
 .account-card.is-intl-card {
-  border-top: 2px solid rgba(56, 189, 248, 0.45);
+  border-top-color: rgba(56, 189, 248, 0.35);
+}
+
+.account-card.is-intl-card::before {
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.82), rgba(99, 102, 241, 0.22) 75%, transparent);
 }
 
 .account-avatar.is-intl-avatar {
@@ -7417,6 +7499,205 @@ textarea {
   box-shadow: var(--shadow-card), 0 0 0 1px rgba(13, 148, 136, 0.12);
 }
 
+/* 首屏置顶「账号资产与凭据寿命」核心容器与双层控制坞 */
+.overview-assets-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  padding: 16px 18px 18px;
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+
+.overview-assets-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--accent), #38bdf8 55%, transparent);
+  opacity: 0.78;
+  pointer-events: none;
+}
+
+[data-theme="light"] .overview-assets-panel {
+  background: linear-gradient(180deg, #ffffff 0%, #fcfdff 100%);
+  border-color: rgba(15, 23, 42, 0.085);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 12px 32px -16px rgba(15, 23, 42, 0.10);
+}
+
+.assets-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px 18px;
+  flex-wrap: wrap;
+}
+
+.assets-head-lead {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 420px;
+}
+
+.assets-title-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.assets-title-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  color: var(--accent-bright);
+  background: linear-gradient(145deg, rgba(16, 185, 129, 0.22), rgba(16, 185, 129, 0.07));
+  border: 1px solid var(--accent-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+[data-theme="light"] .assets-title-icon {
+  color: #059669;
+  background: linear-gradient(145deg, rgba(16, 185, 129, 0.14), rgba(5, 150, 105, 0.05));
+  border-color: rgba(5, 150, 105, 0.24);
+}
+
+.assets-title-copy {
+  min-width: 0;
+}
+
+.assets-title-copy h3 {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.assets-subtitle {
+  font-size: 12px;
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+.assets-metrics-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.assets-metrics-strip .credit-sum-chip,
+.assets-metrics-strip .credit-exp-sum-chip {
+  padding: 4px 11px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.assets-head-cta {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.btn-add-account-hero {
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 9px;
+  font-weight: 650;
+  box-shadow: 0 4px 14px -4px rgba(16, 185, 129, 0.45);
+}
+
+.btn-add-account-hero:hover {
+  box-shadow: 0 6px 18px -4px rgba(16, 185, 129, 0.55);
+}
+
+.assets-panel-dock {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  flex-wrap: wrap;
+  padding: 7px 9px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--hairline);
+}
+
+[data-theme="light"] .assets-panel-dock {
+  background: #f4f7fb;
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+.assets-platform-tabs {
+  background: transparent;
+  border: none;
+  padding: 0;
+  gap: 4px;
+}
+
+.assets-platform-tabs .seg-btn {
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 550;
+  border: 1px solid transparent;
+  transition: background 150ms ease-out, color 150ms ease-out, border-color 150ms ease-out, opacity 150ms ease-out;
+}
+
+.assets-platform-tabs .seg-btn.is-empty-tab:not(.active) {
+  opacity: 0.62;
+}
+
+.assets-platform-tabs .seg-btn.is-empty-tab:not(.active):hover {
+  opacity: 0.95;
+}
+
+.assets-platform-tabs .seg-btn.has-accounts:not(.active) .seg-cnt {
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  padding: 0 6px;
+  font-weight: 700;
+}
+
+.assets-platform-tabs .seg-btn.is-intl-seg.has-accounts:not(.active) .seg-cnt {
+  background: var(--sky-soft);
+  color: var(--sky);
+  border-color: var(--sky-border);
+}
+
+[data-theme="light"] .assets-platform-tabs .seg-btn.active {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.10);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.assets-filter-seg {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+[data-theme="light"] .assets-filter-seg {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.09);
+}
+
+/* 等高对齐微调：让单行与双行今日签到文案在同排卡片中视觉高度齐平 */
+.account-card .checkin-status-box.csb-ok,
+.account-card .checkin-status-box.csb-idle {
+  min-height: 68px;
+  justify-content: space-between;
+}
+
 /* 定时计划头部错峰按钮与总开关组 */
 .schedule-head-right {
   display: inline-flex;
@@ -7496,6 +7777,13 @@ textarea {
   .topbar-active-chips .active-run-chip { flex: 0 0 auto; }
   .logs-active-strip { padding: 8px 12px; gap: 8px; }
   .log-heartbeat-bar { padding: 8px 12px; gap: 6px; }
+  .overview-assets-panel { padding: 14px 14px 16px; gap: 12px; }
+  .assets-head-cta { width: 100%; }
+  .btn-add-account-hero { width: 100%; justify-content: center; }
+  .assets-panel-dock { padding: 6px; gap: 8px; }
+  .assets-filter-seg { width: 100%; margin-left: 0; justify-content: space-between; }
+  .assets-filter-seg .seg-btn { flex: 1; text-align: center; padding: 5px 6px; }
+  .growth-chips { gap: 5px; }
   .active-run-chip-main { max-width: 220px; padding: 4px 6px 4px 8px; font-size: 11.5px; }
   .logs-strip-stop-all { margin-left: 0; }
   .csb-head { flex-wrap: wrap; row-gap: 4px; }

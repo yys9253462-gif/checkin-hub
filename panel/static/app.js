@@ -418,7 +418,15 @@
       const validIds = new Set(list.map((a) => a.id));
       const selSet = getSelectedSetForEdition(pid);
       selSet.forEach((id) => { if (!validIds.has(id)) selSet.delete(id); });
-      if ($("ov-cnt-" + pid)) $("ov-cnt-" + pid).textContent = String(list.length);
+      const ovCntEl = $("ov-cnt-" + pid);
+      if (ovCntEl) {
+        ovCntEl.textContent = String(list.length);
+        const tabBtn = ovCntEl.closest("[data-ov-edition]");
+        if (tabBtn) {
+          tabBtn.classList.toggle("has-accounts", list.length > 0);
+          tabBtn.classList.toggle("is-empty-tab", list.length === 0);
+        }
+      }
       if ($("acc-tab-cnt-" + pid)) $("acc-tab-cnt-" + pid).textContent = String(list.length);
       if (state.overviewEdition === pid) {
         renderOverviewAccounts(list, pid);
@@ -787,8 +795,19 @@
     state.selectedIntlIds.forEach((id) => {
       if (!validIntlIds.has(id)) state.selectedIntlIds.delete(id);
     });
-    if ($("ov-cnt-cn")) $("ov-cnt-cn").textContent = String(cnAccounts.length);
-    if ($("ov-cnt-intl")) $("ov-cnt-intl").textContent = String(intlAccounts.length);
+    const setOvTabCount = (pid, cnt) => {
+      const n = Number(cnt) || 0;
+      const el = $("ov-cnt-" + pid);
+      if (!el) return;
+      el.textContent = String(n);
+      const tabBtn = el.closest("[data-ov-edition]");
+      if (tabBtn) {
+        tabBtn.classList.toggle("has-accounts", n > 0);
+        tabBtn.classList.toggle("is-empty-tab", n === 0);
+      }
+    };
+    setOvTabCount("cn", cnAccounts.length);
+    setOvTabCount("intl", intlAccounts.length);
     if ($("acc-tab-cnt-cn")) $("acc-tab-cnt-cn").textContent = String(cnAccounts.length);
     if ($("acc-tab-cnt-intl")) $("acc-tab-cnt-intl").textContent = String(intlAccounts.length);
 
@@ -796,7 +815,7 @@
       data.platforms.forEach((p) => {
         if (!isGenericPlatform(p.id)) return;
         const cnt = (p.stats && p.stats.total_accounts) || 0;
-        if ($("ov-cnt-" + p.id)) $("ov-cnt-" + p.id).textContent = String(cnt);
+        setOvTabCount(p.id, cnt);
         if ($("acc-tab-cnt-" + p.id)) $("acc-tab-cnt-" + p.id).textContent = String(cnt);
         if (p.options) state.platformOptions[p.id] = p.options;
         if (Array.isArray(p.export_formats)) state.platformExportFormats[p.id] = p.export_formats;

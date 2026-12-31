@@ -151,7 +151,7 @@
           <div class="ver-rows">
             <div class="ver-row">
               <span class="ver-lbl">面板</span>
-              <span id="sidebar-ver-panel-val" class="ver-num">v2.2.3</span>
+              <span id="sidebar-ver-panel-val" class="ver-num">v2.2.4</span>
               <span id="sidebar-ver-panel-tag" class="ver-pill is-muted">待检</span>
             </div>
             <div class="ver-row">
@@ -271,17 +271,55 @@
           </article>
         </div>
 
-        <!-- 多平台态势矩阵带 -->
-        <div class="card platform-strip-card">
-          <div class="platform-strip-head">
-            <div>
-              <h3>多平台托管态势</h3>
-              <p class="muted">点击任一平台卡片即可快速切换下方快捷指令与账号资产视图，各平台保险库物理隔离互不串区</p>
+        <!-- 账号资产与凭据寿命（首屏核心视图，置顶呈现） -->
+        <section class="card overview-assets-panel" aria-label="账号资产与凭据寿命">
+          <div class="assets-panel-head">
+            <div class="assets-head-lead">
+              <div class="assets-title-row">
+                <span class="assets-title-icon" aria-hidden="true">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>
+                </span>
+                <div class="assets-title-copy">
+                  <h3>账号资产与凭据寿命</h3>
+                  <p class="muted assets-subtitle">实时追踪积分余额、到期预警、令牌寿命与今日签到结果</p>
+                </div>
+              </div>
+              <div class="assets-metrics-strip">
+                <span id="overview-total-credits" class="credit-sum-chip hidden"></span>
+                <span id="overview-expiring-credits" class="credit-exp-sum-chip hidden"></span>
+                <span id="overview-checkin-summary" class="checkin-sum-bar hidden"></span>
+              </div>
             </div>
-            <span id="platform-strip-summary" class="micro-pill">8 个平台槽位就绪</span>
+            <div class="assets-head-cta">
+              <button id="btn-goto-add-account" type="button" class="btn btn-sm btn-primary btn-add-account-hero">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span id="btn-goto-add-account-text">短信登录 / 添加账号</span>
+              </button>
+            </div>
           </div>
-          <div id="overview-platform-strip" class="platform-strip-grid" role="tablist" aria-label="多平台快速切换矩阵"></div>
-        </div>
+
+          <div class="assets-panel-dock">
+            <div id="overview-edition-switch" class="seg-group edition-mini-seg platform-seg-wrap assets-platform-tabs" role="tablist" aria-label="总览账号平台切换">
+              <button type="button" class="seg-btn active" data-ov-edition="cn">WB 国内 <span id="ov-cnt-cn" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn is-intl-seg" data-ov-edition="intl">WB 国际 <span id="ov-cnt-intl" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn" data-ov-edition="raccoon">小浣熊 <span id="ov-cnt-raccoon" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn" data-ov-edition="qoder_cn">Qoder 国内 <span id="ov-cnt-qoder_cn" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn" data-ov-edition="qoder_global">Qoder 国际 <span id="ov-cnt-qoder_global" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn" data-ov-edition="minimax">MiniMax <span id="ov-cnt-minimax" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn" data-ov-edition="trae">Trae <span id="ov-cnt-trae" class="seg-cnt">0</span></button>
+              <button type="button" class="seg-btn" data-ov-edition="doubaowork">豆包工作 <span id="ov-cnt-doubaowork" class="seg-cnt">0</span></button>
+            </div>
+            <div id="overview-account-filters" class="seg-group assets-filter-seg" role="tablist" aria-label="总览账号筛选">
+              <button type="button" class="seg-btn active" data-ov-filter="all">全部</button>
+              <button type="button" class="seg-btn" data-ov-filter="checkin_failed">签到失败</button>
+              <button type="button" class="seg-btn" data-ov-filter="attention">预警与失效</button>
+              <button type="button" class="seg-btn" data-ov-filter="healthy">正常</button>
+              <button type="button" class="seg-btn" data-ov-filter="paused">已暂停</button>
+            </div>
+          </div>
+
+          <div id="overview-accounts-grid" class="account-grid"></div>
+        </section>
 
         <!-- 指令台 + 24 小时调度轨道 -->
         <div class="command-grid">
@@ -334,6 +372,18 @@
           </div>
         </div>
 
+        <!-- 多平台态势矩阵带 -->
+        <div class="card platform-strip-card">
+          <div class="platform-strip-head">
+            <div>
+              <h3>多平台托管态势</h3>
+              <p class="muted">点击任一平台卡片即可快速切换上方账号资产与快捷指令视图，各平台保险库物理隔离互不串区</p>
+            </div>
+            <span id="platform-strip-summary" class="micro-pill">8 个平台槽位就绪</span>
+          </div>
+          <div id="overview-platform-strip" class="platform-strip-grid" role="tablist" aria-label="多平台快速切换矩阵"></div>
+        </div>
+
         <!-- 近 7 天签到执行趋势 -->
         <div id="overview-trend-card" class="card trend-card">
           <div class="trend-head">
@@ -352,40 +402,6 @@
           </div>
           <div id="overview-trend-chart" class="trend-chart" role="img" aria-label="近 7 天签到执行趋势柱状图"></div>
         </div>
-
-        <!-- 账号资产网格 -->
-        <div class="section-header">
-          <div class="section-title-group">
-            <h3>账号资产与凭据寿命</h3>
-            <div id="overview-edition-switch" class="seg-group edition-mini-seg platform-seg-wrap" role="tablist" aria-label="总览账号平台切换">
-              <button type="button" class="seg-btn active" data-ov-edition="cn">WB 国内 <span id="ov-cnt-cn" class="seg-cnt">0</span></button>
-              <button type="button" class="seg-btn is-intl-seg" data-ov-edition="intl">WB 国际 <span id="ov-cnt-intl" class="seg-cnt">0</span></button>
-              <button type="button" class="seg-btn" data-ov-edition="raccoon">小浣熊 <span id="ov-cnt-raccoon" class="seg-cnt">0</span></button>
-              <button type="button" class="seg-btn" data-ov-edition="qoder_cn">Qoder 国内 <span id="ov-cnt-qoder_cn" class="seg-cnt">0</span></button>
-              <button type="button" class="seg-btn" data-ov-edition="qoder_global">Qoder 国际 <span id="ov-cnt-qoder_global" class="seg-cnt">0</span></button>
-              <button type="button" class="seg-btn" data-ov-edition="minimax">MiniMax <span id="ov-cnt-minimax" class="seg-cnt">0</span></button>
-              <button type="button" class="seg-btn" data-ov-edition="trae">Trae <span id="ov-cnt-trae" class="seg-cnt">0</span></button>
-              <button type="button" class="seg-btn" data-ov-edition="doubaowork">豆包工作 <span id="ov-cnt-doubaowork" class="seg-cnt">0</span></button>
-            </div>
-            <span id="overview-total-credits" class="credit-sum-chip hidden"></span>
-            <span id="overview-expiring-credits" class="credit-exp-sum-chip hidden"></span>
-            <span id="overview-checkin-summary" class="checkin-sum-bar hidden"></span>
-          </div>
-          <div class="btn-group">
-            <div id="overview-account-filters" class="seg-group" role="tablist" aria-label="总览账号筛选">
-              <button type="button" class="seg-btn active" data-ov-filter="all">全部</button>
-              <button type="button" class="seg-btn" data-ov-filter="checkin_failed">签到失败</button>
-              <button type="button" class="seg-btn" data-ov-filter="attention">预警与失效</button>
-              <button type="button" class="seg-btn" data-ov-filter="healthy">正常</button>
-              <button type="button" class="seg-btn" data-ov-filter="paused">已暂停</button>
-            </div>
-            <button id="btn-goto-add-account" type="button" class="btn btn-sm btn-primary">
-              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-              <span id="btn-goto-add-account-text">短信登录 / 添加账号</span>
-            </button>
-          </div>
-        </div>
-        <div id="overview-accounts-grid" class="account-grid"></div>
 
         <!-- 最近执行记录 -->
         <div class="card">
