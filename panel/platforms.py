@@ -31,6 +31,7 @@ from .storage import (
     _atomic_write_json,
     _parse_int_in_range,
     _validate_proxy_url,
+    account_needs_today_checkin_retry,
     apply_run_result_to_vault_entry,
     build_account_checkin_status,
     clean_points_number,
@@ -1730,9 +1731,10 @@ def export_platform_credentials(pid: str, vault: dict, fmt: str, scope: str = "a
 class PlatformVaultStore:
     """管理 6 个新增平台的物理隔离目录：data/platforms/<pid>/{vault.json, options.json, state/}。"""
 
-    def __init__(self, data_dir: Path, lock: threading.RLock):
+    def __init__(self, data_dir: Path, lock: threading.RLock, on_account_upserted=None):
         self.root_dir = Path(data_dir).resolve() / "platforms"
         self._lock = lock
+        self._on_account_upserted = on_account_upserted
 
     def platform_dir(self, pid: str) -> Path:
         if not is_generic_platform(pid):
@@ -1841,7 +1843,14 @@ class PlatformVaultStore:
         items.sort(key=lambda x: (health_order.get(x["health"], 9), x["display_name"], x["account_id"]))
         return items
 
-    def upsert_account(self, pid: str, normalized_item: dict, source: str = "import", explicit_enabled=None) -> dict:
+    def upsert_account(
+        self,
+        pid: str,
+        normalized_item: dict,
+        source: str = "import",
+        explicit_enabled=None,
+        auto_created_out: list = None,
+    ) -> dict:
         aid = str(normalized_item["account_id"]).strip()
         if not aid:
             raise ValueError("账号主键不能为空")
@@ -1907,6 +1916,10 @@ class PlatformVaultStore:
             }
             vault[aid] = entry
             self.save_vault(pid, vault)
+            if final_enabled and callable(self._on_account_upserted):
+                created_sch = self._on_account_upserted(pid, save=True)
+                if auto_created_out is not None and created_sch:
+                    auto_created_out.extend(created_sch)
             return build_public_platform_account(pid, aid, entry)
 
     def set_account_meta(self, pid: str, account_id: str, enabled=None, remark=None) -> dict:
@@ -1935,6 +1948,8 @@ class PlatformVaultStore:
             ent["updated_at"] = now_str()
             vault[account_id] = ent
             self.save_vault(pid, vault)
+            if ent.get("enabled", True) and callable(self._on_account_upserted):
+                self._on_account_upserted(pid, save=True)
             return build_public_platform_account(pid, account_id, ent)
 
     def delete_account(self, pid: str, account_id: str) -> bool:
@@ -1946,18 +1961,31 @@ class PlatformVaultStore:
             self.save_vault(pid, vault)
             return True
 
-    def select_accounts_for_run(self, pid: str, target_account: str = "") -> list:
-        """筛选待执行账号（包含凭据，仅传递给受控子进程使用）。"""
+    def select_accounts_for_run(
+        self,
+        pid: str,
+        target_account: str = "",
+        only_unsuccessful: bool = False,
+        exclude_keys=None,
+    ) -> list:
+        """筛选待执行账号（包含凭据，仅传递给受控子进程使用，支持一键补签与排除运行中账号）。"""
+        exclude_set = {str(k).strip() for k in (exclude_keys or []) if str(k).strip()}
         vault = self.load_vault(pid)
         selected = []
         if target_account:
             ent = vault.get(target_account)
-            if isinstance(ent, dict):
-                selected.append((target_account, copy.deepcopy(ent)))
+            if isinstance(ent, dict) and target_account not in exclude_set:
+                if (not only_unsuccessful) or account_needs_today_checkin_retry(ent):
+                    selected.append((target_account, copy.deepcopy(ent)))
             return selected
         for aid, ent in sorted(vault.items()):
-            if isinstance(ent, dict) and ent.get("enabled", True):
-                selected.append((aid, copy.deepcopy(ent)))
+            if not (isinstance(ent, dict) and ent.get("enabled", True)):
+                continue
+            if aid in exclude_set:
+                continue
+            if only_unsuccessful and not account_needs_today_checkin_retry(ent):
+                continue
+            selected.append((aid, copy.deepcopy(ent)))
         return selected
 
     def sync_back_after_run(

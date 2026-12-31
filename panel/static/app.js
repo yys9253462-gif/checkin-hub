@@ -16,14 +16,14 @@
     initTheme, isPrivacyOn, maskPrivacyText, maskPrivacyTarget, maskPrivacyAccountSlot, getFocusableIn,
     setModalBusy, api, apiDownload, normalizeGenericAccount, getEditionAccounts, getSelectedSetForEdition,
     getAccountApiBase, renderEditionBadge, getBeijingDateKey, normalizeDailyTrend, formatTrendDayDetail, formatDiskUsage,
-    isFocusInsidePlatformOptionsDrawer, formatShortTimeHm, formatRemoteIsoDate, getCreditExpiryDetail, buildCreditExpiryTooltip, getAccountSortName,
+    isFocusInsidePlatformOptionsDrawer, formatShortTimeHm, normalizeActiveRunState, formatRemoteIsoDate, getCreditExpiryDetail, buildCreditExpiryTooltip, getAccountSortName,
     getAccountCreditsNum, parseGenericExpiryDays, getAccountMinDaysLeft, sortAccounts, buildMaskedAccountSummary, getExportScopeCounts,
     buildIntlExportSample, buildExportSample, getActiveExportFormatDefs, evaluateNotifyChannelStatus, classifyLogLine, highlightLogText,
     formatRunMetaCompact, validateTaskOptions,
   } = Hub.utils;
   const {
     renderDayTimeline, renderOverviewTrend, updatePlatformOptionsDirtyBadge, renderPlatformOptionsDrawer, renderPlatformStrip, renderMultiEnginesMatrix,
-    renderTopActiveBanner, renderSidebarInfo, renderVersionStatus, renderVersionModalBody, renderExpiryAlertBanner, renderOverviewStats,
+    renderTopActiveBanner, renderLogsActiveRunsStrip, renderSidebarInfo, renderVersionStatus, renderVersionModalBody, renderExpiryAlertBanner, renderOverviewStats,
     renderLifespanRow, renderCardCreditExpiryPanel, renderGenericOverviewAccounts, renderOverviewAccounts, renderOverviewRuns, updateAccountFilterPills,
     updateBatchBar, resetImportPreview, updateImportFileIndicator, renderImportPreview, syncImportModalForEdition, renderExportFormatGrid,
     syncExportFormatOptions, updateExportScopeView, renderGenericAccountsManage, renderAccountsManage, renderTaskAliasCheatSheet, updateNetworkNavBadge,
@@ -51,6 +51,9 @@
     if (lbl) lbl.textContent = on ? "隐私已开" : "隐私模式";
 
     if (rerender) {
+      if (state.activeRun) {
+        renderTopActiveBanner(state.activeRun);
+      }
       if (state.overview) {
         renderExpiryAlertBanner(state.overview.accounts || [], state.overview.intl_accounts || []);
         renderOverviewAccounts(getEditionAccounts(state.overviewEdition), state.overviewEdition);
@@ -381,9 +384,10 @@
   function stopTimers() {
     stopLiveTimer();
     stopPlatformAuthPolling();
-    if (state.overviewTimer) { clearInterval(state.overviewTimer); state.overviewTimer = null; }
+    if (state.overviewTimer) { clearTimeout(state.overviewTimer); state.overviewTimer = null; }
     if (state.clockTimer) { clearInterval(state.clockTimer); state.clockTimer = null; }
     if (state.logSearchDebounce) { clearTimeout(state.logSearchDebounce); state.logSearchDebounce = null; }
+    if (state.bannerHighlightTimer) { clearTimeout(state.bannerHighlightTimer); state.bannerHighlightTimer = null; }
     stopVersionPollTimer();
     stopPanelUpgradePollTimer();
     resetSmsTimer();
@@ -432,13 +436,91 @@
   }
 
   function startOverviewPolling() {
-    if (state.overviewTimer) clearInterval(state.overviewTimer);
-    state.overviewTimer = setInterval(() => {
-      if (shouldPauseBackgroundOverviewPoll()) return;
-      if (state.tab === "overview" || state.tab === "accounts") {
-        loadOverview(true).catch(() => {});
-      }
-    }, 8000);
+    if (state.overviewTimer) {
+      clearTimeout(state.overviewTimer);
+      state.overviewTimer = null;
+    }
+    const scheduleNext = () => {
+      const hasActive = Array.isArray(state.activeRuns) && state.activeRuns.length > 0;
+      const delayMs = hasActive ? 3500 : 8000;
+      state.overviewTimer = setTimeout(() => {
+        state.overviewTimer = null;
+        if (!shouldPauseBackgroundOverviewPoll() && (state.tab === "overview" || state.tab === "accounts")) {
+          loadOverview(true).catch(() => {}).finally(() => {
+            if (!$("app-view").classList.contains("hidden")) scheduleNext();
+          });
+          return;
+        }
+        if (!$("app-view").classList.contains("hidden")) scheduleNext();
+      }, delayMs);
+    };
+    scheduleNext();
+  }
+
+  function flashActiveRunBanner() {
+    const banner = $("active-run-banner");
+    const chips = $("active-runs-chips");
+    if (state.bannerHighlightTimer) {
+      clearTimeout(state.bannerHighlightTimer);
+      state.bannerHighlightTimer = null;
+    }
+    [banner, chips].forEach((el) => {
+      if (!el || el.classList.contains("hidden")) return;
+      el.classList.remove("is-highlight");
+      void el.offsetWidth;
+      el.classList.add("is-highlight");
+    });
+    state.bannerHighlightTimer = setTimeout(() => {
+      state.bannerHighlightTimer = null;
+      if (banner) banner.classList.remove("is-highlight");
+      if (chips) chips.classList.remove("is-highlight");
+    }, 950);
+  }
+
+  function applyOptimisticStartedRun(res, ed, mode, targetAccount, onlyUnsuccessful) {
+    if (res && res.active_run && typeof res.active_run === "object") {
+      renderTopActiveBanner(res.active_run);
+      return;
+    }
+    const rid = Number(res && res.run_id);
+    if (!Number.isFinite(rid) || rid <= 0) return;
+    const existing = Array.isArray(state.activeRuns) ? state.activeRuns.slice() : [];
+    const targetStr = String(targetAccount || "").trim();
+    const accKeys = Array.isArray(res && res.account_keys)
+      ? res.account_keys
+      : (Array.isArray(res && res.account_ids) ? res.account_ids : (targetStr ? [targetStr] : []));
+    let fallbackTarget = "全部账号";
+    if (targetStr) {
+      const list = getEditionAccounts(ed);
+      const found = list.find((a) => String(a.id) === targetStr);
+      fallbackTarget = found ? (found.display_name || found.masked_phone || found.remark || targetStr) : "单账号";
+    } else if (onlyUnsuccessful) {
+      fallbackTarget = "一键补签";
+    }
+    const entry = {
+      run_id: Math.floor(rid),
+      edition: ed,
+      mode: mode,
+      target_masked: String((res && res.target_masked) || fallbackTarget),
+      target_account: targetStr,
+      account_keys: accKeys,
+      started_at: String((res && res.started_at) || ""),
+      total_accounts: Number((res && res.total_accounts) || accKeys.length || 0),
+      line_count: 0,
+      stopping: false,
+    };
+    const nextRuns = [entry].concat(existing.filter((r) => Number(r.run_id) !== entry.run_id));
+    renderTopActiveBanner({
+      running: true,
+      run_id: entry.run_id,
+      active_count: nextRuns.length,
+      edition: entry.edition,
+      mode: entry.mode,
+      target_masked: entry.target_masked,
+      started_at: entry.started_at,
+      line_count: 0,
+      runs: nextRuns,
+    });
   }
 
   function switchTab(tabName, options) {
@@ -505,8 +587,8 @@
       const isIntl = ed === "intl";
       if (descEl) {
         descEl.textContent = isIntl
-          ? "国际版单实例互斥执行，每日活跃上报、积分查询与长效令牌自动写回国际版保险库。"
-          : "单实例互斥执行，轮换后的刷新令牌自动原子写回本地保险库。";
+          ? "国际版支持跨平台与不同账号并发执行（同账号防重入），每日活跃上报、积分查询与长效令牌自动写回国际版保险库。"
+          : "支持跨平台与不同账号并发执行，同账号自动防重入保护，轮换后的刷新令牌原子写回本地保险库。";
       }
       if (fullBtn) { fullBtn.classList.remove("hidden"); fullBtn.dataset.quickRun = "full"; }
       if (queryBtn) { queryBtn.classList.remove("hidden"); queryBtn.dataset.quickRun = "query"; }
@@ -521,7 +603,7 @@
 
     const meta = PLATFORM_UI_META[ed] || {};
     const modes = EDITION_MODE_OPTIONS[ed] || [["full", "立即签到"]];
-    if (descEl) descEl.textContent = meta.desc || "隔离保险库单实例运行，自动解析日志与回写续期令牌。";
+    if (descEl) descEl.textContent = meta.desc || "隔离保险库支持安全并发执行（同账号自动防冲突），自动解析日志与回写续期令牌。";
     const btns = [
       { el: fullBtn, lbl: fullLbl },
       { el: queryBtn, lbl: queryLbl },
@@ -1356,6 +1438,10 @@
     document.querySelectorAll(".run-item").forEach((el) => {
       el.classList.toggle("active", Number(el.dataset.selectRun) === state.selectedRunId);
     });
+    renderLogsActiveRunsStrip();
+    if (state.activeRun) {
+      renderTopActiveBanner(state.activeRun);
+    }
     await pollSelectedRun(seq, true);
   }
 
@@ -1430,14 +1516,22 @@
 
       if (isRunning) {
         const m = res.meta || {};
-        const edLabel = m.edition === "intl" ? "国际版 · " : "";
+        const edKey = String(m.edition || "cn");
+        const edLabel = edKey !== "cn" ? ((EDITION_LABEL[edKey] || edKey) + " · ") : "";
         $("log-viewer-title").textContent = "任务 #" + reqRunId + "（" + edLabel + "实时输出中）";
         const startRaw = String(m.started_at || "");
         const startShort = startRaw.length >= 19 ? startRaw.slice(5, 19) : startRaw;
         const metaEl = $("log-viewer-meta");
         metaEl.textContent = (MODE_LABEL[m.mode] || m.mode || "运行") + " · " + (startShort || "刚刚") + " 启动";
-        metaEl.title = "版区：" + (EDITION_LABEL[m.edition] || "国内版") + " ｜ 模式：" + (MODE_LABEL[m.mode] || m.mode || "") + " ｜ 启动于：" + (startRaw || "-");
-        $("btn-log-stop").classList.remove("hidden");
+        metaEl.title = "版区：" + (EDITION_LABEL[edKey] || "国内版") + " ｜ 模式：" + (MODE_LABEL[m.mode] || m.mode || "") + " ｜ 启动于：" + (startRaw || "-");
+        const logStopBtn = $("btn-log-stop");
+        const curActiveObj = (state.activeRuns || []).find((x) => Number(x.run_id) === Number(reqRunId));
+        const isStopping = Boolean((curActiveObj && curActiveObj.stopping) || m.stopping);
+        if (logStopBtn) {
+          logStopBtn.textContent = isStopping ? ("中止中 #" + reqRunId) : ("中止 #" + reqRunId);
+          logStopBtn.disabled = isStopping;
+          logStopBtn.classList.remove("hidden");
+        }
         $("btn-delete-run").classList.add("hidden");
         if (!state.liveTimer && state.tab === "logs") {
           state.liveTimer = setInterval(() => {
@@ -1446,12 +1540,18 @@
           }, 1400);
         }
       } else {
-        $("btn-log-stop").classList.add("hidden");
+        const logStopBtn = $("btn-log-stop");
+        if (logStopBtn) {
+          logStopBtn.textContent = "中止任务";
+          logStopBtn.disabled = false;
+          logStopBtn.classList.add("hidden");
+        }
         $("btn-delete-run").classList.remove("hidden");
         stopLiveTimer();
         const run = res.run || {};
         const sm = STATUS_META[run.status] || [run.status || "已结束", "badge-muted"];
-        const edPrefix = run.edition === "intl" ? "[国际版] " : "";
+        const runEd = String(run.edition || "cn");
+        const edPrefix = runEd !== "cn" ? ("[" + (EDITION_LABEL[runEd] || runEd) + "] ") : "";
         $("log-viewer-title").textContent = edPrefix + "任务 #" + reqRunId + " · " + sm[0];
         const metaInfo = formatRunMetaCompact(run);
         const metaEl = $("log-viewer-meta");
@@ -1474,18 +1574,56 @@
 
   // ---------------- 动作与事件绑定 ----------------
 
-  async function triggerRun(mode, targetAccount, triggerBtn, edition) {
-    if (state.startingRun) return;
+  async function triggerRun(mode, targetAccount, triggerBtn, edition, options) {
     const rawEd = String(edition || "cn").trim().toLowerCase();
     const ed = (rawEd === "intl" || isGenericPlatform(rawEd)) ? rawEd : "cn";
-    state.startingRun = true;
+    const opts = options && typeof options === "object" ? options : {};
+    const onlyUnsuccessful = opts.only_unsuccessful === true;
+    const targetStr = String(targetAccount || "").trim();
+
+    // 按「当前按钮与目标任务」独立防重入，绝不阻塞跨平台或不同单账号的连续并发点击
+    const reqKey = ed + "::" + String(mode || "full") + "::" + (targetStr || (onlyUnsuccessful ? "__retry__" : "__all__"));
+    if (state.startingRunKeys.has(reqKey)) return;
+    if (triggerBtn && triggerBtn.disabled) return;
+
+    const hadOtherActiveRuns = Array.isArray(state.activeRuns) && state.activeRuns.length > 0;
+    const wasOnLogsTab = state.tab === "logs";
+    const isSingleAccountClick = Boolean(targetStr);
+
+    state.startingRunKeys.add(reqKey);
     try {
       await withBusyButton(triggerBtn, "启动中...", async () => {
+        const reqBody = { mode: mode, target_account: targetStr, edition: ed };
+        if (onlyUnsuccessful) {
+          reqBody.only_unsuccessful = true;
+        }
         const res = await api("/api/runs/start", {
           method: "POST",
-          body: { mode: mode, target_account: targetAccount || "", edition: ed },
+          body: reqBody,
         });
-        showToast(res.message || "任务已启动");
+
+        applyOptimisticStartedRun(res, ed, mode, targetStr, onlyUnsuccessful);
+        // 立刻刷新当前视图的「运行中 #id」卡片/行标签，不等待慢轮询
+        if (state.tab === "overview" && state.overview) {
+          renderOverviewAccounts(getEditionAccounts(state.overviewEdition), state.overviewEdition);
+        } else if (state.tab === "accounts" && state.overview) {
+          renderAccountsManage(getEditionAccounts(state.accountEdition), state.accountEdition);
+        }
+
+        const hasMultipleActiveNow = Array.isArray(state.activeRuns) && state.activeRuns.length > 1;
+        const shouldStayInPlace = !wasOnLogsTab && (isSingleAccountClick || hadOtherActiveRuns || hasMultipleActiveNow);
+        if (shouldStayInPlace) {
+          const platShort = EDITION_LABEL[ed] || ed;
+          const runTag = res && res.run_id ? ("任务 #" + res.run_id) : "任务";
+          const actionHint = onlyUnsuccessful ? "一键补签" : (MODE_LABEL[mode] || mode);
+          showToast(runTag + "（" + platShort + " · " + actionHint + "）已并发启动，可在顶部进度条切换查看实时日志");
+          flashActiveRunBanner();
+          loadOverview(true).catch(() => {});
+          startOverviewPolling();
+          return;
+        }
+
+        showToast(res.message || ("任务 #" + res.run_id + " 已启动"));
         state.selectedRunId = res.run_id;
         // 如果当前日志筛选过滤掉了目标版区，自动切回全部以免看不到新日志
         if (state.runsEdition !== "all" && state.runsEdition !== ed) {
@@ -1494,18 +1632,50 @@
             b.classList.toggle("active", b.dataset.runsEdition === "all");
           });
         }
-        switchTab("logs", { skipFetch: true });
+        if (!wasOnLogsTab) {
+          switchTab("logs", { skipFetch: true });
+        }
+        flashActiveRunBanner();
         await loadRunsList(true);
         await openRunLog(res.run_id, true);
       });
     } catch (e) {
       showToast(e.message, true);
-      if (e.status === 409 && e.data && e.data.active_run_id) {
-        // 冲突时刷新顶部运行状态条，方便用户直接跳去查看正在运行的任务
-        loadOverview(true).catch(() => {});
+      if (e.status === 409) {
+        // 冲突时静默刷新顶部多任务栏并轻脉冲提示，方便查看冲突任务或中止
+        loadOverview(true).then(() => flashActiveRunBanner()).catch(() => {});
       }
     } finally {
-      state.startingRun = false;
+      state.startingRunKeys.delete(reqKey);
+    }
+  }
+
+  function formatAutoScheduleToast(res, fallbackMsg) {
+    const baseMsg = String((res && res.message) || fallbackMsg || "操作成功");
+    const created = res && Array.isArray(res.auto_schedules_created) ? res.auto_schedules_created : [];
+    if (!created.length) {
+      return { text: baseMsg, hasAutoSchedules: false };
+    }
+    if (/自动创建.*错峰|错峰定时/.test(baseMsg)) {
+      return { text: baseMsg, hasAutoSchedules: true };
+    }
+    const times = created
+      .map((item) => (typeof item === "string" ? item : (item && item.time ? String(item.time) : "")))
+      .filter(Boolean);
+    const timeDetail = times.length
+      ? ("：" + times.slice(0, 3).join(" / ") + (times.length > 3 ? (" 等 " + times.length + " 档") : ""))
+      : "";
+    return {
+      text: baseMsg + "（已自动创建错峰定时签到" + timeDetail + "）",
+      hasAutoSchedules: true,
+    };
+  }
+
+  function refreshAfterAutoSchedulesIfNeeded(hasAutoSchedules) {
+    if (!hasAutoSchedules) return;
+    loadOverview(true).catch(() => {});
+    if (state.config) {
+      loadConfig().catch(() => {});
     }
   }
 
@@ -1604,9 +1774,11 @@
             });
             if (pr.status === "done") {
               stopCnOauthPolling();
-              showToast(pr.message || "国内版网页授权入库成功");
+              const toastInfo = formatAutoScheduleToast(pr, "国内版网页授权入库成功");
+              showToast(toastInfo.text);
               closeModal("modal-sms", true);
               await loadOverview(false);
+              refreshAfterAutoSchedulesIfNeeded(toastInfo.hasAutoSchedules);
             } else if ($("cn-oauth-poll-text") && pr.message) {
               $("cn-oauth-poll-text").textContent = pr.message;
             }
@@ -1754,10 +1926,12 @@
       if (activeState !== state.intlOauthState) return;
       if (res.status === "done") {
         stopIntlOauthPolling();
-        showToast(res.message || "国际版账号授权成功并已加密入库");
+        const toastInfo = formatAutoScheduleToast(res, "国际版账号授权成功并已加密入库");
+        showToast(toastInfo.text);
         closeModal("modal-intl-oauth", true);
         setAccountEdition("intl");
         await loadOverview(false);
+        refreshAfterAutoSchedulesIfNeeded(toastInfo.hasAutoSchedules);
         return;
       }
       if (res.status === "pending") {
@@ -1815,15 +1989,66 @@
     }
   }
 
-  async function stopActiveRun(triggerBtn) {
+  async function stopActiveRun(triggerBtn, options) {
+    const opts = options && typeof options === "object" ? options : {};
+    const stopAll = opts.stopAll === true;
+    const explicitRunId = Number(opts.runId);
+    const body = {};
+    let busyLabel = "中止中...";
+    if (stopAll) {
+      body.stop_all = true;
+      busyLabel = "全部中止中...";
+    } else if (Number.isFinite(explicitRunId) && explicitRunId > 0) {
+      body.run_id = Math.floor(explicitRunId);
+    } else if (Array.isArray(state.activeRuns) && state.activeRuns.length === 1) {
+      body.run_id = Number(state.activeRuns[0].run_id);
+    } else if (Array.isArray(state.activeRuns) && state.activeRuns.length > 1) {
+      body.stop_all = true;
+      busyLabel = "全部中止中...";
+    }
+
+    const isMiniChipStop = Boolean(triggerBtn && triggerBtn.classList && triggerBtn.classList.contains("active-run-chip-stop"));
+    let stopRes = null;
     try {
-      await withBusyButton(triggerBtn, "中止中...", async () => {
-        const res = await api("/api/runs/stop", { method: "POST", body: {} });
-        showToast(res.message || "已发送中止信号");
-        loadOverview(true).catch(() => {});
+      await withBusyButton(triggerBtn, isMiniChipStop ? "…" : busyLabel, async () => {
+        stopRes = await api("/api/runs/stop", { method: "POST", body: body });
       });
     } catch (e) {
       showToast(e.message, true);
+      return;
+    }
+
+    showToast((stopRes && stopRes.message) || (body.stop_all ? "已向全部运行中任务发送中止信号" : "已发送中止信号"));
+    // 在 withBusyButton 恢复按钮之后再统一同步顶部横幅与日志页停止态，避免被 finally 还原覆盖
+    if (stopRes && stopRes.active_run) {
+      renderTopActiveBanner(stopRes.active_run);
+    } else if (Array.isArray(state.activeRuns) && state.activeRuns.length) {
+      const updated = state.activeRuns.map((r) => {
+        if (body.stop_all || (body.run_id && Number(r.run_id) === Number(body.run_id))) {
+          return Object.assign({}, r, { stopping: true });
+        }
+        return r;
+      });
+      renderTopActiveBanner(Object.assign({}, state.activeRun || {}, { runs: updated, active_count: updated.length, running: updated.length > 0 }));
+    }
+    if (
+      state.tab === "logs" &&
+      state.selectedRunId &&
+      state.selectedRunWasRunning &&
+      (body.stop_all || (body.run_id && Number(body.run_id) === Number(state.selectedRunId)))
+    ) {
+      const logStopBtn = $("btn-log-stop");
+      if (logStopBtn) {
+        logStopBtn.textContent = "中止中 #" + state.selectedRunId;
+        logStopBtn.disabled = true;
+      }
+    }
+    loadOverview(true).catch(() => {});
+    if (state.tab === "logs") {
+      loadRunsList(true).catch(() => {});
+      if (state.selectedRunId && state.selectedRunWasRunning) {
+        pollSelectedRun(state.liveReqSeq, false).catch(() => {});
+      }
     }
   }
 
@@ -2003,8 +2228,19 @@
 
     if ($("btn-privacy-toggle")) $("btn-privacy-toggle").onclick = togglePrivacyMode;
     $("btn-refresh-view").onclick = () => switchTab(state.tab);
-    $("btn-banner-stop").onclick = () => stopActiveRun($("btn-banner-stop"));
-    $("btn-log-stop").onclick = () => stopActiveRun($("btn-log-stop"));
+    $("btn-banner-stop").onclick = () => {
+      const btn = $("btn-banner-stop");
+      if (btn && btn.dataset.bannerStopAll === "1") {
+        stopActiveRun(btn, { stopAll: true });
+      } else {
+        const rid = Number(btn && btn.dataset.bannerStopRunId);
+        stopActiveRun(btn, Number.isFinite(rid) && rid > 0 ? { runId: rid } : {});
+      }
+    };
+    $("btn-log-stop").onclick = () => {
+      const rid = Number(state.selectedRunId);
+      stopActiveRun($("btn-log-stop"), Number.isFinite(rid) && rid > 0 ? { runId: rid } : {});
+    };
     $("btn-goto-schedule").onclick = () => switchTab("schedule");
     $("btn-goto-add-account").onclick = () => {
       const targetEd = state.overviewEdition || "cn";
@@ -2065,10 +2301,12 @@
             });
             if (pr.status === "done") {
               stopPlatformAuthPolling();
-              showToast(pr.message || "小浣熊扫码入库成功");
+              const toastInfo = formatAutoScheduleToast(pr, "小浣熊扫码入库成功");
+              showToast(toastInfo.text);
               closeModal("modal-platform-auth", true);
               await loadOverview(false);
               await loadGenericPlatformAccounts("raccoon", true);
+              refreshAfterAutoSchedulesIfNeeded(toastInfo.hasAutoSchedules);
             } else if (pr.status === "expired") {
               stopPlatformAuthPolling();
               if ($("plat-auth-qr-text")) $("plat-auth-qr-text").textContent = pr.message || "二维码已过期，请刷新";
@@ -2182,10 +2420,12 @@
               });
               if (pr.status === "done") {
                 stopPlatformAuthPolling();
-                showToast(pr.message || "授权入库成功");
+                const toastInfo = formatAutoScheduleToast(pr, "授权入库成功");
+                showToast(toastInfo.text);
                 closeModal("modal-platform-auth", true);
                 await loadOverview(false);
                 await loadGenericPlatformAccounts(pid, true);
+                refreshAfterAutoSchedulesIfNeeded(toastInfo.hasAutoSchedules);
               } else if ($("plat-oauth-poll-text")) {
                 $("plat-oauth-poll-text").textContent = pr.message || "等待浏览器确认授权...";
               }
@@ -2284,10 +2524,12 @@
               method: "POST",
               body: { auth_id: state.platAuthId, callback_url: cbUrl, remark: ($("plat-auth-remark") && $("plat-auth-remark").value.trim()) || "" },
             });
-            showToast(res.message || "兑换入库成功");
+            const toastInfo = formatAutoScheduleToast(res, "兑换入库成功");
+            showToast(toastInfo.text);
             closeModal("modal-platform-auth", true);
             await loadOverview(false);
             await loadGenericPlatformAccounts("raccoon", true);
+            refreshAfterAutoSchedulesIfNeeded(toastInfo.hasAutoSchedules);
           } catch (e) {
             if (fb) { fb.className = "alert alert-danger"; fb.textContent = e.message; fb.classList.remove("hidden"); }
           }
@@ -2854,6 +3096,7 @@
         return;
       }
       setModalBusy(true);
+      let smsAutoSched = false;
       try {
         await withBusyButton(btn, "登录校验中...", async () => {
           const res = await api("/api/accounts/sms/login", {
@@ -2865,12 +3108,15 @@
               verify_refresh: $("sms-verify-refresh").checked,
             },
           });
-          showToast(res.message || "账号已保存");
+          const toastInfo = formatAutoScheduleToast(res, "账号已保存");
+          smsAutoSched = toastInfo.hasAutoSchedules;
+          showToast(toastInfo.text);
           $("sms-code").value = "";
         });
         setModalBusy(false);
         closeModal("modal-sms", true);
         await loadOverview(false);
+        refreshAfterAutoSchedulesIfNeeded(smsAutoSched);
       } catch (e) {
         setModalBusy(false);
         fb.className = "alert alert-danger";
@@ -2896,6 +3142,7 @@
         ? ("/api/platforms/" + encodeURIComponent(state.accountEdition) + "/accounts/import")
         : (state.accountEdition === "intl" ? "/api/intl/accounts/import" : "/api/accounts/import");
       let partialImported = false;
+      let importAutoSched = false;
       try {
         await withBusyButton($("btn-import-submit"), "校验导入中...", async () => {
           const res = await api(importUrl, {
@@ -2911,9 +3158,12 @@
           const resErrs = Array.isArray(res.errors) ? res.errors : [];
           const errCnt = Number(res.error_count != null ? res.error_count : resErrs.length);
           const isPartial = Boolean(res.partial || errCnt > 0);
+          const autoInfo = formatAutoScheduleToast(res, "导入成功");
+          importAutoSched = autoInfo.hasAutoSchedules;
           if (isPartial) {
             partialImported = true;
-            const warnMsg = "部分导入完成：" + (res.message || "有效凭据已导入") + "，但有 " + errCnt + " 条异常项被拦截";
+            const autoSuffix = autoInfo.hasAutoSchedules ? "（已自动创建错峰定时签到）" : "";
+            const warnMsg = "部分导入完成：" + (res.message || "有效凭据已导入") + "，但有 " + errCnt + " 条异常项被拦截" + autoSuffix;
             showToast(warnMsg, "warn");
             fb.className = "alert alert-warn";
             fb.textContent = warnMsg + "（有效账号已成功入库，请核对下方拦截原因后再关闭或补录）";
@@ -2931,7 +3181,7 @@
               errors: resErrs,
             });
           } else {
-            showToast(res.message || "导入成功");
+            showToast(autoInfo.text);
             $("import-raw").value = "";
             $("import-remark").value = "";
             state.importFilename = "";
@@ -2945,6 +3195,7 @@
           closeModal("modal-import", true);
         }
         await loadOverview(false);
+        refreshAfterAutoSchedulesIfNeeded(importAutoSched);
       } catch (e) {
         setModalBusy(false);
         fb.className = "alert alert-danger";
@@ -2986,6 +3237,21 @@
       }
       if (btn.dataset.ovQuickFilter) {
         setOverviewAccountFilter(btn.dataset.ovQuickFilter);
+        return;
+      }
+      if (btn.dataset.ovRetryUnsuccessful) {
+        triggerRun("full", "", btn, btn.dataset.ovRetryUnsuccessful, { only_unsuccessful: true });
+        return;
+      }
+      if (btn.dataset.stopRunId) {
+        const stopId = Number(btn.dataset.stopRunId);
+        if (Number.isFinite(stopId) && stopId > 0) {
+          stopActiveRun(btn, { runId: stopId });
+        }
+        return;
+      }
+      if (btn.dataset.stopAllRuns) {
+        stopActiveRun(btn, { stopAll: true });
         return;
       }
       if (btn.dataset.openRunLog !== undefined) {
@@ -3205,6 +3471,28 @@
         }
         appendScheduleRow({ name: "国际版每日活跃", edition: "intl", time: "08:30", mode: "full", enabled: true });
         refreshSchedulePreview();
+      };
+    }
+
+    if ($("btn-auto-arrange-schedules")) {
+      $("btn-auto-arrange-schedules").onclick = async () => {
+        await withBusyButton($("btn-auto-arrange-schedules"), "错峰编排中...", async () => {
+          try {
+            const res = await api("/api/scheduler/auto-arrange", { method: "POST", body: {} });
+            if (res && res.scheduler) {
+              if (!state.config) state.config = {};
+              state.config.scheduler = res.scheduler;
+              renderSchedulerForm(res.scheduler);
+            } else {
+              await loadConfig();
+            }
+            const detailMsg = (res && res.message) || "已完成全平台定时补全与错峰排班";
+            showToast(detailMsg);
+            await loadOverview(true);
+          } catch (e) {
+            showToast(e.message || "自动补全与错峰编排失败", true);
+          }
+        });
       };
     }
 

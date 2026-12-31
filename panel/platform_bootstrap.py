@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -14,6 +15,42 @@ import urllib.parse
 from pathlib import Path
 
 import requests
+
+
+@contextlib.contextmanager
+def _state_merge_lock(lock_path: Path, timeout: float = 3.0, stale_sec: float = 30.0):
+    """跨平台轻量文件互斥锁，保护并发子进程结束时安全合并公共状态文件。"""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    acquired = False
+    deadline = time.monotonic() + max(0.2, float(timeout))
+    while time.monotonic() < deadline:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                os.write(fd, f"{os.getpid()}\n".encode("utf-8"))
+            finally:
+                os.close(fd)
+            acquired = True
+            break
+        except FileExistsError:
+            try:
+                st = lock_path.stat()
+                if time.time() - st.st_mtime > stale_sec:
+                    lock_path.unlink()
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.03)
+        except OSError:
+            break
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            try:
+                lock_path.unlink()
+            except OSError:
+                pass
 
 
 def _install_domain_proxy_hook(proxy_url: str, allowed_suffixes: tuple):
@@ -309,9 +346,20 @@ def _run_raccoon(engine_dir: Path, state_dir: Path, job: dict, mode: str, sync_f
     return 0, synced
 
 
-def _run_qoder(platform_id: str, engine_dir: Path, state_dir: Path, job: dict, mode: str, sync_file: Path = None) -> tuple:
+def _run_qoder(
+    platform_id: str,
+    engine_dir: Path,
+    state_dir: Path,
+    job: dict,
+    mode: str,
+    sync_file: Path = None,
+    isolated: bool = None,
+) -> tuple:
     script = engine_dir / "platforms" / "qoder" / "qoder_daily.py"
-    store_file = state_dir / "qoder_tokens.json"
+    shared_store_file = state_dir / "qoder_tokens.json"
+    use_isolated = bool(job.get("isolated_run")) or (sync_file is not None) if isolated is None else bool(isolated)
+    run_tag = f"{os.getpid()}_{int(time.time() * 1000)}"
+    store_file = (state_dir / f".run_qoder_tokens_{run_tag}.json") if use_isolated else shared_store_file
     accounts = job.get("accounts") or []
     opts = job.get("options") or {}
     is_global = platform_id == "qoder_global"
@@ -339,6 +387,22 @@ def _run_qoder(platform_id: str, engine_dir: Path, state_dir: Path, job: dict, m
         if uid:
             row_meta["uid"] = uid
         account_map.append(row_meta)
+
+    # 并发隔离模式：启动前仅将与本轮账号匹配的历史记录拷贝进单次独占临时存储文件，避免并行读写相互覆盖
+    preloaded_snapshot = {}
+    if use_isolated and shared_store_file.is_file():
+        try:
+            shared_raw = json.loads(shared_store_file.read_text(encoding="utf-8"))
+            if isinstance(shared_raw, dict):
+                for s_key, rec in shared_raw.items():
+                    if not isinstance(rec, dict):
+                        continue
+                    if s_key in fp_to_aid or (rec.get("uid") and str(rec["uid"]) in fp_to_aid):
+                        preloaded_snapshot[s_key] = rec
+                if preloaded_snapshot:
+                    _atomic_write_json_file(store_file, preloaded_snapshot)
+        except Exception:
+            preloaded_snapshot = {}
 
     os.environ.pop("QODER_TOKENS", None)
     os.environ.pop("QODER_GLOBAL_TOKENS", None)
@@ -371,6 +435,7 @@ def _run_qoder(platform_id: str, engine_dir: Path, state_dir: Path, job: dict, m
     old_argv = sys.argv
     sys.argv = argv
     orig_request = _install_domain_proxy_hook(opts.get("proxy", ""), ("qoder.com.cn", "qoder.sh", "qoder.com"))
+    synced = {}
     try:
         mod = _load_module_from_path("_wb_qoder_daily", script)
         # 强制重定向脚本内全部硬编码路径至受控 state 目录，严禁污染 engine/platforms/qoder/
@@ -384,29 +449,49 @@ def _run_qoder(platform_id: str, engine_dir: Path, state_dir: Path, job: dict, m
             requests.Session.request = orig_request
         sys.argv = old_argv
 
-    synced = {}
-    if store_file.exists():
-        try:
-            data = json.loads(store_file.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                for s_key, rec in data.items():
-                    if not isinstance(rec, dict):
-                        continue
-                    aid = fp_to_aid.get(s_key)
-                    if not aid and rec.get("uid"):
-                        aid = fp_to_aid.get(str(rec["uid"]))
-                    if aid:
-                        patch = {}
-                        if rec.get("access"):
-                            patch["access_token"] = str(rec["access"])
-                        if rec.get("refresh"):
-                            patch["refresh_token"] = str(rec["refresh"])
-                        if rec.get("uid"):
-                            patch["uid"] = str(rec["uid"])
-                        if patch:
-                            synced[aid] = patch
-        except Exception:
-            pass
+        if store_file.exists():
+            try:
+                data = json.loads(store_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    updated_entries = {}
+                    for s_key, rec in data.items():
+                        if not isinstance(rec, dict):
+                            continue
+                        if use_isolated and preloaded_snapshot.get(s_key) != rec:
+                            updated_entries[s_key] = rec
+                        aid = fp_to_aid.get(s_key)
+                        if not aid and rec.get("uid"):
+                            aid = fp_to_aid.get(str(rec["uid"]))
+                        if aid:
+                            patch = {}
+                            if rec.get("access"):
+                                patch["access_token"] = str(rec["access"])
+                            if rec.get("refresh"):
+                                patch["refresh_token"] = str(rec["refresh"])
+                            if rec.get("uid"):
+                                patch["uid"] = str(rec["uid"])
+                            if patch:
+                                synced[aid] = patch
+                    # 并发隔离模式：结束后加锁仅将本轮变更记录安全合并回公共 qoder_tokens.json
+                    if use_isolated and updated_entries:
+                        with _state_merge_lock(state_dir / ".qoder_store_merge.lock"):
+                            merged = {}
+                            if shared_store_file.is_file():
+                                try:
+                                    old_shared = json.loads(shared_store_file.read_text(encoding="utf-8"))
+                                    if isinstance(old_shared, dict):
+                                        merged = old_shared
+                                except Exception:
+                                    merged = {}
+                            merged.update(updated_entries)
+                            _atomic_write_json_file(shared_store_file, merged)
+            except Exception:
+                pass
+            if use_isolated:
+                try:
+                    store_file.unlink()
+                except OSError:
+                    pass
     if synced:
         _write_sync_payload(sync_file, synced)
     _emit_struct_marker(
@@ -763,10 +848,23 @@ def _run_trae(engine_dir: Path, state_dir: Path, job: dict, mode: str, sync_file
 
 def _run_doubaowork(engine_dir: Path, state_dir: Path, job: dict, mode: str, sync_file: Path = None) -> tuple:
     script = engine_dir / "platforms" / "doubaowork" / "doubaowork_daily.py"
-    state_file = state_dir / "doubaowork_state.json"
-    lock_file = state_dir / "doubaowork.lock"
+    shared_state_file = state_dir / "doubaowork_state.json"
+    run_tag = f"{os.getpid()}_{int(time.time() * 1000)}"
+    run_state_file = state_dir / f".run_doubao_state_{run_tag}.json"
+    run_lock_file = state_dir / f".run_doubao_{run_tag}.lock"
     accounts = job.get("accounts") or []
     opts = job.get("options") or {}
+
+    # 并发隔离：为每次运行分配独占状态与锁文件，启动前从公共台账拷贝基线，结束后仅合并本轮变动账号
+    initial_accounts = {}
+    if shared_state_file.is_file():
+        try:
+            shared_doc = json.loads(shared_state_file.read_text(encoding="utf-8"))
+            if isinstance(shared_doc, dict) and isinstance(shared_doc.get("accounts"), dict):
+                initial_accounts = dict(shared_doc["accounts"])
+                _atomic_write_json_file(run_state_file, shared_doc)
+        except Exception:
+            initial_accounts = {}
 
     cookie_lines = []
     account_map = []
@@ -777,8 +875,8 @@ def _run_doubaowork(engine_dir: Path, state_dir: Path, job: dict, mode: str, syn
         account_map.append({"index": idx, "account_id": acc["account_id"], "display_name": name})
 
     os.environ["DOUBAOWORK_COOKIES"] = "\n".join(cookie_lines)
-    os.environ["DOUBAOWORK_STATE_FILE"] = str(state_file)
-    os.environ["DOUBAOWORK_LOCK_FILE"] = str(lock_file)
+    os.environ["DOUBAOWORK_STATE_FILE"] = str(run_state_file)
+    os.environ["DOUBAOWORK_LOCK_FILE"] = str(run_lock_file)
     os.environ["DOUBAOWORK_NO_NOTIFY"] = "1"
     os.environ["DOUBAOWORK_SEND_AGW_PARAM"] = "1" if opts.get("send_agw_param") else "0"
     for env_k, opt_k in (
@@ -813,6 +911,38 @@ def _run_doubaowork(engine_dir: Path, state_dir: Path, job: dict, mode: str, syn
         rc = int(exc.code) if isinstance(exc.code, int) else 0
     finally:
         sys.argv = old_argv
+        if run_state_file.exists():
+            try:
+                after_doc = json.loads(run_state_file.read_text(encoding="utf-8"))
+                if isinstance(after_doc, dict) and isinstance(after_doc.get("accounts"), dict):
+                    changed_entries = {
+                        k: v
+                        for k, v in after_doc["accounts"].items()
+                        if initial_accounts.get(k) != v
+                    }
+                    if changed_entries:
+                        with _state_merge_lock(state_dir / ".doubaowork_state_merge.lock"):
+                            merged_doc = {"version": after_doc.get("version", 1), "accounts": {}}
+                            if shared_state_file.is_file():
+                                try:
+                                    cur_shared = json.loads(shared_state_file.read_text(encoding="utf-8"))
+                                    if isinstance(cur_shared, dict) and isinstance(cur_shared.get("accounts"), dict):
+                                        merged_doc = cur_shared
+                                except Exception:
+                                    pass
+                            merged_doc.setdefault("accounts", {}).update(changed_entries)
+                            _atomic_write_json_file(shared_state_file, merged_doc)
+            except Exception:
+                pass
+            try:
+                run_state_file.unlink()
+            except OSError:
+                pass
+        try:
+            if run_lock_file.exists():
+                run_lock_file.unlink()
+        except OSError:
+            pass
 
     _emit_struct_marker(
         "WB_RUN_END",
@@ -855,7 +985,7 @@ def main() -> int:
     if pid == "raccoon":
         rc, synced = _run_raccoon(engine_dir, state_dir, job, mode, sync_file=sync_file)
     elif pid in ("qoder_cn", "qoder_global"):
-        rc, synced = _run_qoder(pid, engine_dir, state_dir, job, mode, sync_file=sync_file)
+        rc, synced = _run_qoder(pid, engine_dir, state_dir, job, mode, sync_file=sync_file, isolated=True)
     elif pid == "minimax":
         rc, synced = _run_minimax(engine_dir, state_dir, job, mode, sync_file=sync_file)
     elif pid == "trae":

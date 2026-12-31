@@ -211,6 +211,7 @@ class PanelApp:
         self.app_root = Path(__file__).resolve().parent.parent
         self.store = PanelStore(data_dir)
         self.store.mark_stale_runs_interrupted()
+        self.store.ensure_all_active_platforms_scheduled()
         self.auth = AuthManager(self.store)
         self.runner = RunManager(self.store, engine_dir)
         self.scheduler = ScheduleManager(self.store, self.runner)
@@ -794,6 +795,7 @@ def make_handler(app: PanelApp):
                             "enabled_schedule_count": sum(1 for x in schedules if x.get("enabled", True)),
                             "schedules": schedules,
                             "next_run": sch_next.get("next_run"),
+                            "queued_count": sch_next.get("queued_count", 0),
                         },
                         "accounts": {
                             "total": len(accounts),
@@ -868,6 +870,18 @@ def make_handler(app: PanelApp):
                         "ok": True,
                         "active_run": app.runner.get_active_state(),
                         "runs": app.store.list_runs(limit=limit, edition="" if ed_filter == "all" else ed_filter),
+                    },
+                )
+                return
+
+            if path == "/api/runs/active":
+                active_state = app.runner.get_active_state()
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "active_run": active_state,
+                        **active_state,
                     },
                 )
                 return
@@ -1108,6 +1122,7 @@ def make_handler(app: PanelApp):
                     app.consume_cn_oauth_state(state_tok)
                     phone_key = str(res.get("phone") or "").strip()
                     existed_before = phone_key in app.store.load_vault()
+                    auto_created = []
                     try:
                         acc = app.store.upsert_account(
                             phone=phone_key,
@@ -1116,6 +1131,7 @@ def make_handler(app: PanelApp):
                             remark=remark or res.get("nickname", ""),
                             enabled=True,
                             source="oauth",
+                            auto_created_out=auto_created,
                         )
                     except ValueError as exc:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "status": "error", "message": str(exc)})
@@ -1127,7 +1143,14 @@ def make_handler(app: PanelApp):
                     )
                     self._send_json(
                         HTTPStatus.OK,
-                        {"ok": True, "status": "done", "relogin": existed_before, "message": msg, "account": acc},
+                        {
+                            "ok": True,
+                            "status": "done",
+                            "relogin": existed_before,
+                            "message": msg,
+                            "account": acc,
+                            "auto_schedules_created": [x["time"] for x in auto_created],
+                        },
                     )
                     return
                 if res.get("status") == "error":
@@ -1153,6 +1176,7 @@ def make_handler(app: PanelApp):
                     self._send_json(HTTPStatus.BAD_REQUEST, res)
                     return
                 existed_before = res["phone"] in app.store.load_vault()
+                auto_created = []
                 try:
                     acc = app.store.upsert_account(
                         phone=res["phone"],
@@ -1161,6 +1185,7 @@ def make_handler(app: PanelApp):
                         remark=remark,
                         enabled=True,
                         source="sms",
+                        auto_created_out=auto_created,
                     )
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": str(exc)})
@@ -1170,7 +1195,16 @@ def make_handler(app: PanelApp):
                     if existed_before
                     else "账号登录并保存成功"
                 )
-                self._send_json(HTTPStatus.OK, {"ok": True, "relogin": existed_before, "message": msg, "account": acc})
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "relogin": existed_before,
+                        "message": msg,
+                        "account": acc,
+                        "auto_schedules_created": [x["time"] for x in auto_created],
+                    },
+                )
                 return
 
             if path == "/api/accounts/import":
@@ -1271,6 +1305,7 @@ def make_handler(app: PanelApp):
                     return
 
                 saved = []
+                auto_created = []
                 created_count = 0
                 updated_count = 0
                 skipped_count = 0
@@ -1290,6 +1325,7 @@ def make_handler(app: PanelApp):
                             enabled=True if item_enabled is None else bool(item_enabled),
                             source="import",
                             explicit_enabled=item_enabled,
+                            auto_created_out=auto_created,
                         )
                         saved.append(acc)
                         if exists:
@@ -1330,6 +1366,7 @@ def make_handler(app: PanelApp):
                         "partial": bool(errors),
                         "error_count": len(errors),
                         "errors": errors,
+                        "auto_schedules_created": [x["time"] for x in auto_created],
                     },
                 )
                 return
@@ -1435,6 +1472,7 @@ def make_handler(app: PanelApp):
                 res = poll_intl_device_login(state_tok, proxy=app.get_intl_proxy())
                 if res.get("status") == "done":
                     app.consume_intl_oauth_state(state_tok)
+                    auto_created = []
                     try:
                         acc = app.store.upsert_intl_account(
                             uid=res.get("uid", ""),
@@ -1444,6 +1482,7 @@ def make_handler(app: PanelApp):
                             nickname=res.get("nickname", ""),
                             enabled=True,
                             source="oauth",
+                            auto_created_out=auto_created,
                         )
                     except ValueError as exc:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "status": "error", "message": str(exc)})
@@ -1455,6 +1494,7 @@ def make_handler(app: PanelApp):
                             "status": "done",
                             "message": f"国际版账号 {acc['display_name']} 授权成功并已加密入库",
                             "account": acc,
+                            "auto_schedules_created": [x["time"] for x in auto_created],
                         },
                     )
                     return
@@ -1557,6 +1597,7 @@ def make_handler(app: PanelApp):
                     return
 
                 saved = []
+                auto_created = []
                 created_count = updated_count = skipped_count = 0
                 for item in items:
                     uid_k = item["uid"]
@@ -1574,6 +1615,7 @@ def make_handler(app: PanelApp):
                             enabled=True if item["enabled"] is None else bool(item["enabled"]),
                             source="import",
                             explicit_enabled=item["enabled"],
+                            auto_created_out=auto_created,
                         )
                         saved.append(acc)
                         if existed:
@@ -1608,6 +1650,7 @@ def make_handler(app: PanelApp):
                         "partial": bool(errors),
                         "error_count": len(errors),
                         "errors": errors,
+                        "auto_schedules_created": [x["time"] for x in auto_created],
                     },
                 )
                 return
@@ -1694,23 +1737,39 @@ def make_handler(app: PanelApp):
                 mode = str(body.get("mode") or "full").strip()
                 target = str(body.get("target_account") or "").strip()
                 edition = str(body.get("edition") or "cn").strip().lower()
+                only_unsuccessful = bool(body.get("only_unsuccessful", False))
                 ok, payload, run_code = app.runner.start_run(
                     trigger_type="manual",
                     mode=mode,
                     target_account=target,
                     edition=edition,
+                    only_unsuccessful=only_unsuccessful,
                 )
                 self._send_json(run_code, {"ok": ok, **payload})
                 return
 
             if path == "/api/runs/stop":
-                ok, payload, stop_code = app.runner.stop_current_run()
+                raw_rid = body.get("run_id")
+                run_id = None
+                if raw_rid not in (None, ""):
+                    if isinstance(raw_rid, bool):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "任务编号格式无效"})
+                        return
+                    try:
+                        run_id = int(raw_rid)
+                        if run_id <= 0:
+                            raise ValueError("non-positive")
+                    except (TypeError, ValueError):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "任务编号格式无效"})
+                        return
+                stop_all = bool(body.get("stop_all", False))
+                ok, payload, stop_code = app.runner.stop_current_run(run_id=run_id, stop_all=stop_all)
                 self._send_json(stop_code, {"ok": ok, **payload})
                 return
 
             if path == "/api/runs/clear":
-                active_id = app.runner.get_active_run_id()
-                deleted, kept_running = app.store.clear_finished_runs(active_run_id=active_id)
+                active_ids = app.runner.get_active_run_ids()
+                deleted, kept_running = app.store.clear_finished_runs(active_run_ids=active_ids)
                 if deleted == 0 and kept_running > 0:
                     self._send_json(
                         HTTPStatus.CONFLICT,
@@ -1731,6 +1790,18 @@ def make_handler(app: PanelApp):
                 self._send_json(
                     HTTPStatus.OK,
                     {"ok": True, "deleted": deleted, "kept_running": kept_running, "message": msg},
+                )
+                return
+
+            if path == "/api/scheduler/auto-arrange":
+                res = app.store.auto_arrange_schedules()
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        **res,
+                        "next_info": app.scheduler.get_next_run_info(),
+                    },
                 )
                 return
 
@@ -1877,6 +1948,7 @@ def make_handler(app: PanelApp):
                             )
                             return
                         saved = []
+                        auto_created = []
                         c_cnt = u_cnt = s_cnt = 0
                         for it in items:
                             existed = it["account_id"] in existing
@@ -1884,7 +1956,13 @@ def make_handler(app: PanelApp):
                                 s_cnt += 1
                                 continue
                             try:
-                                acc = app.store.platforms.upsert_account(pid, it, source="import", explicit_enabled=it.get("enabled"))
+                                acc = app.store.platforms.upsert_account(
+                                    pid,
+                                    it,
+                                    source="import",
+                                    explicit_enabled=it.get("enabled"),
+                                    auto_created_out=auto_created,
+                                )
                                 saved.append(acc)
                                 if existed:
                                     u_cnt += 1
@@ -1930,6 +2008,7 @@ def make_handler(app: PanelApp):
                                 "partial": bool(errors),
                                 "error_count": len(errors),
                                 "errors": errors,
+                                "auto_schedules_created": [x["time"] for x in auto_created],
                             },
                         )
                         return
@@ -2125,14 +2204,24 @@ def make_handler(app: PanelApp):
                             )
                             if res.get("status") == "done":
                                 app.consume_platform_auth_session(auth_id)
+                                auto_created = []
                                 norm = _normalize_platform_entry(pid, {
                                     "remark": remark,
                                     "access_token": res["access_token"],
                                     "refresh_token": res["refresh_token"],
                                     "office_identity": res.get("office_identity", ""),
                                 })
-                                acc = app.store.platforms.upsert_account(pid, norm, source="qr")
-                                self._send_json(HTTPStatus.OK, {"ok": True, "status": "done", "message": f"商汤小浣熊账号「{acc['display_name']}」扫码入库成功", "account": acc})
+                                acc = app.store.platforms.upsert_account(pid, norm, source="qr", auto_created_out=auto_created)
+                                self._send_json(
+                                    HTTPStatus.OK,
+                                    {
+                                        "ok": True,
+                                        "status": "done",
+                                        "message": f"商汤小浣熊账号「{acc['display_name']}」扫码入库成功",
+                                        "account": acc,
+                                        "auto_schedules_created": [x["time"] for x in auto_created],
+                                    },
+                                )
                                 return
                             if res.get("status") == "error":
                                 app.consume_platform_auth_session(auth_id)
@@ -2146,14 +2235,24 @@ def make_handler(app: PanelApp):
                             res = poll_qoder_device_login(sess_data["poll_url"], proxy=opts.get("proxy", ""))
                             if res.get("status") == "done":
                                 app.consume_platform_auth_session(auth_id)
+                                auto_created = []
                                 norm = _normalize_platform_entry(pid, {
                                     "remark": remark,
                                     "access_token": res["access_token"],
                                     "refresh_token": res["refresh_token"],
                                     "uid": res.get("uid", ""),
                                 })
-                                acc = app.store.platforms.upsert_account(pid, norm, source="oauth")
-                                self._send_json(HTTPStatus.OK, {"ok": True, "status": "done", "message": f"{PLATFORM_REGISTRY[pid]['name']}账号「{acc['display_name']}」授权入库成功", "account": acc})
+                                acc = app.store.platforms.upsert_account(pid, norm, source="oauth", auto_created_out=auto_created)
+                                self._send_json(
+                                    HTTPStatus.OK,
+                                    {
+                                        "ok": True,
+                                        "status": "done",
+                                        "message": f"{PLATFORM_REGISTRY[pid]['name']}账号「{acc['display_name']}」授权入库成功",
+                                        "account": acc,
+                                        "auto_schedules_created": [x["time"] for x in auto_created],
+                                    },
+                                )
                                 return
                             if res.get("status") == "error":
                                 app.consume_platform_auth_session(auth_id)
@@ -2165,6 +2264,7 @@ def make_handler(app: PanelApp):
                             res = poll_minimax_device_login(sess_data, proxy=opts.get("proxy", ""))
                             if res.get("status") == "done":
                                 app.consume_platform_auth_session(auth_id)
+                                auto_created = []
                                 norm = _normalize_platform_entry(pid, {
                                     "remark": remark,
                                     "site": res.get("site", "cn"),
@@ -2172,8 +2272,17 @@ def make_handler(app: PanelApp):
                                     "refresh_token": res["refresh_token"],
                                     "expires_at_ms": res["expires_at_ms"],
                                 })
-                                acc = app.store.platforms.upsert_account(pid, norm, source="oauth")
-                                self._send_json(HTTPStatus.OK, {"ok": True, "status": "done", "message": f"MiniMax 账号「{acc['display_name']}」授权入库成功", "account": acc})
+                                acc = app.store.platforms.upsert_account(pid, norm, source="oauth", auto_created_out=auto_created)
+                                self._send_json(
+                                    HTTPStatus.OK,
+                                    {
+                                        "ok": True,
+                                        "status": "done",
+                                        "message": f"MiniMax 账号「{acc['display_name']}」授权入库成功",
+                                        "account": acc,
+                                        "auto_schedules_created": [x["time"] for x in auto_created],
+                                    },
+                                )
                                 return
                             if res.get("status") == "error":
                                 app.consume_platform_auth_session(auth_id)
@@ -2195,14 +2304,23 @@ def make_handler(app: PanelApp):
                             return
                         if auth_id:
                             app.consume_platform_auth_session(auth_id)
+                        auto_created = []
                         norm = _normalize_platform_entry("raccoon", {
                             "remark": remark,
                             "access_token": res["access_token"],
                             "refresh_token": res["refresh_token"],
                             "office_identity": res.get("office_identity", ""),
                         })
-                        acc = app.store.platforms.upsert_account("raccoon", norm, source="oauth")
-                        self._send_json(HTTPStatus.OK, {"ok": True, "message": f"商汤小浣熊账号「{acc['display_name']}」回调入库成功", "account": acc})
+                        acc = app.store.platforms.upsert_account("raccoon", norm, source="oauth", auto_created_out=auto_created)
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": True,
+                                "message": f"商汤小浣熊账号「{acc['display_name']}」回调入库成功",
+                                "account": acc,
+                                "auto_schedules_created": [x["time"] for x in auto_created],
+                            },
+                        )
                         return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "接口地址不存在"})

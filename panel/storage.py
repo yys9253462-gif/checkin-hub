@@ -5,11 +5,13 @@ import contextlib
 import copy
 import datetime
 import errno
+import hashlib
 import json
 import math
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -94,6 +96,153 @@ DEFAULT_SCHEDULES = [
         "enabled": True,
     },
 ]
+
+# 全 8 大平台官方最佳错峰定时预设（新增账号时自动按窗口分配无冲突时间；Qoder 严守 10:00 开窗后）
+PLATFORM_AUTO_SCHEDULE_PRESETS = {
+    "cn": {
+        "window_start": 5,       # 00:05
+        "window_end": 1435,      # 23:55
+        "slots": [
+            ("早间签到", "07:00", "full"),
+            ("午间补漏", "12:00", "full"),
+            ("夜猫子窗口", "23:30", "full"),
+        ],
+    },
+    "intl": {
+        "window_start": 5,       # 00:05
+        "window_end": 1435,      # 23:55
+        "slots": [
+            ("国际版早间签到", "07:15", "full"),
+            ("国际版午后保活", "13:15", "full"),
+            ("国际版晚间复查", "21:15", "full"),
+        ],
+    },
+    "raccoon": {
+        "window_start": 10,      # 00:10
+        "window_end": 1430,      # 23:50
+        "slots": [
+            ("小浣熊早间签到", "08:10", "full"),
+            ("小浣熊午后补漏", "14:10", "full"),
+        ],
+    },
+    "qoder_cn": {
+        "window_start": 605,     # 10:05（严守 10:00 开窗后）
+        "window_end": 1425,      # 23:45
+        "slots": [
+            ("Qoder国内首发", "10:15", "full"),
+            ("Qoder国内补签", "15:15", "full"),
+        ],
+    },
+    "qoder_global": {
+        "window_start": 605,     # 10:05（严守 10:00 开窗后）
+        "window_end": 1425,      # 23:45
+        "slots": [
+            ("Qoder国际首发", "10:30", "full"),
+            ("Qoder国际补签", "15:30", "full"),
+        ],
+    },
+    "minimax": {
+        "window_start": 10,      # 00:10
+        "window_end": 1430,      # 23:50
+        "slots": [
+            ("MiniMax早间签到", "08:30", "full"),
+            ("MiniMax午后补漏", "16:30", "full"),
+        ],
+    },
+    "trae": {
+        "window_start": 10,      # 00:10
+        "window_end": 1430,      # 23:50
+        "slots": [
+            ("Trae早间首发", "09:05", "full"),
+            ("Trae午间错峰", "13:40", "full"),
+            ("Trae晚间补漏", "20:10", "full"),
+        ],
+    },
+    "doubaowork": {
+        "window_start": 10,      # 00:10
+        "window_end": 1430,      # 23:50
+        "slots": [
+            ("豆包工作早间签到", "08:50", "full"),
+            ("豆包工作傍晚补漏", "17:20", "full"),
+        ],
+    },
+}
+
+
+def _hhmm_to_minutes(raw_time) -> int:
+    """将 HH:MM 文本或整数分钟规范转换为 [0, 1439] 分钟数，非法返回 -1。"""
+    if isinstance(raw_time, int) and not isinstance(raw_time, bool):
+        return raw_time if 0 <= raw_time <= 1439 else -1
+    text = str(raw_time or "").strip()
+    parts = text.split(":")
+    if len(parts) != 2:
+        return -1
+    try:
+        hh, mm = int(parts[0]), int(parts[1])
+    except ValueError:
+        return -1
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return -1
+    return hh * 60 + mm
+
+
+def _minutes_to_hhmm(minutes: int) -> str:
+    """将 [0, 1439] 分钟数格式化为 24 小时制 HH:MM 字符串。"""
+    val = int(minutes) % 1440
+    return f"{val // 60:02d}:{val % 60:02d}"
+
+
+def _circular_minute_distance(a: int, b: int) -> int:
+    """计算两个 24 小时分钟点之间的跨午夜最小距离（单位：分钟）。"""
+    diff = abs(int(a) - int(b)) % 1440
+    return min(diff, 1440 - diff)
+
+
+def allocate_non_conflicting_time(
+    existing_minutes,
+    preferred_hhmm,
+    min_gap: int = 10,
+    window_start: int = 0,
+    window_end: int = 1439,
+) -> str:
+    """在指定时间窗口内为定时任务分配无冲突错峰时间（跨午夜最小间距优先 min_gap，满载时优雅降级 5->1 分钟）。"""
+    w_start = max(0, min(1439, int(window_start)))
+    w_end = max(w_start, min(1439, int(window_end)))
+
+    pref = _hhmm_to_minutes(preferred_hhmm)
+    if pref < 0:
+        pref = w_start
+    pref = max(w_start, min(w_end, pref))
+
+    occupied = set()
+    for item in existing_minutes or []:
+        m = _hhmm_to_minutes(item)
+        if 0 <= m <= 1439:
+            occupied.add(m)
+
+    if not occupied:
+        return _minutes_to_hhmm(pref)
+
+    # 优先从期望时间起向后顺延，若窗尾无空位再向前近邻搜索，确保严守 [w_start, w_end]
+    search_order = list(range(pref, w_end + 1)) + list(range(pref - 1, w_start - 1, -1))
+
+    gap_ladder = []
+    for g in (max(1, int(min_gap)), 5, 1):
+        if g not in gap_ladder and g <= max(1, int(min_gap)):
+            gap_ladder.append(g)
+    if 1 not in gap_ladder:
+        gap_ladder.append(1)
+
+    for gap in gap_ladder:
+        for cand in search_order:
+            if all(_circular_minute_distance(cand, ex) >= gap for ex in occupied):
+                return _minutes_to_hhmm(cand)
+
+    # 极端满载兜底：返回首个未完全重合的分钟，或退回窗口内期望时间
+    for cand in search_order:
+        if cand not in occupied:
+            return _minutes_to_hhmm(cand)
+    return _minutes_to_hhmm(pref)
 
 # 默认配置结构
 DEFAULT_CONFIG = {
@@ -853,6 +1002,29 @@ def summarize_accounts_checkin_stats(accounts: list) -> dict:
     }
 
 
+def account_needs_today_checkin_retry(entry: dict, today_str: str = None) -> bool:
+    """判断单个账号条目是否需要今日补签（排除今日已签到成功与凭据已失效账号）。"""
+    cs = build_account_checkin_status(entry, today_str=today_str)
+    return str(cs.get("state") or "never").strip().lower() not in ("success", "auth_failed")
+
+
+# 国内版上游引擎共享辅助状态文件清单（同平台并发执行时拷贝进隔离目录，结束后加锁安全合并）
+CN_AUX_STATE_FILES = (
+    "workbuddy_benefit_state.json",
+    "workbuddy_sign_retry.json",
+    "workbuddy_activity_state.json",
+)
+
+
+def _cn_sign_retry_key_from_token(access_token: str) -> str:
+    """复现上游国内版引擎的补签队列键名规则（取访问令牌中的用户标识哈希前 16 位）。"""
+    payload = decode_jwt_payload(access_token)
+    uid = str(payload.get("sub") or "").strip()
+    if not uid:
+        return ""
+    return hashlib.sha256(f"workbuddy-sign-retry:{uid}".encode("utf-8")).hexdigest()[:16]
+
+
 def _parse_ref_date(ref_run_at: str, default_date: datetime.date) -> datetime.date:
     text = str(ref_run_at or "").strip()
     if len(text) >= 10:
@@ -1306,7 +1478,11 @@ class PanelStore:
 
         # 多平台物理隔离保险库（6 个新增平台均置于 data/platforms/<pid>/，不触碰原有双区文件）
         from .platforms import PlatformVaultStore
-        self.platforms = PlatformVaultStore(self.data_dir, self._lock)
+        self.platforms = PlatformVaultStore(
+            self.data_dir,
+            self._lock,
+            on_account_upserted=self.ensure_platform_auto_schedules,
+        )
 
     @contextlib.contextmanager
     def _connect(self):
@@ -1465,7 +1641,7 @@ class PanelStore:
         time_re = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
         cleaned = []
         seen_ids = set()
-        enabled_times = set()
+        enabled_edition_times = set()
         if not isinstance(schedules, list):
             raise ValueError("定时计划列表格式不正确")
         if len(schedules) > 48:
@@ -1490,9 +1666,11 @@ class PanelStore:
             name = CONTROL_CHAR_RE.sub("", str(item.get("name") or f"定时任务 {t_str}").strip())[:32] or f"定时任务 {t_str}"
             is_enabled = bool(item.get("enabled", True))
             if is_enabled:
-                if t_str in enabled_times:
-                    raise ValueError(f"存在重复的启用时间点（{t_str}），同一分钟仅支持配置一条启用计划")
-                enabled_times.add(t_str)
+                ed_time_key = (edition, t_str)
+                if ed_time_key in enabled_edition_times:
+                    p_name = PLATFORM_REGISTRY[edition]["name"]
+                    raise ValueError(f"平台「{p_name}」存在重复的启用时间点（{t_str}），同一平台同一分钟仅支持配置一条启用计划")
+                enabled_edition_times.add(ed_time_key)
             cleaned.append(
                 {
                     "id": sid,
@@ -1512,6 +1690,187 @@ class PanelStore:
             }
             self.save_config(cfg)
             return cfg["scheduler"]
+
+    def _platform_has_enabled_accounts_locked(self, edition: str) -> bool:
+        """检查指定平台当前是否存在至少 1 个已启用账号。"""
+        ed = str(edition or "cn").strip().lower()
+        if ed == "cn":
+            vault = self.load_vault()
+        elif ed == "intl":
+            vault = self.load_intl_vault()
+        else:
+            from .platforms import is_generic_platform
+            if not is_generic_platform(ed):
+                return False
+            vault = self.platforms.load_vault(ed)
+        return any(isinstance(v, dict) and v.get("enabled", True) for v in vault.values())
+
+    def ensure_platform_auto_schedules(self, edition: str, save: bool = True) -> list:
+        """当指定平台已有启用账号且尚无任何定时计划时，自动分配无冲突错峰计划并落盘。"""
+        ed = str(edition or "cn").strip().lower()
+        preset = PLATFORM_AUTO_SCHEDULE_PRESETS.get(ed)
+        if not preset:
+            return []
+
+        with self._lock:
+            if not self._platform_has_enabled_accounts_locked(ed):
+                return []
+            cfg = self.load_config()
+            sched_cfg = cfg.get("scheduler") or {}
+            schedules = [copy.deepcopy(s) for s in (sched_cfg.get("schedules") or []) if isinstance(s, dict)]
+
+            # 若该平台已存在任意定时任务（无论启停），绝不重复堆叠
+            if any(str(s.get("edition") or "cn").strip().lower() == ed for s in schedules):
+                return []
+
+            existing_minutes = []
+            seen_ids = set()
+            for s in schedules:
+                sid_old = str(s.get("id") or "").strip()
+                if sid_old:
+                    seen_ids.add(sid_old)
+                m = _hhmm_to_minutes(s.get("time"))
+                if m >= 0:
+                    existing_minutes.append(m)
+
+            created = []
+            for idx, (slot_name, pref_time, slot_mode) in enumerate(preset["slots"], start=1):
+                alloc_time = allocate_non_conflicting_time(
+                    existing_minutes,
+                    pref_time,
+                    min_gap=10,
+                    window_start=preset["window_start"],
+                    window_end=preset["window_end"],
+                )
+                alloc_min = _hhmm_to_minutes(alloc_time)
+                if alloc_min >= 0:
+                    existing_minutes.append(alloc_min)
+                sid = f"sch-auto-{ed}-{idx}"
+                if sid in seen_ids:
+                    sid = f"sch-auto-{ed}-{idx}-{secrets.token_hex(3)}"
+                seen_ids.add(sid)
+                new_item = {
+                    "id": sid,
+                    "name": slot_name,
+                    "time": alloc_time,
+                    "mode": slot_mode,
+                    "edition": ed,
+                    "enabled": True,
+                    "auto_created": True,
+                }
+                schedules.append(new_item)
+                created.append(copy.deepcopy(new_item))
+
+            if created and save:
+                schedules.sort(key=lambda x: str(x.get("time") or ""))
+                cfg["scheduler"] = {
+                    "enabled": bool(sched_cfg.get("enabled", True)),
+                    "schedules": schedules,
+                }
+                self.save_config(cfg)
+            return created
+
+    def ensure_all_active_platforms_scheduled(self) -> list:
+        """为全部已有启用账号但尚无定时计划的平台一次性无损补齐无冲突错峰定时任务。"""
+        from .platforms import PLATFORM_ORDER
+        all_created = []
+        with self._lock:
+            for pid in PLATFORM_ORDER:
+                created = self.ensure_platform_auto_schedules(pid, save=True)
+                if created:
+                    all_created.extend(created)
+        return all_created
+
+    def auto_arrange_schedules(self) -> dict:
+        """一键补齐所有已启用平台的定时计划，并重排间隔不足 10 分钟或 Qoder 早于 10:00 开窗的冲突计划。"""
+        with self._lock:
+            created_list = self.ensure_all_active_platforms_scheduled()
+            cfg = self.load_config()
+            sched_cfg = cfg.get("scheduler") or {}
+            schedules = [copy.deepcopy(s) for s in (sched_cfg.get("schedules") or []) if isinstance(s, dict)]
+
+            # 先按时间升序稳定排序，让既有较早计划优先保留原时间点
+            schedules.sort(key=lambda x: (str(x.get("time") or ""), str(x.get("id") or "")))
+            placed_minutes = []
+            adjusted_list = []
+
+            for item in schedules:
+                if not item.get("enabled", True):
+                    continue
+                ed = str(item.get("edition") or "cn").strip().lower()
+                preset = PLATFORM_AUTO_SCHEDULE_PRESETS.get(ed) or {"window_start": 5, "window_end": 1435}
+                w_start = int(preset["window_start"])
+                w_end = int(preset["window_end"])
+                orig_time = str(item.get("time") or "").strip()
+                orig_min = _hhmm_to_minutes(orig_time)
+                is_qoder_early = ed in ("qoder_cn", "qoder_global") and (orig_min < 0 or orig_min < 600)
+                is_out_of_window = orig_min < 0 or orig_min < w_start or orig_min > w_end
+                has_conflict = (orig_min >= 0) and any(
+                    _circular_minute_distance(orig_min, pm) < 10 for pm in placed_minutes
+                )
+
+                if is_qoder_early or is_out_of_window or has_conflict:
+                    if is_qoder_early:
+                        pref = "10:15" if ed == "qoder_cn" else "10:30"
+                    elif orig_min >= 0:
+                        pref = orig_time
+                    else:
+                        pref = _minutes_to_hhmm(w_start)
+                    new_time = allocate_non_conflicting_time(
+                        placed_minutes,
+                        pref,
+                        min_gap=10,
+                        window_start=w_start,
+                        window_end=w_end,
+                    )
+                    new_min = _hhmm_to_minutes(new_time)
+                    if new_time != orig_time:
+                        reason = (
+                            "Qoder 需在 10:00 开窗后执行"
+                            if is_qoder_early
+                            else "消除与相邻计划间隔不足 10 分钟的冲突"
+                        )
+                        adjusted_list.append(
+                            {
+                                "id": str(item.get("id") or ""),
+                                "name": str(item.get("name") or orig_time),
+                                "edition": ed,
+                                "old_time": orig_time,
+                                "new_time": new_time,
+                                "reason": reason,
+                            }
+                        )
+                        item["time"] = new_time
+                    if new_min >= 0:
+                        placed_minutes.append(new_min)
+                else:
+                    placed_minutes.append(orig_min)
+
+            if created_list or adjusted_list:
+                schedules.sort(key=lambda x: str(x.get("time") or ""))
+                cfg["scheduler"] = {
+                    "enabled": bool(sched_cfg.get("enabled", True)),
+                    "schedules": schedules,
+                }
+                self.save_config(cfg)
+
+            if created_list and adjusted_list:
+                msg = f"已自动补齐 {len(created_list)} 条定时计划，并错峰重排 {len(adjusted_list)} 条冲突或早于开窗计划"
+            elif created_list:
+                msg = f"已为已启用平台自动补齐 {len(created_list)} 条错峰定时计划"
+            elif adjusted_list:
+                msg = f"已自动错峰重排 {len(adjusted_list)} 条冲突或早于开窗的定时计划"
+            else:
+                msg = "所有已启用平台均已配置定时计划，且各时间点间隔均满足至少 10 分钟无冲突"
+
+            return {
+                "scheduler": cfg["scheduler"],
+                "created": created_list,
+                "adjusted": adjusted_list,
+                "created_count": len(created_list),
+                "adjusted_count": len(adjusted_list),
+                "message": msg,
+            }
 
     def update_intl_options(self, data: dict) -> dict:
         """校验并更新国际版执行与代理策略（代理留空保留原值，传 clear_proxy 清空）。"""
@@ -2101,6 +2460,7 @@ class PanelStore:
         enabled: bool = True,
         source: str = "sms",
         explicit_enabled=None,
+        auto_created_out: list = None,
     ) -> dict:
         """新增或更新单个账号凭据（保留历史统计字段，换发新凭据时自动清除旧失效状态）。"""
         key = _validate_account_key(phone)
@@ -2162,6 +2522,10 @@ class PanelStore:
                 **persisted_ck,
             }
             self.save_vault(vault)
+            if final_enabled:
+                created_sch = self.ensure_platform_auto_schedules("cn", save=True)
+                if auto_created_out is not None and created_sch:
+                    auto_created_out.extend(created_sch)
             return self._serialize_account_public(key, vault[key])
 
     def set_account_meta(self, phone: str, enabled=None, remark=None) -> dict:
@@ -2176,6 +2540,8 @@ class PanelStore:
             if remark is not None:
                 vault[key]["remark"] = CONTROL_CHAR_RE.sub("", str(remark).strip())[:40]
             self.save_vault(vault)
+            if vault[key].get("enabled", True):
+                self.ensure_platform_auto_schedules("cn", save=True)
             return self._serialize_account_public(key, vault[key])
 
     def delete_account(self, phone: str) -> bool:
@@ -2325,8 +2691,169 @@ class PanelStore:
             include_remark=include_remark,
         )
 
-    def prepare_engine_state(self, target_phone: str = "") -> list:
-        """在执行签到前，把本次要运行的账号同步到引擎隔离状态目录。"""
+    def select_cn_accounts_for_run(
+        self,
+        target_phone: str = "",
+        only_unsuccessful: bool = False,
+        exclude_keys=None,
+    ) -> list:
+        """只读筛选本次待执行的国内版账号键列表（不写磁盘状态文件）。"""
+        exclude_set = {str(k).strip() for k in (exclude_keys or []) if str(k).strip()}
+        with self._lock:
+            vault = self.load_vault()
+            selected_keys = []
+            for key, ent in vault.items():
+                if not isinstance(ent, dict):
+                    continue
+                if target_phone:
+                    if key != target_phone:
+                        continue
+                else:
+                    if not ent.get("enabled", True):
+                        continue
+                if key in exclude_set:
+                    continue
+                if only_unsuccessful and not account_needs_today_checkin_retry(ent):
+                    continue
+                selected_keys.append(key)
+            return selected_keys
+
+    def _copy_cn_aux_state_to_dir_locked(self, dest_dir: Path) -> None:
+        """将公共国内版状态目录中的辅助状态文件安全只读拷贝至单次运行隔离目录。"""
+        for fname in CN_AUX_STATE_FILES:
+            src = self.state_dir / fname
+            if not src.is_file():
+                continue
+            dst = dest_dir / fname
+            try:
+                raw = src.read_bytes()
+                dst.write_bytes(raw)
+                try:
+                    os.chmod(str(dst), 0o600)
+                except OSError:
+                    pass
+            except OSError:
+                continue
+
+    def _merge_cn_aux_state_from_dir_locked(self, src_dir: Path, owned_retry_keys: set) -> None:
+        """将单次隔离目录产出的补签队列、礼包防重与活跃状态安全合并回公共国内版状态目录。"""
+        today_str = now_shanghai().strftime("%Y-%m-%d")
+
+        # 1. 合并补签队列文件（仅更新或清理本轮所属账号哈希，绝不误删其他并行任务写入的待补签项）
+        retry_src = src_dir / "workbuddy_sign_retry.json"
+        retry_pub = self.state_dir / "workbuddy_sign_retry.json"
+        if retry_src.is_file() or (retry_pub.is_file() and owned_retry_keys):
+            pub_data = {}
+            if retry_pub.is_file():
+                try:
+                    raw_pub = json.loads(retry_pub.read_text(encoding="utf-8"))
+                    if isinstance(raw_pub, dict):
+                        pub_data = {
+                            k: v
+                            for k, v in raw_pub.items()
+                            if isinstance(v, dict) and str(v.get("day") or "") == today_str
+                        }
+                except Exception:
+                    pub_data = {}
+            src_data = {}
+            if retry_src.is_file():
+                try:
+                    raw_src = json.loads(retry_src.read_text(encoding="utf-8"))
+                    if isinstance(raw_src, dict):
+                        src_data = {
+                            k: v
+                            for k, v in raw_src.items()
+                            if isinstance(v, dict) and str(v.get("day") or "") == today_str
+                        }
+                except Exception:
+                    src_data = {}
+
+            merged_retry = dict(pub_data)
+            for owned_k in owned_retry_keys:
+                if owned_k not in src_data:
+                    merged_retry.pop(owned_k, None)
+            for k, v in src_data.items():
+                prev = merged_retry.get(k)
+                if k in owned_retry_keys or not isinstance(prev, dict):
+                    merged_retry[k] = v
+                else:
+                    prev_ts = int(prev.get("last_failure_at") or prev.get("started_at") or 0)
+                    cur_ts = int(v.get("last_failure_at") or v.get("started_at") or 0)
+                    if cur_ts >= prev_ts:
+                        merged_retry[k] = v
+            if merged_retry != pub_data or (retry_src.is_file() and not retry_pub.is_file()):
+                _atomic_write_json(retry_pub, merged_retry, 0o600)
+
+        # 2. 合并礼包期次防重与每日活跃去重文件（纯增量字典按账号/期次键合并）
+        for fname in ("workbuddy_benefit_state.json", "workbuddy_activity_state.json"):
+            aux_src = src_dir / fname
+            if not aux_src.is_file():
+                continue
+            aux_pub = self.state_dir / fname
+            try:
+                src_obj = json.loads(aux_src.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(src_obj, dict):
+                continue
+            pub_obj = {}
+            if aux_pub.is_file():
+                try:
+                    raw_pub = json.loads(aux_pub.read_text(encoding="utf-8"))
+                    if isinstance(raw_pub, dict):
+                        pub_obj = raw_pub
+                except Exception:
+                    pub_obj = {}
+            merged = dict(pub_obj)
+            merged.update(src_obj)
+            if merged != pub_obj or not aux_pub.is_file():
+                _atomic_write_json(aux_pub, merged, 0o600)
+
+    def has_due_cn_sign_retry(self, now_ts: int = None) -> bool:
+        """检查国内版补签状态文件中是否存在北京时间当日且已到点的待补签账号。"""
+        if now_ts is None:
+            now_dt = now_shanghai()
+            cur_ts = int(now_dt.timestamp())
+            today_str = now_dt.strftime("%Y-%m-%d")
+        else:
+            cur_ts = int(now_ts)
+            today_str = datetime.datetime.fromtimestamp(cur_ts, TZ_SHANGHAI).strftime("%Y-%m-%d")
+
+        retry_file = self.state_dir / "workbuddy_sign_retry.json"
+        with self._lock:
+            if not retry_file.is_file():
+                return False
+            try:
+                raw = json.loads(retry_file.read_text(encoding="utf-8"))
+            except Exception:
+                return False
+            if not isinstance(raw, dict):
+                return False
+            for rec in raw.values():
+                if not isinstance(rec, dict):
+                    continue
+                if str(rec.get("day") or "").strip() != today_str:
+                    continue
+                try:
+                    next_at = int(rec.get("next_at") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if next_at > 0 and cur_ts >= next_at:
+                    return True
+            return False
+
+    def prepare_engine_state(
+        self,
+        target_phone: str = "",
+        only_unsuccessful: bool = False,
+        state_dir: Path = None,
+        exclude_keys=None,
+    ) -> list:
+        """在执行签到前，把本次要运行的账号同步到引擎隔离状态目录（支持并发独立子目录）。"""
+        dest_dir = Path(state_dir).resolve() if state_dir is not None else self.state_dir
+        is_isolated = dest_dir != self.state_dir
+        exclude_set = {str(k).strip() for k in (exclude_keys or []) if str(k).strip()}
+
         with self._lock:
             vault = self.load_vault()
             selected_keys = []
@@ -2340,6 +2867,10 @@ class PanelStore:
                 else:
                     if not ent.get("enabled", True):
                         continue
+                if key in exclude_set:
+                    continue
+                if only_unsuccessful and not account_needs_today_checkin_retry(ent):
+                    continue
                 selected_keys.append(key)
                 row = {
                     "refresh_token": str(ent.get("refresh_token") or ""),
@@ -2349,8 +2880,19 @@ class PanelStore:
                     row["updated"] = str(ent["updated"])
                 engine_store[key] = row
 
-            refresh_file = self.state_dir / "wb_refresh_tokens.json"
-            token_txt = self.state_dir / "WORKBUDDY_ACCESS_TOKEN.txt"
+            if is_isolated and not selected_keys:
+                return []
+
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(str(dest_dir), 0o700)
+            except OSError:
+                pass
+            if is_isolated:
+                self._copy_cn_aux_state_to_dir_locked(dest_dir)
+
+            refresh_file = dest_dir / "wb_refresh_tokens.json"
+            token_txt = dest_dir / "WORKBUDDY_ACCESS_TOKEN.txt"
             _atomic_write_json(refresh_file, engine_store, 0o600)
             try:
                 if token_txt.exists():
@@ -2365,11 +2907,14 @@ class PanelStore:
         account_results: dict,
         mode: str = "full",
         run_id: int = 0,
+        state_dir: Path = None,
     ) -> None:
-        """执行结束后，把引擎轮换产生的新令牌（经合法性校验）与本次运行摘要安全回写进保险库。"""
+        """执行结束后，把引擎轮换产生的新令牌（经合法性校验）与本次运行摘要安全回写进保险库，并合并隔离辅助状态。"""
+        src_dir = Path(state_dir).resolve() if state_dir is not None else self.state_dir
+        is_isolated = src_dir != self.state_dir
         with self._lock:
             vault = self.load_vault()
-            refresh_file = self.state_dir / "wb_refresh_tokens.json"
+            refresh_file = src_dir / "wb_refresh_tokens.json"
             engine_store = {}
             if refresh_file.exists():
                 try:
@@ -2381,13 +2926,20 @@ class PanelStore:
 
             changed = False
             run_time = now_str()
+            owned_retry_keys = set()
             for key in selected_keys:
                 if key not in vault or not isinstance(vault[key], dict):
                     continue
+                old_at_k = _cn_sign_retry_key_from_token(str(vault[key].get("access_token") or ""))
+                if old_at_k:
+                    owned_retry_keys.add(old_at_k)
                 eng = engine_store.get(key)
                 if isinstance(eng, dict):
                     new_rt = str(eng.get("refresh_token") or "").strip()
                     new_at = str(eng.get("access_token") or "").strip()
+                    new_at_k = _cn_sign_retry_key_from_token(new_at)
+                    if new_at_k:
+                        owned_retry_keys.add(new_at_k)
                     cand_at = new_at or str(vault[key].get("access_token") or "")
                     cand_rt = new_rt or str(vault[key].get("refresh_token") or "")
                     # 仅在轮换出的凭据通过结构校验时回写，防止损坏文件覆盖有效凭据
@@ -2423,6 +2975,8 @@ class PanelStore:
 
             if changed:
                 self.save_vault(vault)
+            if is_isolated:
+                self._merge_cn_aux_state_from_dir_locked(src_dir, owned_retry_keys)
 
     # ---------------- 国际版账号令牌保险库（与国内版物理隔离） ----------------
 
@@ -2450,6 +3004,7 @@ class PanelStore:
         enabled: bool = True,
         source: str = "oauth",
         explicit_enabled=None,
+        auto_created_out: list = None,
     ) -> dict:
         """新增或更新单个国际版账号凭据（物理隔离于国内版保险库）。"""
         errors = validate_intl_credential_pair(access_token, refresh_token)
@@ -2514,6 +3069,10 @@ class PanelStore:
                 **persisted_ck,
             }
             self.save_intl_vault(vault)
+            if final_enabled:
+                created_sch = self.ensure_platform_auto_schedules("intl", save=True)
+                if auto_created_out is not None and created_sch:
+                    auto_created_out.extend(created_sch)
             return self._serialize_intl_account_public(key, vault[key])
 
     def set_intl_account_meta(self, uid: str, enabled=None, remark=None) -> dict:
@@ -2528,6 +3087,8 @@ class PanelStore:
             if remark is not None:
                 vault[key]["remark"] = CONTROL_CHAR_RE.sub("", str(remark).strip())[:40]
             self.save_intl_vault(vault)
+            if vault[key].get("enabled", True):
+                self.ensure_platform_auto_schedules("intl", save=True)
             return self._serialize_intl_account_public(key, vault[key])
 
     def delete_intl_account(self, uid: str) -> bool:
@@ -2677,8 +3238,49 @@ class PanelStore:
 
         return format_intl_credentials_export(rows, fmt_key)
 
-    def prepare_intl_engine_state(self, target_uid: str = "") -> tuple:
-        """在执行国际版任务前，将本次要运行的账号写入隔离目录并构造 WORKBUDDY_INTL_TOKENS。"""
+    def select_intl_accounts_for_run(
+        self,
+        target_uid: str = "",
+        only_unsuccessful: bool = False,
+        exclude_keys=None,
+    ) -> list:
+        """只读筛选本次待执行的国际版账号键列表（不写磁盘状态文件）。"""
+        exclude_set = {str(k).strip() for k in (exclude_keys or []) if str(k).strip()}
+        with self._lock:
+            vault = self.load_intl_vault()
+            selected_keys = []
+            for key, ent in vault.items():
+                if not isinstance(ent, dict):
+                    continue
+                if target_uid:
+                    if key != target_uid:
+                        continue
+                else:
+                    if not ent.get("enabled", True):
+                        continue
+                if key in exclude_set:
+                    continue
+                if only_unsuccessful and not account_needs_today_checkin_retry(ent):
+                    continue
+                at = str(ent.get("access_token") or "").strip()
+                rt = str(ent.get("refresh_token") or "").strip()
+                if not at and not rt:
+                    continue
+                selected_keys.append(key)
+            return selected_keys
+
+    def prepare_intl_engine_state(
+        self,
+        target_uid: str = "",
+        only_unsuccessful: bool = False,
+        state_dir: Path = None,
+        exclude_keys=None,
+    ) -> tuple:
+        """在执行国际版任务前，将本次要运行的账号写入隔离目录并构造 WORKBUDDY_INTL_TOKENS（支持并发独立子目录）。"""
+        dest_dir = Path(state_dir).resolve() if state_dir is not None else self.intl_state_dir
+        is_isolated = dest_dir != self.intl_state_dir
+        exclude_set = {str(k).strip() for k in (exclude_keys or []) if str(k).strip()}
+
         with self._lock:
             vault = self.load_intl_vault()
             selected_keys = []
@@ -2693,6 +3295,10 @@ class PanelStore:
                 else:
                     if not ent.get("enabled", True):
                         continue
+                if key in exclude_set:
+                    continue
+                if only_unsuccessful and not account_needs_today_checkin_retry(ent):
+                    continue
                 at = str(ent.get("access_token") or "").strip()
                 rt = str(ent.get("refresh_token") or "").strip()
                 if not at and not rt:
@@ -2711,7 +3317,15 @@ class PanelStore:
                     row["updated"] = str(ent["updated"])
                 engine_store[key] = row
 
-            store_file = self.intl_state_dir / "wb_intl_tokens.json"
+            if is_isolated and not selected_keys:
+                return [], ""
+
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(str(dest_dir), 0o700)
+            except OSError:
+                pass
+            store_file = dest_dir / "wb_intl_tokens.json"
             _atomic_write_json(store_file, engine_store, 0o600)
             return selected_keys, "\n".join(env_lines)
 
@@ -2721,11 +3335,13 @@ class PanelStore:
         account_results: dict,
         mode: str = "full",
         run_id: int = 0,
+        state_dir: Path = None,
     ) -> None:
         """国际版任务结束后，把引擎续期产生的新令牌与本次运行摘要安全回写进国际版保险库。"""
+        src_dir = Path(state_dir).resolve() if state_dir is not None else self.intl_state_dir
         with self._lock:
             vault = self.load_intl_vault()
-            store_file = self.intl_state_dir / "wb_intl_tokens.json"
+            store_file = src_dir / "wb_intl_tokens.json"
             engine_store = {}
             if store_file.exists():
                 try:
@@ -2881,7 +3497,7 @@ class PanelStore:
         return True
 
     def mark_stale_runs_interrupted(self) -> int:
-        """服务重启时把异常遗留的运行中记录标记为已中断。"""
+        """服务重启时把异常遗留的运行中记录标记为已中断，并清理残留的单次并发临时目录。"""
         with self._lock:
             with self._connect() as conn:
                 cur = conn.execute(
@@ -2892,7 +3508,15 @@ class PanelStore:
                     """,
                     (now_str(), "\n[面板提示] 服务重启，上一次未结束的任务已自动标记为中断。\n"),
                 )
-                return int(cur.rowcount)
+                count = int(cur.rowcount)
+            for base_dir in (self.state_dir, self.intl_state_dir):
+                try:
+                    for sub in base_dir.glob(".run-*"):
+                        if sub.is_dir():
+                            shutil.rmtree(sub, ignore_errors=True)
+                except OSError:
+                    pass
+            return count
 
     def list_runs(self, limit: int = 30, edition: str = "") -> list:
         """查询最近运行记录列表（不含大段日志正文，支持按任意已注册平台筛选）。"""
@@ -3007,18 +3631,27 @@ class PanelStore:
                 conn.execute("DELETE FROM runs WHERE id=? AND status!='running'", (rid,))
             return "deleted"
 
-    def clear_finished_runs(self, active_run_id=None) -> tuple:
-        """清空全部已完成的运行历史，严格保留运行中记录，返回 (删除条数, 保留的运行中条数)。"""
+    def clear_finished_runs(self, active_run_id=None, active_run_ids=None) -> tuple:
+        """清空全部已完成的运行历史，严格保留所有运行中记录，返回 (删除条数, 保留的运行中条数)。"""
+        protected = set()
+        if active_run_id is not None:
+            protected.add(int(active_run_id))
+        if active_run_ids:
+            for rid in active_run_ids:
+                if rid is not None:
+                    protected.add(int(rid))
         with self._lock:
             with self._connect() as conn:
-                if active_run_id is not None:
+                if protected:
+                    sorted_ids = tuple(sorted(protected))
+                    placeholders = ",".join("?" for _ in sorted_ids)
                     cur = conn.execute(
-                        "DELETE FROM runs WHERE status!='running' AND id!=?",
-                        (int(active_run_id),),
+                        f"DELETE FROM runs WHERE status!='running' AND id NOT IN ({placeholders})",
+                        sorted_ids,
                     )
                     kept_row = conn.execute(
-                        "SELECT COUNT(*) AS cnt FROM runs WHERE status='running' OR id=?",
-                        (int(active_run_id),),
+                        f"SELECT COUNT(*) AS cnt FROM runs WHERE status='running' OR id IN ({placeholders})",
+                        sorted_ids,
                     ).fetchone()
                 else:
                     cur = conn.execute("DELETE FROM runs WHERE status!='running'")

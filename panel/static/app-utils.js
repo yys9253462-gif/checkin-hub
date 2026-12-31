@@ -691,18 +691,42 @@
     };
   }
 
+  function countRetryableAccounts(accounts) {
+    const list = Array.isArray(accounts) ? accounts : [];
+    let count = 0;
+    list.forEach((acc) => {
+      if (!acc) return;
+      if (acc.enabled === false || acc.health === "paused" || acc.health === "expired") return;
+      const cs = resolveAccountCheckinStatus(acc);
+      if (cs.state === "success" || cs.state === "auth_failed") return;
+      count += 1;
+    });
+    return count;
+  }
+
   function summarizeCheckinStatuses(accounts) {
     const list = Array.isArray(accounts) ? accounts : [];
     let ok = 0;
     let hardFail = 0;
     let warn = 0;
     let idle = 0;
+    let retryable = 0;
     list.forEach((acc) => {
       const cs = resolveAccountCheckinStatus(acc);
       if (cs.state === "success") ok += 1;
       else if (isCheckinHardFailedState(cs.state)) hardFail += 1;
       else if (cs.state === "rate_limited" || cs.state === "pending") warn += 1;
       else idle += 1;
+      if (
+        acc &&
+        acc.enabled !== false &&
+        acc.health !== "paused" &&
+        acc.health !== "expired" &&
+        cs.state !== "success" &&
+        cs.state !== "auth_failed"
+      ) {
+        retryable += 1;
+      }
     });
     return {
       total: list.length,
@@ -711,7 +735,109 @@
       warn: warn,
       fail: hardFail + warn,
       idle: idle,
+      retryable: retryable,
     };
+  }
+
+  function normalizeActiveRunState(active) {
+    const src = active && typeof active === "object" ? active : {};
+    const normalizedRuns = [];
+    const seenIds = new Set();
+
+    const pushRun = (raw) => {
+      if (!raw || typeof raw !== "object") return;
+      const rid = Number(raw.run_id != null ? raw.run_id : raw.id);
+      if (!Number.isFinite(rid) || rid <= 0) return;
+      const intId = Math.floor(rid);
+      if (seenIds.has(intId)) return;
+      seenIds.add(intId);
+      const hasKeysArr = Array.isArray(raw.account_keys);
+      const hasIdsArr = Array.isArray(raw.account_ids);
+      const keys = [];
+      if (hasKeysArr) {
+        raw.account_keys.forEach((k) => {
+          const s = String(k == null ? "" : k).trim();
+          if (s && keys.indexOf(s) === -1) keys.push(s);
+        });
+      }
+      if (hasIdsArr) {
+        raw.account_ids.forEach((k) => {
+          const s = String(k == null ? "" : k).trim();
+          if (s && keys.indexOf(s) === -1) keys.push(s);
+        });
+      }
+      normalizedRuns.push({
+        run_id: intId,
+        edition: String(raw.edition || "cn").trim().toLowerCase() || "cn",
+        mode: String(raw.mode || "full").trim() || "full",
+        target_masked: String(raw.target_masked || "").trim(),
+        target_account: String(raw.target_account || "").trim(),
+        account_keys: keys,
+        has_explicit_keys: hasKeysArr || hasIdsArr,
+        started_at: String(raw.started_at || "").trim(),
+        total_accounts: Number(raw.total_accounts) || 0,
+        line_count: Number(raw.line_count) || 0,
+        stopping: Boolean(raw.stopping),
+      });
+    };
+
+    if (Array.isArray(src.runs)) {
+      src.runs.forEach(pushRun);
+    } else if (src.running && Number(src.run_id) > 0) {
+      pushRun(src);
+    }
+
+    const activeCount = normalizedRuns.length;
+    const running = activeCount > 0;
+    const primary = running ? normalizedRuns[0] : null;
+    const topRunId = running
+      ? (seenIds.has(Number(src.run_id)) ? Number(src.run_id) : primary.run_id)
+      : null;
+
+    return {
+      running: running,
+      run_id: topRunId,
+      active_count: activeCount,
+      edition: primary ? String(src.edition || primary.edition || "cn") : "",
+      mode: primary ? String(src.mode || primary.mode || "full") : "",
+      target_masked: primary ? String(src.target_masked || primary.target_masked || "") : "",
+      started_at: primary ? String(src.started_at || primary.started_at || "") : "",
+      line_count: primary ? (Number(src.line_count != null ? src.line_count : primary.line_count) || 0) : 0,
+      runs: normalizedRuns,
+    };
+  }
+
+  function findRunningRunForAccount(acc, edition, activeRuns) {
+    if (!acc) return null;
+    const list = Array.isArray(activeRuns) ? activeRuns : (Array.isArray(state.activeRuns) ? state.activeRuns : []);
+    if (!list.length) return null;
+    const ed = String(edition || acc.edition || "cn").trim().toLowerCase() || "cn";
+    const candidates = [];
+    [acc.id, acc.account_id, acc.uid].forEach((val) => {
+      const s = String(val == null ? "" : val).trim();
+      if (s && candidates.indexOf(s) === -1) candidates.push(s);
+    });
+    if (!candidates.length) return null;
+
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i];
+      if (!r || String(r.edition || "cn").trim().toLowerCase() !== ed) continue;
+      const keys = Array.isArray(r.account_keys) ? r.account_keys : [];
+      if (keys.length > 0) {
+        if (candidates.some((c) => keys.indexOf(c) !== -1)) return r;
+        continue;
+      }
+      const targetAcc = String(r.target_account || "").trim();
+      if (targetAcc) {
+        if (candidates.indexOf(targetAcc) !== -1) return r;
+        continue;
+      }
+      // 仅在旧后端未下发 account_keys 且无 target_account 的整平台任务时，按启用状态兜底匹配
+      if (!r.has_explicit_keys && acc.enabled !== false && acc.health !== "paused") {
+        return r;
+      }
+    }
+    return null;
   }
 
   function formatRemoteIsoDate(raw) {
@@ -1274,7 +1400,7 @@
     setModalBusy, api, apiDownload, normalizeGenericAccount, getEditionAccounts, getSelectedSetForEdition,
     getAccountApiBase, renderEditionBadge, getBeijingDateKey, normalizeDailyTrend, formatTrendDayDetail, formatDiskUsage,
     isFocusInsidePlatformOptionsDrawer, formatShortTimeHm, formatCheckinShortTime, isCheckinHardFailedState, isCheckinAbnormalState,
-    getCheckinStatusTone, resolveAccountCheckinStatus, summarizeCheckinStatuses, formatRemoteIsoDate, getCreditExpiryDetail, buildCreditExpiryTooltip, getAccountSortName,
+    getCheckinStatusTone, resolveAccountCheckinStatus, countRetryableAccounts, summarizeCheckinStatuses, normalizeActiveRunState, findRunningRunForAccount, formatRemoteIsoDate, getCreditExpiryDetail, buildCreditExpiryTooltip, getAccountSortName,
     getAccountCreditsNum, parseGenericExpiryDays, getAccountMinDaysLeft, sortAccounts, buildMaskedAccountSummary, getExportScopeCounts,
     buildIntlExportSample, buildExportSample, getActiveExportFormatDefs, evaluateNotifyChannelStatus, classifyLogLine, highlightLogText,
     formatRunMetaCompact, validateTaskOptions,

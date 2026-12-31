@@ -151,7 +151,7 @@
           <div class="ver-rows">
             <div class="ver-row">
               <span class="ver-lbl">面板</span>
-              <span id="sidebar-ver-panel-val" class="ver-num">v2.2.1</span>
+              <span id="sidebar-ver-panel-val" class="ver-num">v2.2.2</span>
               <span id="sidebar-ver-panel-tag" class="ver-pill is-muted">待检</span>
             </div>
             <div class="ver-row">
@@ -201,6 +201,7 @@
             <kbd class="kbd">R</kbd>
           </button>
         </div>
+        <div id="active-runs-chips" class="active-runs-chips topbar-active-chips hidden" role="region" aria-label="并发运行中任务列表"></div>
       </header>
 
       <!-- 面板 1：总览 -->
@@ -288,7 +289,7 @@
             <div class="command-head">
               <div>
                 <h3>快捷调度指令</h3>
-                <p id="command-edition-desc" class="muted">单实例互斥执行，轮换后的刷新令牌自动原子写回本地保险库。</p>
+                <p id="command-edition-desc" class="muted">支持跨平台与不同账号并发执行，同账号自动防重入保护，轮换后的刷新令牌原子写回本地保险库。</p>
               </div>
               <div id="cmd-edition-switch" class="seg-group edition-mini-seg platform-seg-wrap" role="tablist" aria-label="快捷指令平台切换">
                 <button type="button" class="seg-btn active" data-cmd-edition="cn">WB 国内</button>
@@ -554,14 +555,20 @@
         <div class="card stack-md">
           <div class="card-header">
             <div>
-              <h3>北京时间自动定时计划</h3>
-              <p class="muted">建议始终保留 23:30 档以覆盖夜猫子活动窗口，修改后点击保存即刻生效。</p>
+              <div class="notify-title-row">
+                <h3>北京时间自动定时计划</h3>
+                <span id="schedule-queued-badge" class="badge badge-warn hidden" title="存在因同平台忙时或并发上限暂存的待补跑定时计划">排队中 0 项</span>
+              </div>
+              <p class="muted">建议始终保留 23:30 档以覆盖夜猫子活动窗口；添加任意平台账号后自动创建错峰计划，修改后点击保存即刻生效。</p>
             </div>
-            <label class="toggle-switch">
-              <input id="scheduler-enabled" type="checkbox">
-              <span class="toggle-track"></span>
-              <span class="toggle-label">自动调度总开关</span>
-            </label>
+            <div class="schedule-head-right">
+              <button id="btn-auto-arrange-schedules" type="button" class="btn btn-secondary btn-sm" title="为全部已添加账号的平台自动补齐推荐定时计划，并错峰重排同分钟或间隔过近的冲突节点">一键补全并错峰防冲突</button>
+              <label class="toggle-switch">
+                <input id="scheduler-enabled" type="checkbox">
+                <span class="toggle-track"></span>
+                <span class="toggle-label">自动调度总开关</span>
+              </label>
+            </div>
           </div>
           <div id="schedule-timeline-preview" class="day-timeline"></div>
           <div id="schedule-rows" class="stack-sm"></div>
@@ -885,6 +892,8 @@
                 <button id="btn-copy-log" type="button" class="btn btn-xs btn-secondary">复制全文</button>
               </div>
             </div>
+
+            <div id="logs-active-runs-strip" class="logs-active-strip hidden" role="region" aria-label="运行中并发任务切换"></div>
 
             <div class="terminal-toolbar">
               <div class="seg-group" id="log-filter-pills" role="tablist" aria-label="日志级别过滤">

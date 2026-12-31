@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""签到引擎调度执行器：互斥锁防并发、实时日志脱敏、结果精确解析、测试通知与上游同步。"""
+"""签到引擎并发调度执行器：多任务安全并发隔离、实时日志脱敏、结果精确解析、测试通知与上游同步。"""
 
 import base64
 import hashlib
@@ -9,6 +9,7 @@ import json
 import os
 import py_compile
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -107,6 +108,34 @@ MAX_LIVE_LINES = 8000
 TRIM_LIVE_KEEP = 6000
 MAX_FULL_LOG_BYTES = 16 * 1024 * 1024
 CN_MOBILE_11_RE = re.compile(r"^1[3-9]\d{9}$")
+
+# 默认全局最大并发运行任务数（支持通过环境变量 WBPANEL_MAX_CONCURRENT_RUNS 在 1~16 间覆盖）
+MAX_CONCURRENT_RUNS = 6
+
+
+def _parse_max_concurrent_runs(raw, default: int = MAX_CONCURRENT_RUNS) -> int:
+    """解析并限制最大并发运行任务数至安全范围 [1, 16]。"""
+    try:
+        val = int(str(raw).strip())
+        return max(1, min(val, 16))
+    except (TypeError, ValueError):
+        return default
+
+
+def _rmtree_with_retry(target_dir: Path, attempts: int = 4) -> None:
+    """带短暂重试清理单次运行的临时隔离目录，规避 Windows 子进程退出瞬间的句柄延迟。"""
+    if target_dir is None:
+        return
+    for idx in range(max(1, attempts)):
+        if not target_dir.exists():
+            return
+        try:
+            shutil.rmtree(target_dir)
+            return
+        except OSError:
+            if idx < attempts - 1:
+                time.sleep(0.05 * (idx + 1))
+    shutil.rmtree(target_dir, ignore_errors=True)
 
 
 def _engine_mask_phone(phone: str) -> str:
@@ -250,6 +279,7 @@ def _empty_account_record(idx: int) -> dict:
         "error_lines": [],
         "checkin_ok_seen": False,
         "checkin_fail_lines": [],
+        "sign_retry_queued": False,
         "special_status": "",
         "special_message": "",
     }
@@ -367,6 +397,7 @@ def parse_run_output(
                 or "已签到" in body
             ):
                 rec["checkin_ok_seen"] = True
+                rec["sign_retry_queued"] = False
 
             if (
                 any(kw in body for kw in ("每日签到失败", "签到失败", "签到异常", "签到请求失败", "签到出错"))
@@ -385,6 +416,31 @@ def parse_run_output(
                 clean_err = _humanize_exception_line(body)
                 if clean_err and clean_err not in rec["error_lines"]:
                     rec["error_lines"].append(clean_err)
+
+            if "时间预算不足" in body:
+                rec["special_status"] = "error"
+                rec["special_message"] = "触发上游时间预算上限（WORKBUDDY_TIME_BUDGET），本轮跳过未执行"
+                last_credits_idx = None
+                continue
+
+            if "两轮机会已用完" in body or "补签队列已耗尽" in body or "今日补签队列已结束" in body:
+                rec["special_status"] = "error"
+                rec["special_message"] = "上游签到多次重试均失败（今日补签次数已耗尽）"
+                if mode == "sign_retry":
+                    sign_retry_states[idx] = ("error", "上游签到多次重试均失败（今日补签次数已耗尽）")
+                last_credits_idx = None
+                continue
+
+            if (
+                ("签到补签" in body and ("已排队" in body or "已排下一轮" in body))
+                or "已排下一轮" in body
+                or ("⏳" in body and "已排第" in body and "轮补签" in body)
+            ):
+                rec["sign_retry_queued"] = True
+                if mode == "sign_retry":
+                    sign_retry_states[idx] = ("ok", "仍待下一轮补签")
+                last_credits_idx = None
+                continue
 
             if "🚫" in body and ("渠道指纹拦截" in body or "11-128" in body):
                 rec["special_status"] = "error"
@@ -482,6 +538,15 @@ def parse_run_output(
             last_credits_idx = None
             continue
 
+        # 兼容无 [HH:MM:SS][账号N] 标准前缀的时间预算不足告警行
+        if "时间预算不足" in line:
+            m_tb_acc = re.search(r"账号(\d+)", line)
+            if m_tb_acc:
+                tb_rec = _get_rec(int(m_tb_acc.group(1)))
+                tb_rec["seen_live"] = True
+                tb_rec["special_status"] = "error"
+                tb_rec["special_message"] = "触发上游时间预算上限（WORKBUDDY_TIME_BUDGET），本轮跳过未执行"
+
         # 紧跟在实时积分行之后的无前缀缩进有效期行（兼容普通到期与月包清零）
         stripped_line = line.strip()
         if (
@@ -564,6 +629,14 @@ def parse_run_output(
                 rec["unfinished"] = raw_items
                 if any("凭据失效" in x or "凭据缺失" in x for x in raw_items):
                     rec["auth_failed"] = True
+                elif any("时间预算不足" in x for x in raw_items):
+                    rec["special_status"] = "error"
+                    rec["special_message"] = "触发上游时间预算上限（WORKBUDDY_TIME_BUDGET），本轮跳过未执行"
+                elif any("两轮机会已用完" in x or "补签队列已耗尽" in x or "今日补签队列已结束" in x for x in raw_items):
+                    rec["special_status"] = "error"
+                    rec["special_message"] = "上游签到多次重试均失败（今日补签次数已耗尽）"
+                elif any("已排队" in x or "已排下一轮" in x or "签到补签" in x for x in raw_items):
+                    rec["sign_retry_queued"] = True
                 elif any("异常中断" in x for x in raw_items):
                     rec["special_status"] = "error"
                     rec["special_message"] = "任务执行异常中断，请点击「看日志」定位具体异常"
@@ -576,9 +649,18 @@ def parse_run_output(
                 elif any("企业版账号" in x for x in raw_items):
                     rec["special_status"] = "error"
                     rec["special_message"] = "企业版账号无个人成长体系，已自动跳过"
+            elif "签到补签" in line and ("已排队" in line or "已排下一轮" in line):
+                rec["sign_retry_queued"] = True
+        elif "时间预算不足" in line:
+            rec["special_status"] = "error"
+            rec["special_message"] = "触发上游时间预算上限（WORKBUDDY_TIME_BUDGET），本轮跳过未执行"
+        elif "两轮机会已用完" in line or "补签队列已耗尽" in line or "今日补签队列已结束" in line:
+            rec["special_status"] = "error"
+            rec["special_message"] = "上游签到多次重试均失败（今日补签次数已耗尽）"
         elif "✅" in line and "全部完成" in line:
             rec["all_done"] = True
             rec["checkin_ok_seen"] = True
+            rec["sign_retry_queued"] = False
             rec["unfinished"] = []
 
     # 预提取全局致命报错（面板启动异常 / Python Traceback 终行 / 全局网络错）
@@ -720,7 +802,9 @@ def parse_run_output(
             continue
 
         has_report_entry = idx in report_indices
-        has_live_entry = bool(rec and (rec["has_live_data"] or rec["special_status"] or rec["auth_failed"]))
+        has_live_entry = bool(
+            rec and (rec["has_live_data"] or rec["special_status"] or rec["auth_failed"] or rec["sign_retry_queued"])
+        )
 
         # 如果账号在 401 后又通过自动续期拿到真实数据，且未被汇总报告标为失效，则不算鉴权失败
         effectively_auth_failed = bool(
@@ -731,6 +815,31 @@ def parse_run_output(
             )
             or (matched_fail and not (rec and rec["has_live_data"]))
         )
+
+        def _build_cn_summary_if_any(r_obj) -> dict:
+            if not r_obj:
+                return {}
+            if (
+                r_obj["level"] == "?"
+                and (not r_obj["credits_text"] or r_obj["credits_text"] == "暂无数据")
+                and r_obj["credits_num"] is None
+                and not r_obj["credits_expiry"]
+                and not r_obj["usage_text"]
+            ):
+                return {}
+            return {
+                "credits_text": r_obj["credits_text"],
+                "credits_num": r_obj["credits_num"],
+                "credits_expiry": r_obj["credits_expiry"],
+                "credits_expiry_detail": parse_credits_expiry_detail(r_obj["credits_expiry"]),
+                "usage_text": r_obj["usage_text"],
+                "level": r_obj["level"],
+                "checkin_streak": r_obj["checkin_streak"],
+                "active_streak": r_obj["active_streak"],
+                "energy": r_obj["energy"],
+                "unfinished": r_obj["unfinished"],
+                "all_done": r_obj["all_done"],
+            }
 
         if not rec or (not has_report_entry and not has_live_entry):
             fail_count += 1
@@ -753,11 +862,26 @@ def parse_run_output(
         if rec["special_status"]:
             fail_count += 1
             rsn = rec["special_message"] or "账号执行异常"
-            account_results[key] = {
+            item_res = {
                 "status": rec["special_status"],
                 "message": rsn[:180],
                 "reason": rsn[:260],
-                "summary": {},
+                "summary": _build_cn_summary_if_any(rec),
+            }
+            if rec["special_status"] == "rate_limited":
+                item_res["checkin_state"] = "rate_limited"
+            account_results[key] = item_res
+            continue
+
+        if mode != "query" and rec["sign_retry_queued"] and not rec["checkin_ok_seen"] and not rec["all_done"]:
+            fail_count += 1
+            rsn = "上游签到接口临时波动，已加入补签队列等待到点自动补签"
+            account_results[key] = {
+                "status": "rate_limited",
+                "checkin_state": "rate_limited",
+                "message": rsn,
+                "reason": rsn,
+                "summary": _build_cn_summary_if_any(rec),
             }
             continue
 
@@ -1794,35 +1918,205 @@ def send_direct_test_notification(notify_cfg: dict, target_channel: str = "") ->
 
 
 class RunManager:
-    """签到任务单实例运行管理器（支持实时日志追踪、优雅中止与上游引擎更新）。"""
+    """签到任务多任务安全并发运行管理器（跨平台与同平台不相交账号真并发、实时多路日志流、精准单停与上游同步）。"""
 
     def __init__(self, store: PanelStore, engine_dir: str):
         self.store = store
         self.engine_dir = Path(engine_dir).resolve()
         self._state_lock = threading.RLock()
-        self._current_proc = None
-        self._current_run_id = None
-        self._current_meta = None
-        self._current_worker = None
-        self._cancel_requested = False
-        self._cancel_kill_timer = None
+        self._active_runs = {}
+        self._default_max_concurrent_runs = _parse_max_concurrent_runs(
+            os.environ.get("WBPANEL_MAX_CONCURRENT_RUNS"),
+            MAX_CONCURRENT_RUNS,
+        )
+        self._last_live_lines = []
+        self._last_live_base_offset = 0
         self._updating_engine = False
-        self._live_lines = []
-        self._live_base_offset = 0
         self._notify_threads = set()
 
-    def _cancel_force_kill_timer_locked(self) -> None:
-        """在持锁状态下取消已挂起的兜底强杀定时器。"""
-        if self._cancel_kill_timer is not None:
-            try:
-                self._cancel_kill_timer.cancel()
-            except Exception:
-                pass
-            self._cancel_kill_timer = None
+    def _get_max_concurrent_runs(self) -> int:
+        """获取当前允许的最大并发任务数（支持通过环境变量 WBPANEL_MAX_CONCURRENT_RUNS 在 1~16 间覆盖）。"""
+        raw_env = os.environ.get("WBPANEL_MAX_CONCURRENT_RUNS")
+        if raw_env is not None and str(raw_env).strip():
+            return _parse_max_concurrent_runs(raw_env, self._default_max_concurrent_runs)
+        return self._default_max_concurrent_runs
 
-    def _schedule_force_kill_locked(self, proc: subprocess.Popen, delay: float = 3.0) -> None:
-        """在持锁状态下为指定子进程挂载兜底强杀定时器，防止软终止无响应。"""
-        self._cancel_force_kill_timer_locked()
+    def _make_run_ctx(
+        self,
+        run_id: int,
+        edition: str = "cn",
+        meta: dict = None,
+        account_keys=None,
+        run_state_dir: Path = None,
+        live_lines: list = None,
+        live_base_offset: int = 0,
+    ) -> dict:
+        keys_list = list(account_keys or [])
+        return {
+            "run_id": int(run_id),
+            "proc": None,
+            "worker": None,
+            "meta": dict(meta or {}),
+            "live_lines": list(live_lines or []),
+            "live_base_offset": int(live_base_offset),
+            "cancel_requested": False,
+            "cancel_kill_timer": None,
+            "edition": str(edition or "cn").strip().lower() or "cn",
+            "account_keys": set(keys_list),
+            "account_ids": keys_list,
+            "run_state_dir": run_state_dir,
+        }
+
+    def _latest_ctx_locked(self):
+        """在持锁状态下获取最近启动的运行中任务上下文（无活跃任务返回 None）。"""
+        if not self._active_runs:
+            return None
+        latest_id = max(self._active_runs.keys())
+        return self._active_runs[latest_id]
+
+    # ---------- 兼容既有单测对内部单槽位属性的只读/读写访问 ----------
+
+    @property
+    def _current_run_id(self):
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            return ctx["run_id"] if ctx is not None else None
+
+    @_current_run_id.setter
+    def _current_run_id(self, value) -> None:
+        with self._state_lock:
+            if value is None:
+                for ctx in self._active_runs.values():
+                    timer = ctx.get("cancel_kill_timer")
+                    if timer is not None:
+                        try:
+                            timer.cancel()
+                        except Exception:
+                            pass
+                        ctx["cancel_kill_timer"] = None
+                self._active_runs.clear()
+                return
+            rid = int(value)
+            if rid not in self._active_runs:
+                self._active_runs[rid] = self._make_run_ctx(run_id=rid)
+
+    @property
+    def _current_proc(self):
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            return ctx["proc"] if ctx is not None else None
+
+    @_current_proc.setter
+    def _current_proc(self, value) -> None:
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            if ctx is not None:
+                ctx["proc"] = value
+
+    @property
+    def _current_meta(self):
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            return ctx["meta"] if ctx is not None else None
+
+    @_current_meta.setter
+    def _current_meta(self, value) -> None:
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            if ctx is not None:
+                ctx["meta"] = dict(value or {})
+
+    @property
+    def _current_worker(self):
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            return ctx["worker"] if ctx is not None else None
+
+    @_current_worker.setter
+    def _current_worker(self, value) -> None:
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            if ctx is not None:
+                ctx["worker"] = value
+
+    @property
+    def _cancel_requested(self) -> bool:
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            return bool(ctx["cancel_requested"]) if ctx is not None else False
+
+    @_cancel_requested.setter
+    def _cancel_requested(self, value: bool) -> None:
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            if ctx is not None:
+                ctx["cancel_requested"] = bool(value)
+
+    @property
+    def _cancel_kill_timer(self):
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            return ctx["cancel_kill_timer"] if ctx is not None else None
+
+    @_cancel_kill_timer.setter
+    def _cancel_kill_timer(self, value) -> None:
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            if ctx is not None:
+                ctx["cancel_kill_timer"] = value
+
+    @property
+    def _live_lines(self) -> list:
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            return ctx["live_lines"] if ctx is not None else self._last_live_lines
+
+    @_live_lines.setter
+    def _live_lines(self, value: list) -> None:
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            if ctx is not None:
+                ctx["live_lines"] = list(value or [])
+            else:
+                self._last_live_lines = list(value or [])
+
+    @property
+    def _live_base_offset(self) -> int:
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            return int(ctx["live_base_offset"]) if ctx is not None else int(self._last_live_base_offset)
+
+    @_live_base_offset.setter
+    def _live_base_offset(self, value: int) -> None:
+        with self._state_lock:
+            ctx = self._latest_ctx_locked()
+            if ctx is not None:
+                ctx["live_base_offset"] = int(value or 0)
+            else:
+                self._last_live_base_offset = int(value or 0)
+
+    def _cancel_force_kill_timer_locked(self, run_id: int = None) -> None:
+        """在持锁状态下取消指定任务（或全部活跃任务）已挂起的兜底强杀定时器。"""
+        targets = (
+            [self._active_runs[int(run_id)]]
+            if (run_id is not None and int(run_id) in self._active_runs)
+            else ([] if run_id is not None else list(self._active_runs.values()))
+        )
+        for ctx in targets:
+            timer = ctx.get("cancel_kill_timer")
+            if timer is not None:
+                try:
+                    timer.cancel()
+                except Exception:
+                    pass
+                ctx["cancel_kill_timer"] = None
+
+    def _schedule_force_kill_locked(self, run_id: int, proc: subprocess.Popen, delay: float = 3.0) -> None:
+        """在持锁状态下为指定任务子进程挂载兜底强杀定时器，防止软终止无响应。"""
+        ctx = self._active_runs.get(int(run_id))
+        if ctx is None:
+            return
+        self._cancel_force_kill_timer_locked(run_id)
 
         def _force_kill_if_alive():
             if proc.poll() is None:
@@ -1830,18 +2124,33 @@ class RunManager:
 
         killer = threading.Timer(delay, _force_kill_if_alive)
         killer.daemon = True
-        self._cancel_kill_timer = killer
+        ctx["cancel_kill_timer"] = killer
         killer.start()
 
     def get_active_run_id(self):
-        """返回当前活跃运行任务编号（无运行中任务则返回 None）。"""
+        """返回最近启动的运行中任务编号（无运行中任务则返回 None）。"""
         with self._state_lock:
-            return self._current_run_id
+            if not self._active_runs:
+                return None
+            return max(self._active_runs.keys())
 
-    def is_run_active(self, run_id: int) -> bool:
-        """判断指定任务编号是否正在运行中。"""
+    def get_active_run_ids(self) -> list:
+        """返回当前全部活跃运行任务的编号列表（按编号升序）。"""
         with self._state_lock:
-            return self._current_run_id == int(run_id)
+            return sorted(self._active_runs.keys())
+
+    def is_run_active(self, run_id: int = None) -> bool:
+        """判断指定任务编号（或任意任务，当 run_id 为空时）是否正在运行中。"""
+        with self._state_lock:
+            if run_id is None:
+                return bool(self._active_runs)
+            return int(run_id) in self._active_runs
+
+    def has_active_edition(self, edition: str) -> bool:
+        """判断指定平台当前是否存在任意正在运行中的任务。"""
+        ed = str(edition or "cn").strip().lower()
+        with self._state_lock:
+            return any(ctx["edition"] == ed for ctx in self._active_runs.values())
 
     def get_export_log(self, run_id: int):
         """生成指定运行记录的可下载纯文本脱敏日志，返回 (文件名, 日志文本) 或 None。"""
@@ -1853,7 +2162,7 @@ class RunManager:
             "sign_retry": "补签重试",
             "report_only": "仅活跃上报",
         }
-        trigger_cn = {"manual": "手动触发", "schedule": "定时触发"}
+        trigger_cn = {"manual": "手动触发", "schedule": "定时触发", "auto_retry": "异常自动补签"}
         status_cn = {
             "running": "运行中",
             "success": "全部成功",
@@ -1873,9 +2182,10 @@ class RunManager:
             if CN_MOBILE_11_RE.match(str(k or "").strip())
         ]
         with self._state_lock:
-            if self._current_run_id == rid:
-                meta = dict(self._current_meta or {})
-                lines_copy = list(self._live_lines)
+            ctx = self._active_runs.get(rid)
+            if ctx is not None:
+                meta = dict(ctx.get("meta") or {})
+                lines_copy = list(ctx["live_lines"])
                 header = [
                     "============================================================",
                     f"WorkBuddy 自动签到面板 · 运行日志导出（任务 #{rid}）",
@@ -1910,13 +2220,16 @@ class RunManager:
         ]
         return f"workbuddy-run-{rid}.log", "\n".join(header) + "\n".join(safe_lines) + "\n"
 
-    def _append_live_line_locked(self, line: str) -> None:
-        """在持锁状态下追加一行实时日志，并在截断时推进基准偏移量避免前端丢行。"""
-        self._live_lines.append(line)
-        if len(self._live_lines) > MAX_LIVE_LINES:
-            dropped = len(self._live_lines) - TRIM_LIVE_KEEP
-            self._live_lines = self._live_lines[dropped:]
-            self._live_base_offset += dropped
+    def _append_live_line_locked(self, line: str, run_id: int = None) -> None:
+        """在持锁状态下向指定运行任务（默认最近任务）追加一行实时日志，并在截断时推进基准偏移量避免前端丢行。"""
+        ctx = self._active_runs.get(int(run_id)) if run_id is not None else self._latest_ctx_locked()
+        if ctx is None:
+            return
+        ctx["live_lines"].append(line)
+        if len(ctx["live_lines"]) > MAX_LIVE_LINES:
+            dropped = len(ctx["live_lines"]) - TRIM_LIVE_KEEP
+            ctx["live_lines"] = ctx["live_lines"][dropped:]
+            ctx["live_base_offset"] += dropped
 
     def get_engine_info(self) -> dict:
         """读取本地国内版与国际版双签到引擎版本及上游元信息。"""
@@ -2405,39 +2718,76 @@ class RunManager:
                 self._updating_engine = False
 
     def get_active_state(self) -> dict:
-        """返回当前是否有任务运行及基本元信息。"""
+        """返回当前全部活跃运行任务状态，顶层保留最近任务的兼容字段，并附带 active_count 与 runs 清单。"""
         with self._state_lock:
-            if self._current_run_id is None:
-                return {"running": False, "run_id": None}
+            if not self._active_runs:
+                return {"running": False, "run_id": None, "active_count": 0, "runs": []}
+            runs_list = []
+            for rid in sorted(self._active_runs.keys(), reverse=True):
+                ctx = self._active_runs[rid]
+                meta = ctx.get("meta") or {}
+                account_ids = list(ctx.get("account_ids") or [])
+                runs_list.append(
+                    {
+                        "run_id": int(rid),
+                        "edition": str(ctx.get("edition") or meta.get("edition") or "cn"),
+                        "trigger_type": str(meta.get("trigger_type") or "manual"),
+                        "mode": str(meta.get("mode") or "full"),
+                        "target_masked": str(meta.get("target_masked") or ""),
+                        "target_account": str(meta.get("target_account") or ""),
+                        "account_keys": account_ids,
+                        "account_ids": account_ids,
+                        "started_at": str(meta.get("started_at") or ""),
+                        "total_accounts": int(meta.get("total_accounts") or 0),
+                        "line_count": int(ctx.get("live_base_offset") or 0) + len(ctx.get("live_lines") or []),
+                        "stopping": bool(ctx.get("cancel_requested")),
+                    }
+                )
+            latest = runs_list[0]
             return {
                 "running": True,
-                "run_id": self._current_run_id,
-                "line_count": self._live_base_offset + len(self._live_lines),
-                **(self._current_meta or {}),
+                "run_id": latest["run_id"],
+                "active_count": len(runs_list),
+                "edition": latest["edition"],
+                "trigger_type": latest["trigger_type"],
+                "mode": latest["mode"],
+                "target_masked": latest["target_masked"],
+                "target_account": latest["target_account"],
+                "started_at": latest["started_at"],
+                "total_accounts": latest["total_accounts"],
+                "line_count": latest["line_count"],
+                "stopping": latest["stopping"],
+                "runs": runs_list,
             }
 
     def get_live_slice(self, run_id: int, offset: int = 0) -> dict:
         """获取指定任务的增量日志片段；若已结束则从数据库返回完整记录。"""
         offset = max(0, int(offset))
+        rid = int(run_id)
         with self._state_lock:
-            if self._current_run_id == int(run_id):
-                rel = max(0, offset - self._live_base_offset)
-                chunk = self._live_lines[rel:]
-                next_off = self._live_base_offset + len(self._live_lines)
+            ctx = self._active_runs.get(rid)
+            if ctx is not None:
+                base_off = int(ctx.get("live_base_offset") or 0)
+                live_lines = ctx.get("live_lines") or []
+                rel = max(0, offset - base_off)
+                chunk = list(live_lines[rel:])
+                next_off = base_off + len(live_lines)
+                meta_copy = dict(ctx.get("meta") or {})
+                meta_copy["stopping"] = bool(ctx.get("cancel_requested"))
                 return {
                     "running": True,
-                    "run_id": int(run_id),
+                    "run_id": rid,
                     "next_offset": next_off,
                     "lines": chunk,
-                    "meta": dict(self._current_meta or {}),
+                    "meta": meta_copy,
                 }
-        detail = self.store.get_run_detail(int(run_id))
+        detail = self.store.get_run_detail(rid)
         if not detail:
             return {"running": False, "not_found": True}
         all_lines = (detail.get("log_text") or "").splitlines()
         return {
             "running": False,
-            "run_id": int(run_id),
+            "run_id": rid,
             "next_offset": len(all_lines),
             "lines": all_lines[offset:],
             "run": detail,
@@ -2449,8 +2799,9 @@ class RunManager:
         mode: str = "full",
         target_account: str = "",
         edition: str = "cn",
+        only_unsuccessful: bool = False,
     ) -> tuple:
-        """异步启动一轮多平台签到任务（支持全部 8 个注册平台），返回 (是否成功启动, 结果字典, HTTP 状态码)。"""
+        """异步启动一轮多平台签到任务（支持跨平台真并发、同平台不相交账号真并发与一键精准补签），返回 (是否成功启动, 结果字典, HTTP 状态码)。"""
         ed = str(edition or "cn").strip().lower()
         if not is_valid_platform(ed):
             return False, {"message": f"不支持的平台或版区：{edition}"}, 400
@@ -2474,44 +2825,151 @@ class RunManager:
             if not primary_file.exists():
                 return False, {"message": f"找不到 {PLATFORM_REGISTRY[ed]['name']} 引擎脚本 {grp['subdir']}/{grp['primary_file']}"}, 500
 
+        only_unsucc = bool(only_unsuccessful)
+
         with self._state_lock:
             if self._updating_engine:
                 return False, {"message": "正在更新上游签到引擎，请稍后再启动任务"}, 409
-            if self._current_run_id is not None:
+
+            max_runs = self._get_max_concurrent_runs()
+            if len(self._active_runs) >= max_runs:
+                latest_id = max(self._active_runs.keys())
                 return False, {
-                    "message": f"当前已有任务（编号 #{self._current_run_id}）正在运行，请等待结束或先中止",
-                    "active_run_id": self._current_run_id,
+                    "message": f"当前并发任务数已达上限（{len(self._active_runs)}/{max_runs}），请等待任一任务结束或中止后再启动",
+                    "active_run_id": latest_id,
                 }, 409
 
-            intl_env_tokens = ""
-            generic_records = []
+            # 收集同一平台当前正在运行的全部账号键，防止同一账号一次性刷新令牌被并发双消费作废
+            busy_keys_same_ed = set()
+            key_to_busy_run_id = {}
+            for ctx in self._active_runs.values():
+                if ctx["edition"] != ed:
+                    continue
+                for acc_k in ctx["account_keys"]:
+                    busy_keys_same_ed.add(acc_k)
+                    key_to_busy_run_id[acc_k] = ctx["run_id"]
+
             if generic_mode:
-                generic_records = self.store.platforms.select_accounts_for_run(ed, target_account=target_account)
-                if not generic_records:
-                    p_name = PLATFORM_REGISTRY[ed]["name"]
+                p_name = PLATFORM_REGISTRY[ed]["name"]
+                ed_cn = p_name
+                all_base_records = self.store.platforms.select_accounts_for_run(ed, target_account=target_account)
+                if not all_base_records:
                     tip = f"指定的 {p_name} 账号不存在" if target_account else f"暂无已启用的 {p_name} 账号，请先扫码/授权或导入凭据添加"
                     return False, {"message": tip}, 400
+                if only_unsucc:
+                    unsucc_records = self.store.platforms.select_accounts_for_run(
+                        ed, target_account=target_account, only_unsuccessful=True
+                    )
+                    if not unsucc_records:
+                        return False, {
+                            "message": f"{p_name} 全部启用账号今日均已签到成功（或仅剩凭据失效账号），无需补签"
+                        }, 400
+                    candidate_records = [(aid, ent) for aid, ent in unsucc_records if aid not in busy_keys_same_ed]
+                    if not candidate_records:
+                        conflict_rid = key_to_busy_run_id.get(unsucc_records[0][0], max(self._active_runs.keys()))
+                        return False, {
+                            "message": f"{p_name} 待补签账号已在任务 #{conflict_rid} 中运行，请等待完成或切换日志查看",
+                            "active_run_id": conflict_rid,
+                        }, 409
+                    generic_records = candidate_records
+                else:
+                    candidate_keys = [aid for aid, _ in all_base_records]
+                    overlap = [k for k in candidate_keys if k in busy_keys_same_ed]
+                    if overlap:
+                        conflict_rid = key_to_busy_run_id[overlap[0]]
+                        msg = (
+                            f"该账号已在任务 #{conflict_rid} 中运行（为防刷新令牌并发双消费作废已拦截），请等待完成或先中止"
+                            if target_account
+                            else f"当前已有同平台任务（编号 #{conflict_rid}）正在执行重叠账号（为防刷新令牌并发竞态已拦截），请等待完成或先中止"
+                        )
+                        return False, {"message": msg, "active_run_id": conflict_rid}, 409
+                    generic_records = all_base_records
                 selected_keys = [aid for aid, _ in generic_records]
                 if target_account:
                     ent0 = generic_records[0][1]
                     target_masked = str(ent0.get("remark") or ent0.get("label") or target_account)
+                elif only_unsucc:
+                    target_masked = f"补签 {PLATFORM_REGISTRY[ed]['short_name']}（{len(selected_keys)} 个）"
                 else:
                     target_masked = f"全部启用 {PLATFORM_REGISTRY[ed]['short_name']} 账号"
-                ed_cn = PLATFORM_REGISTRY[ed]["name"]
             elif ed == "intl":
-                selected_keys, intl_env_tokens = self.store.prepare_intl_engine_state(target_uid=target_account)
-                if not selected_keys:
+                ed_cn = "国际版"
+                generic_records = []
+                all_base_keys = self.store.select_intl_accounts_for_run(target_uid=target_account)
+                if not all_base_keys:
                     tip = "指定国际版账号不存在" if target_account else "暂无已启用的国际版账号，请先通过网页授权登录或导入凭据添加"
                     return False, {"message": tip}, 400
-                target_masked = mask_intl_uid(target_account) if target_account else "全部启用国际号"
-                ed_cn = "国际版"
+                if only_unsucc:
+                    unsucc_keys = self.store.select_intl_accounts_for_run(
+                        target_uid=target_account, only_unsuccessful=True
+                    )
+                    if not unsucc_keys:
+                        return False, {
+                            "message": "国际版全部启用账号今日均已签到成功（或仅剩凭据失效账号），无需补签"
+                        }, 400
+                    selected_keys = [k for k in unsucc_keys if k not in busy_keys_same_ed]
+                    if not selected_keys:
+                        conflict_rid = key_to_busy_run_id.get(unsucc_keys[0], max(self._active_runs.keys()))
+                        return False, {
+                            "message": f"国际版待补签账号已在任务 #{conflict_rid} 中运行，请等待完成或切换日志查看",
+                            "active_run_id": conflict_rid,
+                        }, 409
+                else:
+                    overlap = [k for k in all_base_keys if k in busy_keys_same_ed]
+                    if overlap:
+                        conflict_rid = key_to_busy_run_id[overlap[0]]
+                        msg = (
+                            f"该国际版账号已在任务 #{conflict_rid} 中运行（为防刷新令牌并发双消费作废已拦截），请等待完成或先中止"
+                            if target_account
+                            else f"当前已有国际版任务（编号 #{conflict_rid}）正在执行重叠账号（为防刷新令牌并发竞态已拦截），请等待完成或先中止"
+                        )
+                        return False, {"message": msg, "active_run_id": conflict_rid}, 409
+                    selected_keys = all_base_keys
+                if target_account:
+                    target_masked = mask_intl_uid(target_account)
+                elif only_unsucc:
+                    target_masked = f"补签国际号（{len(selected_keys)} 个）"
+                else:
+                    target_masked = "全部启用国际号"
             else:
-                selected_keys = self.store.prepare_engine_state(target_phone=target_account)
-                if not selected_keys:
+                ed_cn = "国内版"
+                generic_records = []
+                all_base_keys = self.store.select_cn_accounts_for_run(target_phone=target_account)
+                if not all_base_keys:
                     tip = "指定账号不存在" if target_account else "暂无已启用的账号，请先在账号管理中短信登录添加账号"
                     return False, {"message": tip}, 400
-                target_masked = mask_phone(target_account) if target_account else "全部启用账号"
-                ed_cn = "国内版"
+                if only_unsucc:
+                    unsucc_keys = self.store.select_cn_accounts_for_run(
+                        target_phone=target_account, only_unsuccessful=True
+                    )
+                    if not unsucc_keys:
+                        return False, {
+                            "message": "国内版全部启用账号今日均已签到成功（或仅剩凭据失效账号），无需补签"
+                        }, 400
+                    selected_keys = [k for k in unsucc_keys if k not in busy_keys_same_ed]
+                    if not selected_keys:
+                        conflict_rid = key_to_busy_run_id.get(unsucc_keys[0], max(self._active_runs.keys()))
+                        return False, {
+                            "message": f"国内版待补签账号已在任务 #{conflict_rid} 中运行，请等待完成或切换日志查看",
+                            "active_run_id": conflict_rid,
+                        }, 409
+                else:
+                    overlap = [k for k in all_base_keys if k in busy_keys_same_ed]
+                    if overlap:
+                        conflict_rid = key_to_busy_run_id[overlap[0]]
+                        msg = (
+                            f"该账号已在任务 #{conflict_rid} 中运行（为防刷新令牌并发双消费作废已拦截），请等待完成或先中止"
+                            if target_account
+                            else f"当前已有任务（编号 #{conflict_rid}）正在执行重叠账号（为防刷新令牌并发竞态已拦截），请等待完成或先中止"
+                        )
+                        return False, {"message": msg, "active_run_id": conflict_rid}, 409
+                    selected_keys = all_base_keys
+                if target_account:
+                    target_masked = mask_phone(target_account)
+                elif only_unsucc:
+                    target_masked = f"补签国内号（{len(selected_keys)} 个）"
+                else:
+                    target_masked = "全部启用账号"
 
             run_id = self.store.create_run(
                 trigger_type=trigger_type,
@@ -2520,20 +2978,66 @@ class RunManager:
                 total_accounts=len(selected_keys),
                 edition=ed,
             )
-            self._current_run_id = run_id
-            self._cancel_requested = False
-            self._live_base_offset = 0
-            self._live_lines = [
-                f"[{now_str()}] 启动{ed_cn}任务 #{run_id} | 触发来源：{trigger_type} | 模式：{mode} | 目标账号数：{len(selected_keys)}"
-            ]
-            self._current_meta = {
+
+            # 为国内版与国际版分配单次运行独占隔离目录，彻底消除同平台并发文件踩踏
+            run_state_dir = None
+            intl_env_tokens = ""
+            try:
+                if ed == "intl":
+                    run_state_dir = self.store.intl_state_dir / f".run-{run_id}"
+                    selected_keys, intl_env_tokens = self.store.prepare_intl_engine_state(
+                        target_uid=target_account,
+                        only_unsuccessful=only_unsucc,
+                        state_dir=run_state_dir,
+                        exclude_keys=busy_keys_same_ed if only_unsucc else None,
+                    )
+                elif ed == "cn":
+                    run_state_dir = self.store.state_dir / f".run-{run_id}"
+                    selected_keys = self.store.prepare_engine_state(
+                        target_phone=target_account,
+                        only_unsuccessful=only_unsucc,
+                        state_dir=run_state_dir,
+                        exclude_keys=busy_keys_same_ed if only_unsucc else None,
+                    )
+            except Exception as exc:
+                _rmtree_with_retry(run_state_dir)
+                self.store.finish_run(
+                    run_id=run_id,
+                    status="failed",
+                    duration_sec=0.0,
+                    exit_code=-1,
+                    ok_accounts=0,
+                    fail_accounts=len(selected_keys),
+                    summary_dict={"edition": ed, "mode": mode, "status": "failed", "accounts": []},
+                    log_text=f"[{now_str()}] [面板异常] 准备并发隔离运行目录失败：{exc}",
+                )
+                return False, {"message": "准备任务隔离运行目录失败"}, 500
+
+            started_at = now_str()
+            mode_tip = f"{mode}（仅补签未成功）" if only_unsucc else mode
+            init_line = (
+                f"[{started_at}] 启动{ed_cn}任务 #{run_id} | 触发来源：{trigger_type} | 模式：{mode_tip} | 目标账号数：{len(selected_keys)}"
+            )
+            meta = {
                 "edition": ed,
                 "trigger_type": trigger_type,
                 "mode": mode,
+                "target_account": target_account,
                 "target_masked": target_masked,
-                "started_at": now_str(),
+                "started_at": started_at,
                 "total_accounts": len(selected_keys),
+                "only_unsuccessful": only_unsucc,
             }
+            ctx = self._make_run_ctx(
+                run_id=run_id,
+                edition=ed,
+                meta=meta,
+                account_keys=selected_keys,
+                run_state_dir=run_state_dir,
+                live_lines=[init_line],
+                live_base_offset=0,
+            )
+            self._active_runs[run_id] = ctx
 
             worker = threading.Thread(
                 target=self._execute_worker,
@@ -2541,15 +3045,12 @@ class RunManager:
                 daemon=True,
                 name=f"wb-run-{run_id}",
             )
-            self._current_worker = worker
+            ctx["worker"] = worker
             try:
                 worker.start()
             except Exception as exc:
-                self._current_proc = None
-                self._current_run_id = None
-                self._current_meta = None
-                self._current_worker = None
-                self._cancel_requested = False
+                self._active_runs.pop(run_id, None)
+                _rmtree_with_retry(run_state_dir)
                 self.store.finish_run(
                     run_id=run_id,
                     status="failed",
@@ -2561,29 +3062,71 @@ class RunManager:
                     log_text=f"[{now_str()}] [面板异常] 启动后台执行线程失败：{exc}",
                 )
                 return False, {"message": "启动任务执行线程失败"}, 500
-        return True, {"run_id": run_id, "edition": ed, "message": f"{ed_cn}任务 #{run_id} 已启动"}, 202
+        return True, {
+            "run_id": run_id,
+            "edition": ed,
+            "total_accounts": len(selected_keys),
+            "only_unsuccessful": only_unsucc,
+            "message": f"{ed_cn}任务 #{run_id} 已启动",
+        }, 202
 
-    def stop_current_run(self) -> tuple:
-        """优雅中止当前运行中的任务，若超时未退则自动强杀防卡死（重复调用幂等）。"""
+    def stop_current_run(self, run_id: int = None, stop_all: bool = False) -> tuple:
+        """优雅中止指定运行中任务或全部运行中任务，超时未退则自动强杀防卡死（重复调用幂等）。"""
+        to_terminate = []
+        stopped_ids = []
+        all_already_stopping = True
+
         with self._state_lock:
-            if self._current_run_id is None:
+            if not self._active_runs:
                 return False, {"message": "当前没有运行中的任务"}, 404
-            already_stopping = bool(self._cancel_requested)
-            self._cancel_requested = True
-            proc = self._current_proc
-            run_id = self._current_run_id
-            if not already_stopping:
-                self._append_live_line_locked(f"[{now_str()}] [面板提示] 收到人工中止指令，正在停止子进程...")
-            if proc is not None and proc.poll() is None and self._cancel_kill_timer is None:
-                self._schedule_force_kill_locked(proc, delay=3.0)
 
-        if proc is not None and proc.poll() is None:
-            _terminate_process_tree(proc, force=False)
-        msg = f"已向任务 #{run_id} 发送中止信号，正在等待进程退出" if already_stopping else f"已向任务 #{run_id} 发送中止信号"
-        return True, {"run_id": run_id, "message": msg}, 200
+            if run_id is not None and not stop_all:
+                rid = int(run_id)
+                ctx = self._active_runs.get(rid)
+                if ctx is None:
+                    return False, {"message": f"任务 #{rid} 当前未在运行中"}, 404
+                targets = [ctx]
+            else:
+                targets = [self._active_runs[k] for k in sorted(self._active_runs.keys())]
+
+            for ctx in targets:
+                rid = ctx["run_id"]
+                stopped_ids.append(rid)
+                already_stopping = bool(ctx["cancel_requested"])
+                if not already_stopping:
+                    all_already_stopping = False
+                    ctx["cancel_requested"] = True
+                    self._append_live_line_locked(
+                        f"[{now_str()}] [面板提示] 收到人工中止指令，正在停止子进程...",
+                        run_id=rid,
+                    )
+                proc = ctx["proc"]
+                if proc is not None and proc.poll() is None:
+                    if ctx["cancel_kill_timer"] is None:
+                        self._schedule_force_kill_locked(rid, proc, delay=3.0)
+                    to_terminate.append(proc)
+
+        for proc in to_terminate:
+            if proc.poll() is None:
+                _terminate_process_tree(proc, force=False)
+
+        if len(stopped_ids) == 1:
+            rid = stopped_ids[0]
+            msg = (
+                f"已向任务 #{rid} 发送中止信号，正在等待进程退出"
+                if all_already_stopping
+                else f"已向任务 #{rid} 发送中止信号"
+            )
+        else:
+            msg = (
+                f"已向全部 {len(stopped_ids)} 个运行中任务发送中止信号，正在等待进程退出"
+                if all_already_stopping
+                else f"已向全部 {len(stopped_ids)} 个运行中任务发送中止信号"
+            )
+        return True, {"run_id": stopped_ids[-1], "stopped_run_ids": stopped_ids, "message": msg}, 200
 
     def wait_pending_notifications(self, timeout: float = 5.0) -> None:
-        """等待正在异步派发的后台战报通知守护线程完成（不影响单实例运行锁）。"""
+        """等待正在异步派发的后台战报通知守护线程完成（不影响并发运行槽位）。"""
         deadline = time.monotonic() + max(0.1, float(timeout))
         while True:
             with self._state_lock:
@@ -2596,25 +3139,37 @@ class RunManager:
             pending[0].join(timeout=min(0.5, rem))
 
     def shutdown(self, timeout: float = 5.0) -> None:
-        """服务关闭时终止活跃引擎子进程并等待收尾，杜绝孤儿进程。"""
+        """服务关闭时并发终止全部活跃引擎子进程并等待所有工作线程收尾，杜绝孤儿进程。"""
+        procs = []
+        workers = []
         with self._state_lock:
-            proc = self._current_proc
-            worker = self._current_worker
-            if self._current_run_id is not None:
-                self._cancel_requested = True
+            for ctx in self._active_runs.values():
+                ctx["cancel_requested"] = True
+                if ctx["proc"] is not None:
+                    procs.append(ctx["proc"])
+                if ctx["worker"] is not None:
+                    workers.append(ctx["worker"])
             self._cancel_force_kill_timer_locked()
-        if proc is not None and proc.poll() is None:
-            _terminate_process_tree(proc, force=False)
-            deadline = time.monotonic() + max(0.5, float(timeout))
-            while proc.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.1)
+
+        for proc in procs:
+            if proc.poll() is None:
+                _terminate_process_tree(proc, force=False)
+
+        deadline = time.monotonic() + max(0.5, float(timeout))
+        while any(p.poll() is None for p in procs) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        for proc in procs:
             if proc.poll() is None:
                 _terminate_process_tree(proc, force=True)
-        if worker is not None and worker.is_alive():
-            worker.join(timeout=max(1.0, float(timeout)))
+
+        worker_deadline = time.monotonic() + max(1.0, float(timeout))
+        for worker in workers:
+            if worker.is_alive():
+                rem = max(0.1, worker_deadline - time.monotonic())
+                worker.join(timeout=rem)
         self.wait_pending_notifications(timeout=min(3.0, max(0.5, float(timeout))))
 
-    def _build_subprocess_cmd_and_env(self, mode: str) -> tuple:
+    def _build_subprocess_cmd_and_env(self, mode: str, state_dir: Path = None) -> tuple:
         cfg = self.store.load_config()
         opts = cfg.get("task_options") or {}
         notify = cfg.get("notify") or {}
@@ -2656,7 +3211,10 @@ class RunManager:
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         env["TZ"] = "Asia/Shanghai"
-        env["WORKBUDDY_STATE_DIR"] = str(self.store.state_dir)
+        effective_state_dir = Path(state_dir).resolve() if state_dir is not None else self.store.state_dir
+        env["WORKBUDDY_STATE_DIR"] = str(effective_state_dir)
+        # 显式解除上游 v3.67 默认 480 秒时间预算截断，交由面板 run_timeout_minutes 统一管控，防尾部账号被跳过
+        env["WORKBUDDY_TIME_BUDGET"] = "0"
         if cn_proxy_val:
             env["WBPANEL_CN_SCRIPT"] = str(self.engine_dir / "workbuddy_daily.py")
             env["WBPANEL_CN_PROXY"] = cn_proxy_val
@@ -2720,7 +3278,7 @@ class RunManager:
         timeout_sec = max(300, int(opts.get("run_timeout_minutes", 45)) * 60)
         return cmd, env, timeout_sec, extra_secrets
 
-    def _build_intl_subprocess_cmd_and_env(self, mode: str, intl_env_tokens: str) -> tuple:
+    def _build_intl_subprocess_cmd_and_env(self, mode: str, intl_env_tokens: str, state_dir: Path = None) -> tuple:
         """构造国际版隔离启动命令、环境变量与敏感脱敏清单。"""
         cfg = self.store.load_config()
         intl_opts = cfg.get("intl_options") or {}
@@ -2752,7 +3310,8 @@ class RunManager:
         env["TZ"] = "Asia/Shanghai"
         env["NO_NOTIFY"] = "1"
         env["WBPANEL_INTL_SCRIPT"] = str(self.engine_dir / "workbuddy_intl_daily.py")
-        env["WBPANEL_INTL_STATE_DIR"] = str(self.store.intl_state_dir)
+        effective_intl_dir = Path(state_dir).resolve() if state_dir is not None else self.store.intl_state_dir
+        env["WBPANEL_INTL_STATE_DIR"] = str(effective_intl_dir)
         env["WORKBUDDY_INTL_TOKENS"] = str(intl_env_tokens or "")
 
         models_val = str(intl_opts.get("models") or "").strip()
@@ -2799,6 +3358,7 @@ class RunManager:
         job_payload = {
             "platform": platform_id,
             "mode": mode,
+            "isolated_run": True,
             "options": opts,
             "accounts": [
                 {
@@ -2854,7 +3414,7 @@ class RunManager:
         extra_secrets: list,
         extra_phones: list,
     ) -> None:
-        """在释放运行占位锁后的后台守护线程中异步派发战报通知，并将脱敏回执追加落库。"""
+        """在释放任务活跃槽位后的后台守护线程中异步派发战报通知，并将脱敏回执追加落库。"""
         is_intl = edition == "intl"
         is_generic = is_generic_platform(edition)
         try:
@@ -2951,6 +3511,10 @@ class RunManager:
         full_log_lock = threading.Lock()
         notify_dispatch_args = None
 
+        with self._state_lock:
+            run_ctx = self._active_runs.get(run_id)
+            run_state_dir = run_ctx.get("run_state_dir") if run_ctx is not None else None
+
         def _record_full_log_line(safe_line: str) -> None:
             nonlocal full_log_bytes, full_log_capped
             if full_log_fp is None:
@@ -2990,7 +3554,8 @@ class RunManager:
                 cleanup_files.append(full_log_path)
                 full_log_fp = os.fdopen(log_fd, "wb")
                 with self._state_lock:
-                    init_lines = list(self._live_lines)
+                    ctx_init = self._active_runs.get(run_id)
+                    init_lines = list(ctx_init["live_lines"]) if ctx_init is not None else []
                 for init_ln in init_lines:
                     _record_full_log_line(init_ln)
             except OSError:
@@ -3013,15 +3578,20 @@ class RunManager:
                     cleanup_files.extend([job_file_path, sync_file_path])
                     run_cwd = str(p_state_dir)
                 elif is_intl:
-                    cmd, env, timeout_sec, extra_secrets = self._build_intl_subprocess_cmd_and_env(mode, intl_env_tokens)
-                    run_cwd = str(self.store.intl_state_dir)
+                    cmd, env, timeout_sec, extra_secrets = self._build_intl_subprocess_cmd_and_env(
+                        mode, intl_env_tokens, state_dir=run_state_dir
+                    )
+                    run_cwd = str(run_state_dir or self.store.intl_state_dir)
                 else:
-                    cmd, env, timeout_sec, extra_secrets = self._build_subprocess_cmd_and_env(mode)
-                    run_cwd = str(self.store.state_dir)
+                    cmd, env, timeout_sec, extra_secrets = self._build_subprocess_cmd_and_env(
+                        mode, state_dir=run_state_dir
+                    )
+                    run_cwd = str(run_state_dir or self.store.state_dir)
                 with self._state_lock:
-                    if self._cancel_requested:
+                    ctx_cur = self._active_runs.get(run_id)
+                    if ctx_cur is not None and ctx_cur["cancel_requested"]:
                         abort_line = f"[{now_str()}] [面板提示] 任务在子进程启动前已中止"
-                        self._append_live_line_locked(abort_line)
+                        self._append_live_line_locked(abort_line, run_id=run_id)
                         _record_full_log_line(abort_line)
                         cmd = None
 
@@ -3040,10 +3610,12 @@ class RunManager:
                     proc = subprocess.Popen(cmd, **popen_kwargs)
                     cancel_now = False
                     with self._state_lock:
-                        self._current_proc = proc
-                        cancel_now = bool(self._cancel_requested)
-                        if cancel_now:
-                            self._schedule_force_kill_locked(proc, delay=3.0)
+                        ctx_cur = self._active_runs.get(run_id)
+                        if ctx_cur is not None:
+                            ctx_cur["proc"] = proc
+                            cancel_now = bool(ctx_cur["cancel_requested"])
+                            if cancel_now:
+                                self._schedule_force_kill_locked(run_id, proc, delay=3.0)
                     if cancel_now:
                         _terminate_process_tree(proc, force=False)
 
@@ -3053,7 +3625,7 @@ class RunManager:
                             timed_out = True
                             timeout_line = f"[{now_str()}] [面板提示] 任务执行超过超时上限（{timeout_sec // 60} 分钟），正在强制终止..."
                             with self._state_lock:
-                                self._append_live_line_locked(timeout_line)
+                                self._append_live_line_locked(timeout_line, run_id=run_id)
                             _record_full_log_line(timeout_line)
                             _terminate_process_tree(proc, force=False)
                             time.sleep(3)
@@ -3074,7 +3646,7 @@ class RunManager:
                                 extra_phones=extra_phones,
                             )
                             with self._state_lock:
-                                self._append_live_line_locked(safe_line)
+                                self._append_live_line_locked(safe_line, run_id=run_id)
                             _record_full_log_line(safe_line)
                     finally:
                         timer.cancel()
@@ -3100,7 +3672,7 @@ class RunManager:
                 )
                 err_line = f"[{now_str()}] [面板异常] {safe_err}"
                 with self._state_lock:
-                    self._append_live_line_locked(err_line)
+                    self._append_live_line_locked(err_line, run_id=run_id)
                 _record_full_log_line(err_line)
                 exit_code = -1
 
@@ -3115,8 +3687,9 @@ class RunManager:
                 full_log_fp = None
 
             with self._state_lock:
-                cancelled = bool(self._cancel_requested or timed_out)
-                live_fallback = "\n".join(self._live_lines)
+                ctx_end = self._active_runs.get(run_id)
+                cancelled = bool((ctx_end["cancel_requested"] if ctx_end is not None else False) or timed_out)
+                live_fallback = "\n".join(ctx_end["live_lines"]) if ctx_end is not None else ""
 
             full_log = live_fallback
             if full_log_path is not None and full_log_path.is_file():
@@ -3164,7 +3737,7 @@ class RunManager:
                     "summary_public": {"edition": edition, "mode": mode, "status": "failed", "accounts": []},
                 }
 
-            # 无论成功还是失败，只要引擎中途轮换了任何账号的令牌，都立刻原子回写对应保险库
+            # 无论成功还是失败，只要引擎中途轮换了任何账号的令牌，都立刻原子回写对应保险库并合并隔离辅助状态
             try:
                 if is_generic:
                     synced_creds = {}
@@ -3186,6 +3759,7 @@ class RunManager:
                         parsed["account_results"],
                         mode=mode,
                         run_id=run_id,
+                        state_dir=run_state_dir,
                     )
                 else:
                     self.store.sync_back_from_engine_state(
@@ -3193,6 +3767,7 @@ class RunManager:
                         parsed["account_results"],
                         mode=mode,
                         run_id=run_id,
+                        state_dir=run_state_dir,
                     )
             except Exception as exc:
                 full_log += f"\n[{now_str()}] [面板告警] 回写令牌保险库异常：{exc}"
@@ -3234,16 +3809,17 @@ class RunManager:
                         tmp_f.unlink()
                 except OSError:
                     pass
-            # 无论中间出现何种异常，必须取消兜底定时器并立即释放全局单实例锁，绝不阻塞 409 与调度器
+            if run_state_dir is not None and run_state_dir not in (self.store.state_dir, self.store.intl_state_dir):
+                _rmtree_with_retry(run_state_dir)
+            # 无论中间出现何种异常，必须取消本任务的兜底定时器并立即释放本任务并发槽位，绝不影响其他并行任务
             with self._state_lock:
-                self._cancel_force_kill_timer_locked()
-                self._current_proc = None
-                self._current_run_id = None
-                self._current_meta = None
-                self._current_worker = None
-                self._cancel_requested = False
+                self._cancel_force_kill_timer_locked(run_id)
+                popped_ctx = self._active_runs.pop(run_id, None)
+                if popped_ctx is not None:
+                    self._last_live_lines = list(popped_ctx.get("live_lines") or [])
+                    self._last_live_base_offset = int(popped_ctx.get("live_base_offset") or 0)
 
-            # 在释放单实例锁之后异步派发战报通知，发送回执安全追加至对应 run_id 日志末尾
+            # 在释放本任务并发槽位之后异步派发战报通知，发送回执安全追加至对应 run_id 日志末尾
             if notify_dispatch_args is not None:
                 try:
                     notify_th = threading.Thread(

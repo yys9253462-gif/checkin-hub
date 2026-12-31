@@ -211,6 +211,7 @@
   const TRIGGER_LABEL = {
     manual: "手动触发",
     schedule: "定时触发",
+    auto_retry: "故障自动补签",
   };
 
   const STATUS_META = {
@@ -641,6 +642,10 @@
     overviewReqSeq: 0,
     runsReqSeq: 0,
     startingRun: false,
+    startingRunKeys: new Set(),
+    activeRun: null,
+    activeRuns: [],
+    bannerHighlightTimer: null,
     logFilter: "all",
     logSearch: "",
     logSearchDebounce: null,

@@ -17,7 +17,7 @@
     setModalBusy, api, apiDownload, normalizeGenericAccount, getEditionAccounts, getSelectedSetForEdition,
     getAccountApiBase, renderEditionBadge, getBeijingDateKey, normalizeDailyTrend, formatTrendDayDetail, formatDiskUsage,
     isFocusInsidePlatformOptionsDrawer, formatShortTimeHm, formatCheckinShortTime, isCheckinHardFailedState, isCheckinAbnormalState,
-    getCheckinStatusTone, resolveAccountCheckinStatus, summarizeCheckinStatuses, formatRemoteIsoDate, getCreditExpiryDetail, buildCreditExpiryTooltip, getAccountSortName,
+    getCheckinStatusTone, resolveAccountCheckinStatus, countRetryableAccounts, summarizeCheckinStatuses, normalizeActiveRunState, findRunningRunForAccount, formatRemoteIsoDate, getCreditExpiryDetail, buildCreditExpiryTooltip, getAccountSortName,
     getAccountCreditsNum, parseGenericExpiryDays, getAccountMinDaysLeft, sortAccounts, buildMaskedAccountSummary, getExportScopeCounts,
     buildIntlExportSample, buildExportSample, getActiveExportFormatDefs, evaluateNotifyChannelStatus, classifyLogLine, highlightLogText,
     formatRunMetaCompact, validateTaskOptions,
@@ -51,9 +51,86 @@
     return '<span class="badge ' + badgeCls + '" title="' + escapeHtml(tip) + '"><span class="badge-dot"></span>' + escapeHtml(lbl) + "</span>";
   }
 
+  function renderAccountRunningPill(acc, edition) {
+    const runningTask = findRunningRunForAccount(acc, edition, state.activeRuns);
+    if (!runningTask || !runningTask.run_id) return "";
+    const rid = runningTask.run_id;
+    const stopping = Boolean(runningTask.stopping);
+    const label = (stopping ? "中止中 #" : "运行中 #") + rid;
+    const tip = stopping
+      ? ("任务 #" + rid + " 正在中止，点击查看实时日志")
+      : ("任务 #" + rid + " 正在并发运行，点击直达实时日志");
+    return (
+      '<button type="button" class="card-running-pill' + (stopping ? " is-stopping" : "") + '" data-open-run="' + escapeHtml(rid) + '" title="' + escapeHtml(tip) + '">' +
+      '  <span class="card-running-dot" aria-hidden="true"></span>' +
+      "  <span>" + escapeHtml(label) + "</span>" +
+      "</button>"
+    );
+  }
+
+  function renderActiveRunChipsHtml(runs, opts) {
+    const cfg = opts || {};
+    const list = Array.isArray(runs) ? runs : [];
+    const clickAttr = cfg.mode === "logs" ? "data-select-run" : "data-open-run";
+    const activeViewId = Number(cfg.selectedRunId || 0);
+    return list.map((r) => {
+      const rid = Number(r.run_id);
+      const ed = String(r.edition || "cn");
+      const platShort = EDITION_LABEL[ed] || ed;
+      const modeLbl = MODE_LABEL[r.mode] || r.mode || "签到";
+      const rawTarget = r.target_masked || modeLbl;
+      const shownTarget = maskPrivacyTarget(rawTarget);
+      const stopping = Boolean(r.stopping);
+      const isViewing = activeViewId > 0 && activeViewId === rid;
+      const mainTitle =
+        "任务 #" + rid + "（" + platShort + " · " + modeLbl + " · " + shownTarget + "）" +
+        (stopping ? "正在中止" : "运行中，点击查看实时日志");
+      const stopTitle = stopping ? ("任务 #" + rid + " 正在中止") : ("单独中止任务 #" + rid);
+      return (
+        '<div class="active-run-chip' + (isViewing ? " is-viewing" : "") + (stopping ? " is-stopping" : "") + '" data-active-chip-run="' + escapeHtml(rid) + '">' +
+        '  <button type="button" class="active-run-chip-main" ' + clickAttr + '="' + escapeHtml(rid) + '" title="' + escapeHtml(mainTitle) + '">' +
+        '    <span class="chip-pulse-dot" aria-hidden="true"></span>' +
+        '    <span class="chip-run-id">#' + escapeHtml(rid) + "</span>" +
+        '    <span class="chip-run-plat">' + escapeHtml(platShort) + "</span>" +
+        '    <span class="chip-run-sep" aria-hidden="true">·</span>' +
+        '    <span class="chip-run-target">' + escapeHtml(shownTarget) + "</span>" +
+        "  </button>" +
+        '  <button type="button" class="active-run-chip-stop" data-stop-run-id="' + escapeHtml(rid) + '" title="' + escapeHtml(stopTitle) + '" aria-label="' + escapeHtml(stopTitle) + '"' + (stopping ? " disabled" : "") + ">" + (stopping ? "…" : "×") + "</button>" +
+        "</div>"
+      );
+    }).join("");
+  }
+
+  function renderLogsActiveRunsStrip() {
+    const strip = $("logs-active-runs-strip");
+    if (!strip) return;
+    const runs = Array.isArray(state.activeRuns) ? state.activeRuns : [];
+    if (!runs.length) {
+      strip.classList.add("hidden");
+      strip.innerHTML = "";
+      return;
+    }
+    const allStopping = runs.every((r) => Boolean(r.stopping));
+    const stopAllBtn = runs.length > 1
+      ? ('<button type="button" class="btn btn-xs btn-danger-ghost logs-strip-stop-all" data-stop-all-runs="1" title="中止全部并发运行中的任务"' + (allStopping ? " disabled" : "") + ">" + (allStopping ? "全部中止中..." : "全部中止") + "</button>")
+      : "";
+    strip.innerHTML =
+      '<div class="logs-strip-lead">' +
+      '  <span class="pulse-dot" aria-hidden="true"></span>' +
+      '  <span class="logs-strip-title">并发运行中（' + runs.length + "）</span>" +
+      "</div>" +
+      '<div class="active-runs-chips is-compact">' +
+      renderActiveRunChipsHtml(runs, { mode: "logs", selectedRunId: state.selectedRunId }) +
+      "</div>" +
+      stopAllBtn;
+    strip.classList.remove("hidden");
+  }
+
   function renderOverviewCheckinSummary(accounts, edition) {
     const bar = $("overview-checkin-summary");
+    const ed = String(edition || state.overviewEdition || "cn");
     const sum = summarizeCheckinStatuses(accounts);
+    const retryableCount = countRetryableAccounts(accounts);
     const failFilterBtn = document.querySelector('#overview-account-filters [data-ov-filter="checkin_failed"]');
     if (failFilterBtn) {
       failFilterBtn.innerHTML = sum.fail > 0
@@ -78,10 +155,14 @@
         '  <span class="csum-dot" aria-hidden="true"></span><span>失败/异常 <strong>0</strong></span>' +
         "</span>"
       );
+    const retryBtnHtml = retryableCount > 0
+      ? ('<button type="button" class="csum-retry-btn" data-ov-retry-unsuccessful="' + escapeHtml(ed) + '" title="跳过今日已签到与凭据失效账号，仅补签失败或尚未签到的账号">一键补签 (' + retryableCount + ")</button>")
+      : "";
     bar.innerHTML =
       '<span class="csum-item is-ok" title="北京时间今日已完成签到"><span class="csum-dot" aria-hidden="true"></span><span>今日已签 <strong>' + sum.ok + "</strong></span></span>" +
       failPart +
-      '<span class="csum-item is-idle" title="今日尚未执行签到"><span class="csum-dot" aria-hidden="true"></span><span>待签 <strong>' + sum.idle + "</strong></span></span>";
+      '<span class="csum-item is-idle" title="今日尚未执行签到"><span class="csum-dot" aria-hidden="true"></span><span>待签 <strong>' + sum.idle + "</strong></span></span>" +
+      retryBtnHtml;
     bar.classList.remove("hidden");
   }
 
@@ -583,19 +664,89 @@
   }
 
   function renderTopActiveBanner(active) {
+    const norm = normalizeActiveRunState(active);
+    state.activeRun = norm;
+    state.activeRuns = norm.runs;
+
     const banner = $("active-run-banner");
-    if (active && active.running) {
+    const textEl = $("active-run-text");
+    const logBtn = $("btn-banner-log");
+    const stopBtn = $("btn-banner-stop");
+    const chipsBox = $("active-runs-chips");
+
+    if (banner && norm.running && norm.runs.length > 0) {
       banner.classList.remove("hidden");
-      const edTag = active.edition && active.edition !== "cn"
-        ? ((EDITION_LABEL[active.edition] || active.edition) + " · ")
-        : "";
-      $("active-run-text").textContent =
-        "任务 #" + active.run_id + "（" + edTag + (MODE_LABEL[active.mode] || active.mode) + "）运行中";
-      $("btn-banner-log").onclick = () => { if (Hub.actions && typeof Hub.actions.openRunLog === "function") Hub.actions.openRunLog(active.run_id, false); };
+      const isMulti = norm.runs.length > 1;
+      banner.classList.toggle("is-multi", isMulti);
+      if (isMulti) {
+        if (textEl) textEl.textContent = "并发运行中 " + norm.runs.length + " 项";
+        const allStopping = norm.runs.every((r) => Boolean(r.stopping));
+        if (stopBtn) {
+          stopBtn.textContent = allStopping ? "全部中止中..." : "全部中止";
+          stopBtn.disabled = allStopping;
+          stopBtn.dataset.bannerStopAll = "1";
+          delete stopBtn.dataset.bannerStopRunId;
+        }
+        if (logBtn) {
+          const preferredId = norm.runs.some((r) => Number(r.run_id) === Number(state.selectedRunId))
+            ? Number(state.selectedRunId)
+            : norm.run_id;
+          logBtn.onclick = () => {
+            if (Hub.actions && typeof Hub.actions.openRunLog === "function") Hub.actions.openRunLog(preferredId, false);
+          };
+        }
+        if (chipsBox) {
+          chipsBox.innerHTML = renderActiveRunChipsHtml(norm.runs, {
+            mode: "topbar",
+            selectedRunId: state.tab === "logs" ? state.selectedRunId : 0,
+          });
+          chipsBox.classList.remove("hidden");
+        }
+      } else {
+        const only = norm.runs[0];
+        const edTag = only.edition && only.edition !== "cn"
+          ? ((EDITION_LABEL[only.edition] || only.edition) + " · ")
+          : "";
+        if (textEl) {
+          textEl.textContent =
+            "任务 #" + only.run_id + "（" + edTag + (MODE_LABEL[only.mode] || only.mode) + "）" +
+            (only.stopping ? "中止中" : "运行中");
+        }
+        if (stopBtn) {
+          stopBtn.textContent = only.stopping ? "中止中..." : "中止";
+          stopBtn.disabled = Boolean(only.stopping);
+          delete stopBtn.dataset.bannerStopAll;
+          stopBtn.dataset.bannerStopRunId = String(only.run_id);
+        }
+        if (logBtn) {
+          logBtn.onclick = () => {
+            if (Hub.actions && typeof Hub.actions.openRunLog === "function") Hub.actions.openRunLog(only.run_id, false);
+          };
+        }
+        if (chipsBox) {
+          chipsBox.classList.add("hidden");
+          chipsBox.innerHTML = "";
+        }
+      }
     } else {
-      banner.classList.add("hidden");
-      $("btn-banner-log").onclick = null;
+      if (banner) {
+        banner.classList.add("hidden");
+        banner.classList.remove("is-multi");
+      }
+      if (logBtn) logBtn.onclick = null;
+      if (stopBtn) {
+        stopBtn.textContent = "中止";
+        stopBtn.disabled = false;
+        delete stopBtn.dataset.bannerStopAll;
+        delete stopBtn.dataset.bannerStopRunId;
+      }
+      if (chipsBox) {
+        chipsBox.classList.add("hidden");
+        chipsBox.innerHTML = "";
+      }
     }
+
+    renderLogsActiveRunsStrip();
   }
 
   function renderSidebarInfo(data) {
@@ -617,15 +768,29 @@
     if (navCnt) navCnt.textContent = String(totalNav);
 
     const sch = data.scheduler || {};
+    const queuedCnt = Math.max(0, Number(sch.queued_count) || 0);
+    const queuedBadge = $("schedule-queued-badge");
+    if (queuedBadge) {
+      if (queuedCnt > 0) {
+        queuedBadge.textContent = "排队中 " + queuedCnt + " 项";
+        queuedBadge.classList.remove("hidden");
+      } else {
+        queuedBadge.classList.add("hidden");
+      }
+    }
+    const queuedSuffix = queuedCnt > 0 ? (" · 排队 " + queuedCnt + " 项") : "";
     const dot = $("sidebar-next-badge");
     if (!sch.enabled) {
-      $("sidebar-next-run").textContent = "已暂停调度";
+      $("sidebar-next-run").textContent = queuedCnt > 0 ? ("已暂停 · 排队 " + queuedCnt + " 项") : "已暂停调度";
       if (dot) dot.className = "dot-status dot-muted";
     } else if (sch.next_run) {
       const edKey = sch.next_run.edition || "cn";
       const edPre = edKey !== "cn" ? ("[" + (EDITION_LABEL[edKey] || edKey) + "] ") : "";
-      $("sidebar-next-run").textContent = edPre + sch.next_run.time + " · " + formatCountdown(sch.next_run.in_seconds);
-      if (dot) dot.className = "dot-status dot-ok";
+      $("sidebar-next-run").textContent = edPre + sch.next_run.time + " · " + formatCountdown(sch.next_run.in_seconds) + queuedSuffix;
+      if (dot) dot.className = queuedCnt > 0 ? "dot-status dot-warn" : "dot-status dot-ok";
+    } else if (queuedCnt > 0) {
+      $("sidebar-next-run").textContent = "忙时排队等待 " + queuedCnt + " 项";
+      if (dot) dot.className = "dot-status dot-warn";
     } else {
       $("sidebar-next-run").textContent = "未启用任何节点";
       if (dot) dot.className = "dot-status dot-muted";
@@ -1076,14 +1241,19 @@
     }
 
     const sch = data.scheduler || {};
+    const queuedCnt = Math.max(0, Number(sch.queued_count) || 0);
+    const queuedText = queuedCnt > 0 ? (" · 忙时排队 " + queuedCnt + " 项") : "";
     if (!sch.enabled) {
       $("stat-next-time").textContent = "已暂停";
-      $("stat-next-sub").textContent = "可在「定时与策略」中开启";
+      $("stat-next-sub").textContent = queuedCnt > 0 ? ("排队等待 " + queuedCnt + " 项 · 可在「定时与策略」开启") : "可在「定时与策略」中开启";
     } else if (sch.next_run) {
       const edKey = sch.next_run.edition || "cn";
       const edTag = edKey !== "cn" ? ("[" + (EDITION_LABEL[edKey] || edKey) + "] ") : "";
       $("stat-next-time").textContent = sch.next_run.time;
-      $("stat-next-sub").textContent = edTag + sch.next_run.name + " · " + formatCountdown(sch.next_run.in_seconds);
+      $("stat-next-sub").textContent = edTag + sch.next_run.name + " · " + formatCountdown(sch.next_run.in_seconds) + queuedText;
+    } else if (queuedCnt > 0) {
+      $("stat-next-time").textContent = "排队 " + queuedCnt + " 项";
+      $("stat-next-sub").textContent = "定时计划正在等待前序同平台任务完成后自动补跑";
     } else {
       $("stat-next-time").textContent = "未设定";
       $("stat-next-sub").textContent = "暂无已启用计划";
@@ -1253,9 +1423,11 @@
            '<a class="btn btn-xs btn-primary" href="' + escapeHtml(acc.manual_action_url) + '" target="_blank" rel="noopener noreferrer">前往官网领取</a></div>')
         : "";
       const badges = (acc.meta_badges || []).map((b) => '<span class="plat-meta-pill">' + escapeHtml(b) + "</span>").join("");
+      const runningPillHtml = renderAccountRunningPill(acc, pid);
       const cardToneCls =
         (acc.health === "expired" ? " is-danger" : (acc.health === "expiring" ? " is-warn" : "")) +
-        (isCheckinHardFailedState(cs.state) ? " is-checkin-failed" : (tone === "warn" ? " is-checkin-warn" : ""));
+        (isCheckinHardFailedState(cs.state) ? " is-checkin-failed" : (tone === "warn" ? " is-checkin-warn" : "")) +
+        (runningPillHtml ? " is-account-running" : "");
       return (
         '<article class="account-card' + cardToneCls + '">' +
         '  <div class="account-card-top">' +
@@ -1263,6 +1435,7 @@
         '      <div class="phone-avatar"><span class="plat-dot is-' + escapeHtml(pid) + '"></span></div>' +
         '      <div class="account-id-copy">' +
         '        <div class="account-phone-row"><strong class="account-phone' + (isPrivacyOn() ? " privacy-masked" : "") + '">' + escapeHtml(shownName) + "</strong>" +
+        "          " + runningPillHtml +
         "          " + renderCredHealthBadge(acc) + "</div>" +
         '        <div class="account-remark muted" title="' + escapeHtml(shownCredSub) + '">' + escapeHtml(shownCredSub) + "</div>" +
         "      </div>" +
@@ -1386,9 +1559,14 @@
         const creditsHtml = hasNum
           ? '<span class="credit-val">' + escapeHtml(formatNumber(sm.credits_num)) + '</span><span class="credit-unit">积分</span>'
           : '<span class="credit-val muted" style="font-size:16px">' + escapeHtml(sm.credits_text || "等待首次同步") + "</span>";
+        const runningPillHtml = renderAccountRunningPill(acc, ed);
+        const headBadgesHtml = runningPillHtml
+          ? ('<div class="account-head-badges">' + runningPillHtml + renderCredHealthBadge(acc) + "</div>")
+          : renderCredHealthBadge(acc);
         const cardStateCls =
           (acc.health === "expired" ? " is-expired" : (acc.health === "expiring" ? " is-expiring" : "")) +
           (isCheckinHardFailedState(cs.state) ? " is-checkin-failed" : (tone === "warn" ? " is-checkin-warn" : "")) +
+          (runningPillHtml ? " is-account-running" : "") +
           (isIntl ? " is-intl-card" : "");
 
         if (isIntl) {
@@ -1428,7 +1606,7 @@
             "        </div>" +
             "      </div>" +
             "    </div>" +
-            "    " + renderCredHealthBadge(acc) +
+            "    " + headBadgesHtml +
             "  </div>" +
             '  <div class="account-hero-credit">' +
             '    <div class="account-hero-credit-top">' +
@@ -1488,7 +1666,7 @@
           "        </div>" +
           "      </div>" +
           "    </div>" +
-          "    " + renderCredHealthBadge(acc) +
+          "    " + headBadgesHtml +
           "  </div>" +
           '  <div class="account-hero-credit">' +
           '    <div class="account-hero-credit-top">' +
@@ -1952,10 +2130,12 @@
         ? ('<div class="raccoon-manual-notice"><span>今日每日积分尚未自动发放（可能需人工前往官网完成滑块验证）</span>' +
            '<a class="btn btn-xs btn-primary" href="' + escapeHtml(acc.manual_action_url) + '" target="_blank" rel="noopener noreferrer">前往官网领取</a></div>')
         : "";
+      const runningPillHtml = renderAccountRunningPill(acc, pid);
       const rowExtraCls =
         (checked ? " is-selected" : "") +
         (acc.health === "expired" ? " is-danger" : (acc.health === "expiring" ? " is-warn" : "")) +
-        (isCheckinHardFailedState(cs.state) ? " is-checkin-failed" : "");
+        (isCheckinHardFailedState(cs.state) ? " is-checkin-failed" : "") +
+        (runningPillHtml ? " is-account-running" : "");
       return (
         '<div class="account-manage-row' + rowExtraCls + '">' +
         '  <div class="acc-row-head">' +
@@ -1965,6 +2145,7 @@
         '      <div class="acc-id-stack">' +
         '        <div class="acc-id-line">' +
         '          <strong class="account-phone' + (isPrivacyOn() ? " privacy-masked" : "") + '">' + escapeHtml(shownName) + "</strong>" +
+        "          " + runningPillHtml +
         "          " + renderCredHealthBadge(acc) +
         '          <span class="credit-pill">' + escapeHtml(creditsText) + "</span>" +
         (acc.last_streak ? ('<span class="plat-meta-pill">' + escapeHtml(acc.last_streak) + "</span>") : "") +
@@ -2188,9 +2369,11 @@
         const updatedRaw = String(acc.updated || "未知");
         const updatedShort = updatedRaw.length >= 16 ? updatedRaw.slice(5, 16) : updatedRaw;
 
+        const runningPillHtml = renderAccountRunningPill(acc, ed);
         const rowStateCls =
           (acc.health === "expired" ? " is-expired" : (acc.health === "expiring" ? " is-expiring" : "")) +
           (isCheckinHardFailedState(cs.state) ? " is-checkin-failed" : "") +
+          (runningPillHtml ? " is-account-running" : "") +
           (isSelected ? " is-selected" : "") +
           (isIntl ? " is-intl-row" : "");
         const rtWarnDays = isIntl ? 14 : 7;
@@ -2211,6 +2394,7 @@
           '      <div class="acc-row-title-block">' +
           '        <div class="account-title-row">' +
           '          <span class="account-phone">' + escapeHtml(primaryTitle) + "</span>" +
+          "          " + runningPillHtml +
           "          " + renderCredHealthBadge(acc) +
           uidChipHtml +
           remarkChipHtml +
@@ -2514,6 +2698,17 @@
 
   function renderSchedulerForm(sch) {
     $("scheduler-enabled").checked = sch.enabled !== false;
+    const queuedBadge = $("schedule-queued-badge");
+    if (queuedBadge) {
+      const ovSch = state.overview && state.overview.scheduler;
+      const qCnt = Math.max(0, Number(sch.queued_count != null ? sch.queued_count : (ovSch && ovSch.queued_count)) || 0);
+      if (qCnt > 0) {
+        queuedBadge.textContent = "排队中 " + qCnt + " 项";
+        queuedBadge.classList.remove("hidden");
+      } else {
+        queuedBadge.classList.add("hidden");
+      }
+    }
     const container = $("schedule-rows");
     const items = Array.isArray(sch.schedules) ? sch.schedules : [];
     container.innerHTML = "";
@@ -2906,7 +3101,7 @@
 
   Hub.renderers = {
     renderDayTimeline, renderOverviewTrend, updatePlatformOptionsDirtyBadge, renderPlatformOptionsDrawer, renderPlatformStrip, renderMultiEnginesMatrix,
-    renderTopActiveBanner, renderSidebarInfo, renderVersionStatus, renderVersionModalBody, renderExpiryAlertBanner, renderOverviewStats,
+    renderTopActiveBanner, renderLogsActiveRunsStrip, renderAccountRunningPill, renderSidebarInfo, renderVersionStatus, renderVersionModalBody, renderExpiryAlertBanner, renderOverviewStats,
     renderLifespanRow, renderCardCreditExpiryPanel, renderCredHealthBadge, renderOverviewCheckinSummary, renderCheckinStatusBox, renderManageCheckinStatusInline,
     renderGenericOverviewAccounts, renderOverviewAccounts, renderOverviewRuns, updateAccountFilterPills,
     updateBatchBar, resetImportPreview, updateImportFileIndicator, renderImportPreview, syncImportModalForEdition, renderExportFormatGrid,
