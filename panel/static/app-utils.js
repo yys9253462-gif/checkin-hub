@@ -181,7 +181,17 @@
   function maskPrivacyTarget(targetText) {
     const raw = String(targetText || "");
     if (!state.privacyMode) return raw;
-    if (!raw || raw.indexOf("全部") !== -1 || raw === "单账号") return raw;
+    // 群体范围标签（全部启用 / 按人数汇总的补签批次）不含个人账号信息，隐私模式下保持原样展示
+    if (
+      !raw ||
+      raw.indexOf("全部") !== -1 ||
+      raw === "单账号" ||
+      raw === "仅补签未成功" ||
+      /^补签[^\r\n]*（\d+\s*个）$/.test(raw) ||
+      /^补签(?:国内号|国际号)$/.test(raw)
+    ) {
+      return raw;
+    }
     return "指定账号（已隐藏）";
   }
 
@@ -772,12 +782,17 @@
         mode: String(raw.mode || "full").trim() || "full",
         target_masked: String(raw.target_masked || "").trim(),
         target_account: String(raw.target_account || "").trim(),
+        only_unsuccessful: Boolean(raw.only_unsuccessful),
         account_keys: keys,
         has_explicit_keys: hasKeysArr || hasIdsArr,
         started_at: String(raw.started_at || "").trim(),
         total_accounts: Number(raw.total_accounts) || 0,
         line_count: Number(raw.line_count) || 0,
         stopping: Boolean(raw.stopping),
+        elapsed_sec: Math.max(0, Number(raw.elapsed_sec) || 0),
+        idle_sec: Math.max(0, Number(raw.idle_sec) || 0),
+        last_output_at: String(raw.last_output_at || "").trim(),
+        process_alive: raw.process_alive !== false,
       });
     };
 
@@ -1389,6 +1404,8 @@
         activity_chat_fallback: $("opt-activity-fallback").checked,
         activity_force_chat: $("opt-activity-force").checked,
         no_desktop: $("opt-no-desktop").checked,
+        skip_campaign_app: Boolean($("opt-skip-campaign-app") && $("opt-skip-campaign-app").checked),
+        skip_campaign: Boolean($("opt-skip-campaign") && $("opt-skip-campaign").checked),
       },
     };
   }

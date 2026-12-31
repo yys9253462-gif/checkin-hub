@@ -9,12 +9,13 @@ from pathlib import Path
 
 import requests
 
-# 仅对国内版 WorkBuddy 官方业务域名注入代理，绝不拦截本机 127.0.0.1 与第三方通知回调
+# 仅对国内版 WorkBuddy 官方业务域名（含小程序活动云端沙箱域名）注入代理，绝不拦截本机 127.0.0.1 与第三方通知回调
 CN_PROXY_ALLOWED_SUFFIXES = (
     "workbuddy.cn",
     "codebuddy.cn",
     "copilot.tencent.com",
     "acc-1258344699.cos.accelerate.myqcloud.com",
+    "workbuddy.agentos-worker.net",
 )
 
 

@@ -453,6 +453,7 @@
     ["blindbox", "旅行盲盒开启"],
     ["buddy_info", "伙伴信息同步检查"],
     ["desktop", "桌面端成长指纹任务"],
+    ["campaign", "小程序活动任务（星巴克/记者节等）"],
   ];
 
   const HEALTH_PRIORITY = {
@@ -678,6 +679,8 @@
     exportIntlFormat: "intl_lines",
     trendItems: [],
     liveTimer: null,
+    liveHeartbeatTimer: null,
+    liveHeartbeat: null,
     overviewTimer: null,
     clockTimer: null,
     smsCountdown: 0,

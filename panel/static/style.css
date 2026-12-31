@@ -7215,6 +7215,117 @@ textarea {
   flex-shrink: 0;
 }
 
+/* 实时日志终端存活心跳提示条（消除上游长轮询静默期的假死错觉） */
+.log-heartbeat-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--hairline);
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.10), rgba(56, 189, 248, 0.05) 55%, var(--surface-1));
+  font-size: 12px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.log-heartbeat-bar.is-waiting {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.13), rgba(56, 189, 248, 0.05) 60%, var(--surface-1));
+}
+
+.log-heartbeat-bar.is-stopping {
+  background: linear-gradient(90deg, rgba(239, 68, 68, 0.12), rgba(245, 158, 11, 0.06) 60%, var(--surface-1));
+}
+
+[data-theme="light"] .log-heartbeat-bar {
+  background: linear-gradient(90deg, rgba(5, 150, 105, 0.09), rgba(2, 132, 199, 0.045) 55%, #f8fafc);
+}
+
+[data-theme="light"] .log-heartbeat-bar.is-waiting {
+  background: linear-gradient(90deg, rgba(217, 119, 6, 0.11), rgba(2, 132, 199, 0.04) 60%, #fffbeb);
+}
+
+[data-theme="light"] .log-heartbeat-bar.is-stopping {
+  background: linear-gradient(90deg, rgba(220, 38, 38, 0.09), rgba(217, 119, 6, 0.05) 60%, #fef2f2);
+}
+
+.log-hb-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.log-hb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 2.5px rgba(16, 185, 129, 0.25);
+  animation: pulse 1.35s infinite;
+  flex-shrink: 0;
+}
+
+.log-heartbeat-bar.is-waiting .log-hb-dot {
+  background: var(--amber);
+  box-shadow: 0 0 0 2.5px rgba(245, 158, 11, 0.28);
+}
+
+.log-heartbeat-bar.is-stopping .log-hb-dot {
+  background: var(--red);
+  box-shadow: 0 0 0 2.5px rgba(239, 68, 68, 0.26);
+}
+
+.log-hb-state {
+  font-weight: 650;
+  color: var(--green);
+}
+
+.log-heartbeat-bar.is-waiting .log-hb-state {
+  color: var(--amber);
+}
+
+.log-heartbeat-bar.is-stopping .log-hb-state {
+  color: var(--red);
+}
+
+[data-theme="light"] .log-hb-state {
+  color: #047857;
+}
+
+[data-theme="light"] .log-heartbeat-bar.is-waiting .log-hb-state {
+  color: #b45309;
+}
+
+[data-theme="light"] .log-heartbeat-bar.is-stopping .log-hb-state {
+  color: #b91c1c;
+}
+
+.log-hb-sep {
+  color: var(--text-3);
+}
+
+.log-hb-elapsed {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.log-hb-idle {
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+
+.log-heartbeat-bar.is-waiting .log-hb-idle {
+  color: var(--amber);
+  font-weight: 550;
+}
+
+[data-theme="light"] .log-heartbeat-bar.is-waiting .log-hb-idle {
+  color: #92400e;
+}
+
 /* 总览卡片与账号管理行：脉动蓝绿「运行中 #id」标签 */
 .account-head-badges {
   display: inline-flex;
@@ -7384,6 +7495,7 @@ textarea {
   .topbar-active-chips::-webkit-scrollbar { display: none; }
   .topbar-active-chips .active-run-chip { flex: 0 0 auto; }
   .logs-active-strip { padding: 8px 12px; gap: 8px; }
+  .log-heartbeat-bar { padding: 8px 12px; gap: 6px; }
   .active-run-chip-main { max-width: 220px; padding: 4px 6px 4px 8px; font-size: 11.5px; }
   .logs-strip-stop-all { margin-left: 0; }
   .csb-head { flex-wrap: wrap; row-gap: 4px; }

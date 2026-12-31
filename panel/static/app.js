@@ -283,11 +283,85 @@
     switchTab(state.tab);
   }
 
+  function stopHeartbeatTimer() {
+    if (state.liveHeartbeatTimer) {
+      clearInterval(state.liveHeartbeatTimer);
+      state.liveHeartbeatTimer = null;
+    }
+  }
+
+  function hideLogHeartbeatBar() {
+    stopHeartbeatTimer();
+    state.liveHeartbeat = null;
+    const bar = $("log-live-heartbeat");
+    if (bar) {
+      bar.classList.add("hidden");
+      bar.classList.remove("is-waiting", "is-stopping");
+    }
+  }
+
+  function renderLogHeartbeatBar() {
+    const bar = $("log-live-heartbeat");
+    const hb = state.liveHeartbeat;
+    if (!bar || !hb || Number(hb.runId) !== Number(state.selectedRunId)) {
+      if (bar) {
+        bar.classList.add("hidden");
+        bar.classList.remove("is-waiting", "is-stopping");
+      }
+      return;
+    }
+    const deltaSec = Math.max(0, Math.floor((Date.now() - Number(hb.syncedAtMs || Date.now())) / 1000));
+    const elapsedNow = Math.max(0, Number(hb.elapsedSec || 0) + deltaSec);
+    const idleNow = Math.max(0, Number(hb.idleSec || 0) + deltaSec);
+    const isStopping = Boolean(hb.stopping);
+    const isAlive = hb.processAlive !== false;
+    const isWaiting = !isStopping && (!isAlive || idleNow >= 10);
+
+    bar.classList.remove("hidden", "is-waiting", "is-stopping");
+    if (isStopping) {
+      bar.classList.add("is-stopping");
+    } else if (isWaiting) {
+      bar.classList.add("is-waiting");
+    }
+
+    const stateEl = $("log-hb-state");
+    const elapsedEl = $("log-hb-elapsed");
+    const idleEl = $("log-hb-idle");
+    if (stateEl) {
+      if (isStopping) {
+        stateEl.textContent = "正在优雅中止";
+      } else if (!isAlive) {
+        stateEl.textContent = "进程收尾落盘中";
+      } else if (idleNow >= 10) {
+        stateEl.textContent = "后台进程存活 · 等待接口响应";
+      } else {
+        stateEl.textContent = "后台进程存活";
+      }
+    }
+    if (elapsedEl) {
+      elapsedEl.textContent = "已运行 " + formatDuration(elapsedNow);
+    }
+    if (idleEl) {
+      if (isStopping) {
+        idleEl.textContent = "已发送中止信号，等待子进程安全清理退出...";
+      } else if (!isAlive) {
+        idleEl.textContent = "子进程已退出，正在汇总账本并写入执行历史...";
+      } else if (idleNow >= 10) {
+        idleEl.textContent = "距上次输出已过 " + formatDuration(idleNow) + " · 后台正常等待接口或活动轮询落库，并非卡死";
+      } else if (idleNow >= 2) {
+        idleEl.textContent = "实时输出流畅 · 距上次输出 " + idleNow + " 秒";
+      } else {
+        idleEl.textContent = "实时输出流畅 · 刚刚收到新日志";
+      }
+    }
+  }
+
   function stopLiveTimer() {
     if (state.liveTimer) {
       clearInterval(state.liveTimer);
       state.liveTimer = null;
     }
+    stopHeartbeatTimer();
     state.livePolling = false;
   }
 
@@ -1386,6 +1460,7 @@
       $("btn-delete-run").classList.add("hidden");
       $("log-viewer-title").textContent = "暂无执行记录";
       $("log-viewer-meta").textContent = "在总览页触发一次签到或查询后，即可在此查看实时日志";
+      hideLogHeartbeatBar();
       renderLogConsole(false);
       list.innerHTML = '<div class="muted" style="font-size:12.5px">当前筛选条件下暂无运行记录。</div>';
       return;
@@ -1395,12 +1470,18 @@
         const sm = STATUS_META[r.status] || [r.status, "badge-muted"];
         const isAct = Number(state.selectedRunId) === Number(r.id);
         const safeId = escapeHtml(r.id);
+        const activeMatch = r.status === "running"
+          ? (state.activeRuns || []).find((a) => Number(a.run_id) === Number(r.id))
+          : null;
+        const shownDur = activeMatch && Number(activeMatch.elapsed_sec) > 0
+          ? Number(activeMatch.elapsed_sec)
+          : r.duration_sec;
         return (
           '<button type="button" class="run-item' + (isAct ? " active" : "") + '" data-select-run="' + safeId + '">' +
           '  <div class="run-item-top"><strong>' + renderEditionBadge(r.edition) + "#" + safeId + " · " + escapeHtml(MODE_LABEL[r.mode] || r.mode) + "</strong>" +
           '  <span class="badge ' + sm[1] + '">' + escapeHtml(sm[0]) + "</span></div>" +
           '  <div class="account-meta-line">' + escapeHtml(r.started_at) + " · " + escapeHtml(TRIGGER_LABEL[r.trigger_type] || r.trigger_type) + "</div>" +
-          '  <div class="account-meta-line">' + escapeHtml(maskPrivacyTarget(r.target_masked)) + " · 成功 " + escapeHtml(r.ok_accounts) + "/" + escapeHtml(r.total_accounts) + " · " + escapeHtml(formatDuration(r.duration_sec)) + "</div>" +
+          '  <div class="account-meta-line">' + escapeHtml(maskPrivacyTarget(r.target_masked)) + " · 成功 " + escapeHtml(r.ok_accounts) + "/" + escapeHtml(r.total_accounts) + " · " + escapeHtml(formatDuration(shownDur)) + "</div>" +
           "</button>"
         );
       })
@@ -1432,6 +1513,7 @@
     state.liveLines = [];
     state.liveStickBottom = true;
     $("btn-delete-run").classList.add("hidden");
+    hideLogHeartbeatBar();
     stopLiveTimer();
     const seq = ++state.liveReqSeq;
 
@@ -1527,6 +1609,23 @@
         const logStopBtn = $("btn-log-stop");
         const curActiveObj = (state.activeRuns || []).find((x) => Number(x.run_id) === Number(reqRunId));
         const isStopping = Boolean((curActiveObj && curActiveObj.stopping) || m.stopping);
+        const hbSrc = res.heartbeat || m;
+        state.liveHeartbeat = {
+          runId: reqRunId,
+          syncedAtMs: Date.now(),
+          elapsedSec: Math.max(0, Number(hbSrc.elapsed_sec != null ? hbSrc.elapsed_sec : (curActiveObj && curActiveObj.elapsed_sec) || 0)),
+          idleSec: Math.max(0, Number(hbSrc.idle_sec != null ? hbSrc.idle_sec : (curActiveObj && curActiveObj.idle_sec) || 0)),
+          processAlive: hbSrc.process_alive !== false,
+          stopping: isStopping,
+          lastOutputAt: String(hbSrc.last_output_at || ""),
+        };
+        renderLogHeartbeatBar();
+        if (!state.liveHeartbeatTimer && state.tab === "logs") {
+          state.liveHeartbeatTimer = setInterval(() => {
+            if (document.hidden || state.tab !== "logs") return;
+            renderLogHeartbeatBar();
+          }, 1000);
+        }
         if (logStopBtn) {
           logStopBtn.textContent = isStopping ? ("中止中 #" + reqRunId) : ("中止 #" + reqRunId);
           logStopBtn.disabled = isStopping;
@@ -1540,6 +1639,7 @@
           }, 1400);
         }
       } else {
+        hideLogHeartbeatBar();
         const logStopBtn = $("btn-log-stop");
         if (logStopBtn) {
           logStopBtn.textContent = "中止任务";

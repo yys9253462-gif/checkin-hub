@@ -265,6 +265,8 @@ DEFAULT_CONFIG = {
         "no_desktop": False,
         "activity_chat_fallback": True,
         "activity_force_chat": False,
+        "skip_campaign_app": False,
+        "skip_campaign": False,
         "run_timeout_minutes": 45,
         "keep_runs": 120,
     },
@@ -1612,6 +1614,8 @@ class PanelStore:
         task_raw = cfg.get("task_options") or {}
         cn_proxy_val = str(task_raw.get("cn_proxy") or "").strip()
         task_view = {k: v for k, v in task_raw.items() if k != "cn_proxy"}
+        task_view["skip_campaign_app"] = bool(task_raw.get("skip_campaign_app", False))
+        task_view["skip_campaign"] = bool(task_raw.get("skip_campaign", False))
         task_view["cn_proxy_configured"] = bool(cn_proxy_val)
         task_view["cn_proxy_preview"] = mask_secret_preview(cn_proxy_val)
 
@@ -1942,6 +1946,8 @@ class PanelStore:
                 "no_desktop": bool(data.get("no_desktop", False)),
                 "activity_chat_fallback": bool(data.get("activity_chat_fallback", True)),
                 "activity_force_chat": bool(data.get("activity_force_chat", False)),
+                "skip_campaign_app": bool(data.get("skip_campaign_app", False)),
+                "skip_campaign": bool(data.get("skip_campaign", False)),
                 "run_timeout_minutes": timeout_min,
                 "keep_runs": keep_runs,
             }
@@ -3404,19 +3410,21 @@ class PanelStore:
         target_account: str,
         total_accounts: int,
         edition: str = "cn",
+        initial_summary: dict = None,
     ) -> int:
-        """创建一条新的运行记录并返回记录编号。"""
+        """创建一条新的运行记录并返回记录编号（支持写入初始摘要元数据，如补签范围标签）。"""
         from .platforms import ALL_PLATFORM_IDS
         raw_ed = str(edition or "cn").strip().lower()
         ed = raw_ed if raw_ed in ALL_PLATFORM_IDS else "cn"
+        init_sum_json = json.dumps(initial_summary if isinstance(initial_summary, dict) else {}, ensure_ascii=False)
         with self._lock:
             with self._connect() as conn:
                 cur = conn.execute(
                     """
-                    INSERT INTO runs(edition, trigger_type, mode, target_account, status, started_at, total_accounts)
-                    VALUES (?, ?, ?, ?, 'running', ?, ?)
+                    INSERT INTO runs(edition, trigger_type, mode, target_account, status, started_at, total_accounts, summary_json)
+                    VALUES (?, ?, ?, ?, 'running', ?, ?, ?)
                     """,
-                    (ed, trigger_type, mode, target_account, now_str(), int(total_accounts)),
+                    (ed, trigger_type, mode, target_account, now_str(), int(total_accounts), init_sum_json),
                 )
                 return int(cur.lastrowid)
 
@@ -3518,6 +3526,58 @@ class PanelStore:
                     pass
             return count
 
+    def _decorate_run_record(self, item: dict) -> dict:
+        """统一补全运行记录的平台标识、摘要对象与准确的目标范围脱敏标签（区分补签与全量）。"""
+        from .platforms import PLATFORM_REGISTRY
+        ed = item.get("edition") or "cn"
+        item["edition"] = ed
+        try:
+            parsed_summary = json.loads(item.pop("summary_json") or "{}")
+            summary = parsed_summary if isinstance(parsed_summary, dict) else {}
+        except Exception:
+            summary = {}
+        item["summary"] = summary
+        is_retry_only = bool(summary.get("only_unsuccessful")) or (
+            not item.get("target_account") and str(item.get("trigger_type") or "") == "auto_retry"
+        )
+        item["only_unsuccessful"] = is_retry_only
+
+        if item.get("target_account"):
+            if ed == "intl":
+                item["target_masked"] = mask_intl_uid(item["target_account"])
+            elif ed == "cn":
+                item["target_masked"] = mask_phone(item["target_account"])
+            else:
+                ent = self.platforms.load_vault(ed).get(item["target_account"]) if ed in PLATFORM_REGISTRY else None
+                item["target_masked"] = (
+                    str(ent.get("remark") or ent.get("label") or item["target_account"])
+                    if isinstance(ent, dict)
+                    else str(item["target_account"])
+                )
+        else:
+            custom_label = str(summary.get("target_label") or "").strip()
+            if custom_label:
+                item["target_masked"] = custom_label
+            elif is_retry_only:
+                total_cnt = int(item.get("total_accounts") or 0)
+                cnt_suffix = f"（{total_cnt} 个）" if total_cnt > 0 else ""
+                if ed == "intl":
+                    item["target_masked"] = f"补签国际号{cnt_suffix}"
+                elif ed == "cn":
+                    item["target_masked"] = f"补签国内号{cnt_suffix}"
+                else:
+                    p_short = (PLATFORM_REGISTRY.get(ed) or {}).get("short_name", ed)
+                    item["target_masked"] = f"补签 {p_short}{cnt_suffix}"
+            else:
+                if ed == "intl":
+                    item["target_masked"] = "全部启用国际号"
+                elif ed == "cn":
+                    item["target_masked"] = "全部启用账号"
+                else:
+                    p_short = (PLATFORM_REGISTRY.get(ed) or {}).get("short_name", ed)
+                    item["target_masked"] = f"全部启用 {p_short} 账号"
+        return item
+
     def list_runs(self, limit: int = 30, edition: str = "") -> list:
         """查询最近运行记录列表（不含大段日志正文，支持按任意已注册平台筛选）。"""
         from .platforms import ALL_PLATFORM_IDS
@@ -3549,74 +3609,15 @@ class PanelStore:
                     """,
                     (limit,),
                 ).fetchall()
-        from .platforms import PLATFORM_REGISTRY
-        out = []
-        for row in rows:
-            item = dict(row)
-            ed = item.get("edition") or "cn"
-            item["edition"] = ed
-            if item["target_account"]:
-                if ed == "intl":
-                    item["target_masked"] = mask_intl_uid(item["target_account"])
-                elif ed == "cn":
-                    item["target_masked"] = mask_phone(item["target_account"])
-                else:
-                    ent = self.platforms.load_vault(ed).get(item["target_account"]) if ed in PLATFORM_REGISTRY else None
-                    item["target_masked"] = (
-                        str(ent.get("remark") or ent.get("label") or item["target_account"])
-                        if isinstance(ent, dict)
-                        else str(item["target_account"])
-                    )
-            else:
-                if ed == "intl":
-                    item["target_masked"] = "全部启用国际号"
-                elif ed == "cn":
-                    item["target_masked"] = "全部启用账号"
-                else:
-                    p_short = (PLATFORM_REGISTRY.get(ed) or {}).get("short_name", ed)
-                    item["target_masked"] = f"全部启用 {p_short} 账号"
-            try:
-                item["summary"] = json.loads(item.pop("summary_json") or "{}")
-            except Exception:
-                item["summary"] = {}
-            out.append(item)
-        return out
+        return [self._decorate_run_record(dict(row)) for row in rows]
 
     def get_run_detail(self, run_id: int):
         """查询单条运行记录详情（包含完整脱敏日志）。"""
-        from .platforms import PLATFORM_REGISTRY
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM runs WHERE id=?", (int(run_id),)).fetchone()
         if not row:
             return None
-        item = dict(row)
-        ed = item.get("edition") or "cn"
-        item["edition"] = ed
-        if item["target_account"]:
-            if ed == "intl":
-                item["target_masked"] = mask_intl_uid(item["target_account"])
-            elif ed == "cn":
-                item["target_masked"] = mask_phone(item["target_account"])
-            else:
-                ent = self.platforms.load_vault(ed).get(item["target_account"]) if ed in PLATFORM_REGISTRY else None
-                item["target_masked"] = (
-                    str(ent.get("remark") or ent.get("label") or item["target_account"])
-                    if isinstance(ent, dict)
-                    else str(item["target_account"])
-                )
-        else:
-            if ed == "intl":
-                item["target_masked"] = "全部启用国际号"
-            elif ed == "cn":
-                item["target_masked"] = "全部启用账号"
-            else:
-                p_short = (PLATFORM_REGISTRY.get(ed) or {}).get("short_name", ed)
-                item["target_masked"] = f"全部启用 {p_short} 账号"
-        try:
-            item["summary"] = json.loads(item.pop("summary_json") or "{}")
-        except Exception:
-            item["summary"] = {}
-        return item
+        return self._decorate_run_record(dict(row))
 
     def delete_run(self, run_id: int) -> str:
         """删除单条已完成的运行记录，返回 deleted / running / not_found。"""

@@ -2809,6 +2809,8 @@
     $("opt-activity-fallback").checked = o.activity_chat_fallback !== false;
     $("opt-activity-force").checked = Boolean(o.activity_force_chat);
     $("opt-no-desktop").checked = Boolean(o.no_desktop);
+    if ($("opt-skip-campaign-app")) $("opt-skip-campaign-app").checked = Boolean(o.skip_campaign_app);
+    if ($("opt-skip-campaign")) $("opt-skip-campaign").checked = Boolean(o.skip_campaign);
   }
 
   function setNotifyPolicyUI(policy) {

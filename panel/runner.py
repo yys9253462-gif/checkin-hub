@@ -1952,6 +1952,7 @@ class RunManager:
         live_base_offset: int = 0,
     ) -> dict:
         keys_list = list(account_keys or [])
+        now_mono = time.monotonic()
         return {
             "run_id": int(run_id),
             "proc": None,
@@ -1965,6 +1966,9 @@ class RunManager:
             "account_keys": set(keys_list),
             "account_ids": keys_list,
             "run_state_dir": run_state_dir,
+            "started_mono": now_mono,
+            "last_output_mono": now_mono,
+            "last_output_at": now_str(),
         }
 
     def _latest_ctx_locked(self):
@@ -2226,6 +2230,8 @@ class RunManager:
         if ctx is None:
             return
         ctx["live_lines"].append(line)
+        ctx["last_output_mono"] = time.monotonic()
+        ctx["last_output_at"] = now_str()
         if len(ctx["live_lines"]) > MAX_LIVE_LINES:
             dropped = len(ctx["live_lines"]) - TRIM_LIVE_KEEP
             ctx["live_lines"] = ctx["live_lines"][dropped:]
@@ -2717,16 +2723,41 @@ class RunManager:
             with self._state_lock:
                 self._updating_engine = False
 
+    @staticmethod
+    def _build_heartbeat_snapshot_locked(ctx: dict, now_mono: float) -> dict:
+        """在持锁状态下计算单个活跃任务的真实存活心跳、已运行耗时与静默输出秒数。"""
+        meta = ctx.get("meta") or {}
+        started_mono = float(ctx.get("started_mono") or now_mono)
+        last_output_mono = float(ctx.get("last_output_mono") or started_mono)
+        proc = ctx.get("proc")
+        worker = ctx.get("worker")
+        if proc is not None:
+            process_alive = proc.poll() is None
+        elif worker is not None:
+            process_alive = bool(worker.is_alive())
+        else:
+            process_alive = True
+        return {
+            "elapsed_sec": max(0, int(now_mono - started_mono)),
+            "idle_sec": max(0, int(now_mono - last_output_mono)),
+            "last_output_at": str(ctx.get("last_output_at") or meta.get("started_at") or ""),
+            "process_alive": bool(process_alive),
+            "stopping": bool(ctx.get("cancel_requested")),
+            "line_count": int(ctx.get("live_base_offset") or 0) + len(ctx.get("live_lines") or []),
+        }
+
     def get_active_state(self) -> dict:
         """返回当前全部活跃运行任务状态，顶层保留最近任务的兼容字段，并附带 active_count 与 runs 清单。"""
         with self._state_lock:
             if not self._active_runs:
                 return {"running": False, "run_id": None, "active_count": 0, "runs": []}
+            now_mono = time.monotonic()
             runs_list = []
             for rid in sorted(self._active_runs.keys(), reverse=True):
                 ctx = self._active_runs[rid]
                 meta = ctx.get("meta") or {}
                 account_ids = list(ctx.get("account_ids") or [])
+                hb = self._build_heartbeat_snapshot_locked(ctx, now_mono)
                 runs_list.append(
                     {
                         "run_id": int(rid),
@@ -2735,12 +2766,17 @@ class RunManager:
                         "mode": str(meta.get("mode") or "full"),
                         "target_masked": str(meta.get("target_masked") or ""),
                         "target_account": str(meta.get("target_account") or ""),
+                        "only_unsuccessful": bool(meta.get("only_unsuccessful")),
                         "account_keys": account_ids,
                         "account_ids": account_ids,
                         "started_at": str(meta.get("started_at") or ""),
                         "total_accounts": int(meta.get("total_accounts") or 0),
-                        "line_count": int(ctx.get("live_base_offset") or 0) + len(ctx.get("live_lines") or []),
-                        "stopping": bool(ctx.get("cancel_requested")),
+                        "line_count": hb["line_count"],
+                        "stopping": hb["stopping"],
+                        "elapsed_sec": hb["elapsed_sec"],
+                        "idle_sec": hb["idle_sec"],
+                        "last_output_at": hb["last_output_at"],
+                        "process_alive": hb["process_alive"],
                     }
                 )
             latest = runs_list[0]
@@ -2753,10 +2789,15 @@ class RunManager:
                 "mode": latest["mode"],
                 "target_masked": latest["target_masked"],
                 "target_account": latest["target_account"],
+                "only_unsuccessful": latest["only_unsuccessful"],
                 "started_at": latest["started_at"],
                 "total_accounts": latest["total_accounts"],
                 "line_count": latest["line_count"],
                 "stopping": latest["stopping"],
+                "elapsed_sec": latest["elapsed_sec"],
+                "idle_sec": latest["idle_sec"],
+                "last_output_at": latest["last_output_at"],
+                "process_alive": latest["process_alive"],
                 "runs": runs_list,
             }
 
@@ -2772,14 +2813,16 @@ class RunManager:
                 rel = max(0, offset - base_off)
                 chunk = list(live_lines[rel:])
                 next_off = base_off + len(live_lines)
+                hb = self._build_heartbeat_snapshot_locked(ctx, time.monotonic())
                 meta_copy = dict(ctx.get("meta") or {})
-                meta_copy["stopping"] = bool(ctx.get("cancel_requested"))
+                meta_copy.update(hb)
                 return {
                     "running": True,
                     "run_id": rid,
                     "next_offset": next_off,
                     "lines": chunk,
                     "meta": meta_copy,
+                    "heartbeat": hb,
                 }
         detail = self.store.get_run_detail(rid)
         if not detail:
@@ -2971,12 +3014,18 @@ class RunManager:
                 else:
                     target_masked = "全部启用账号"
 
+            initial_summary = (
+                {"only_unsuccessful": True, "target_label": target_masked}
+                if (only_unsucc and not target_account)
+                else None
+            )
             run_id = self.store.create_run(
                 trigger_type=trigger_type,
                 mode=mode,
                 target_account=target_account,
                 total_accounts=len(selected_keys),
                 edition=ed,
+                initial_summary=initial_summary,
             )
 
             # 为国内版与国际版分配单次运行独占隔离目录，彻底消除同平台并发文件踩踏
@@ -3227,10 +3276,18 @@ class RunManager:
         else:
             env.pop("WORKBUDDY_TASKS", None)
 
-        if opts.get("skip_tasks"):
-            env["WORKBUDDY_SKIP_TASKS"] = str(opts["skip_tasks"])
+        skip_parts = [p.strip() for p in str(opts.get("skip_tasks") or "").split(",") if p.strip()]
+        if opts.get("skip_campaign") and not any(p.lower() == "campaign" for p in skip_parts):
+            skip_parts.append("campaign")
+        if skip_parts:
+            env["WORKBUDDY_SKIP_TASKS"] = ",".join(skip_parts)
         else:
             env.pop("WORKBUDDY_SKIP_TASKS", None)
+
+        if opts.get("skip_campaign_app"):
+            env["WORKBUDDY_SKIP_CAMPAIGN_APP"] = "1"
+        else:
+            env.pop("WORKBUDDY_SKIP_CAMPAIGN_APP", None)
 
         env["WORKBUDDY_MP_GAP"] = str(int(opts.get("mp_gap", 45)))
         makeup_max = int(opts.get("makeup_max_per_run", 0))
@@ -3534,6 +3591,7 @@ class RunManager:
                     return
                 try:
                     full_log_fp.write(raw_chunk)
+                    full_log_fp.flush()
                     full_log_bytes += len(raw_chunk)
                 except OSError:
                     pass
@@ -3773,6 +3831,13 @@ class RunManager:
                 full_log += f"\n[{now_str()}] [面板告警] 回写令牌保险库异常：{exc}"
 
             # 解析并回写保险库后立刻落库，不等慢速推送通道，确保前端与调度器即时可见终态
+            summary_to_save = dict(parsed["summary_public"] or {})
+            with self._state_lock:
+                ctx_meta_for_save = dict((self._active_runs.get(run_id) or {}).get("meta") or {})
+            if ctx_meta_for_save.get("only_unsuccessful") and not ctx_meta_for_save.get("target_account"):
+                summary_to_save["only_unsuccessful"] = True
+                if ctx_meta_for_save.get("target_masked"):
+                    summary_to_save["target_label"] = str(ctx_meta_for_save["target_masked"])
             try:
                 self.store.finish_run(
                     run_id=run_id,
@@ -3781,7 +3846,7 @@ class RunManager:
                     exit_code=exit_code,
                     ok_accounts=parsed["ok_accounts"],
                     fail_accounts=parsed["fail_accounts"],
-                    summary_dict=parsed["summary_public"],
+                    summary_dict=summary_to_save,
                     log_text=full_log,
                 )
             except Exception:

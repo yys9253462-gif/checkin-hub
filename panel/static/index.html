@@ -151,7 +151,7 @@
           <div class="ver-rows">
             <div class="ver-row">
               <span class="ver-lbl">面板</span>
-              <span id="sidebar-ver-panel-val" class="ver-num">v2.2.2</span>
+              <span id="sidebar-ver-panel-val" class="ver-num">v2.2.3</span>
               <span id="sidebar-ver-panel-tag" class="ver-pill is-muted">待检</span>
             </div>
             <div class="ver-row">
@@ -693,6 +693,26 @@
                 <span class="toggle-track"></span>
               </span>
             </label>
+            <label class="toggle-card">
+              <div class="toggle-card-copy">
+                <strong>跳过活动云端沙箱对话</strong>
+                <span class="muted">跳过「解锁 App 强大能力」最耗时的云端对话，其余活动照常领奖</span>
+              </div>
+              <span class="toggle-switch">
+                <input id="opt-skip-campaign-app" type="checkbox">
+                <span class="toggle-track"></span>
+              </span>
+            </label>
+            <label class="toggle-card">
+              <div class="toggle-card-copy">
+                <strong>跳过小程序活动任务</strong>
+                <span class="muted">自动跳过星巴克、记者节等长轮询活动，大幅缩短整轮签到耗时</span>
+              </div>
+              <span class="toggle-switch">
+                <input id="opt-skip-campaign" type="checkbox">
+                <span class="toggle-track"></span>
+              </span>
+            </label>
           </div>
           <div>
             <button id="btn-save-task-options" type="submit" class="btn btn-primary">保存任务策略</button>
@@ -909,6 +929,16 @@
                   <button id="btn-clear-log-search" type="button" class="search-clear-btn hidden" title="清空日志搜索" aria-label="清空日志搜索">×</button>
                 </div>
               </div>
+            </div>
+
+            <div id="log-live-heartbeat" class="log-heartbeat-bar hidden" role="status" aria-live="polite">
+              <div class="log-hb-left">
+                <span class="log-hb-dot" aria-hidden="true"></span>
+                <span id="log-hb-state" class="log-hb-state">后台进程存活</span>
+                <span class="log-hb-sep" aria-hidden="true">·</span>
+                <span id="log-hb-elapsed" class="log-hb-elapsed">已运行 0 秒</span>
+              </div>
+              <div id="log-hb-idle" class="log-hb-idle">实时输出流畅 · 刚刚收到新日志</div>
             </div>
 
             <div id="log-viewer-console" class="log-console" role="log" aria-live="polite">
