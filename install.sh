@@ -2956,7 +2956,10 @@ auto_elevate_if_needed() {
     fi
   done
   if [ "$got" = "1" ]; then
-    exec sudo env WB_ELEVATED_ONCE=1 WB_BOOTSTRAP_TMP="$boot_tmp" bash "$boot_tmp" "$@" </dev/tty
+    local rc=0
+    sudo env WB_ELEVATED_ONCE=1 WB_BOOTSTRAP_TMP="$boot_tmp" bash "$boot_tmp" "$@" </dev/tty || rc=$?
+    rm -f "$boot_tmp" 2>/dev/null || true
+    exit "$rc"
   fi
   rm -f "$boot_tmp" 2>/dev/null || true
   warn "自动提权拉取引导副本失败，若后续提示权限不足，请改用：curl -fsSL https://raw.githubusercontent.com/${APP_REPO}/${APP_REF}/install.sh | sudo bash"
