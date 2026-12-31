@@ -5,7 +5,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="2.1.7"
+SCRIPT_VERSION="2.2.0"
 APP_REPO_DEFAULT="yys9253462-gif/checkin-hub"
 APP_REF_DEFAULT="main"
 DEFAULT_INSTALL_DIR="/opt/workbuddy-checkin-panel"
@@ -1288,7 +1288,7 @@ setup_python_venv() {
   local req_file="$INSTALL_DIR/app/requirements.txt"
   local stamp_file="$venv_dir/.req.sha256"
   if [ "$DRY_RUN" = "1" ]; then
-    info "[预演] 将检查或创建隔离运行环境 ${venv_dir} 并安装唯一依赖 requests"
+    info "[预演] 将检查或创建隔离运行环境 ${venv_dir} 并安装轻量网络依赖（requests 与 PySocks）"
     return 0
   fi
   if [ -d "$venv_dir" ] && ! venv_is_healthy "$venv_dir"; then
@@ -1296,18 +1296,21 @@ setup_python_venv() {
     rm -rf "$venv_dir"
   fi
   if [ ! -x "$venv_dir/bin/python" ]; then
-    info "正在创建独立运行环境（仅安装 1 个轻量依赖，通常 5 秒内完成）..."
+    info "正在创建独立运行环境（安装轻量网络依赖 requests 与 PySocks，通常 5 秒内完成）..."
     python3 -m venv "$venv_dir" || { err "创建独立运行环境失败。"; return 1; }
   fi
 
-  local req_hash="" old_hash=""
+  local req_hash="" old_hash="" dep_check_py="import requests"
+  if grep -qi 'socks' "$req_file" 2>/dev/null; then
+    dep_check_py="import requests, socks"
+  fi
   req_hash="$(sha256sum "$req_file" 2>/dev/null | awk '{print $1}' || true)"
   if [ -f "$stamp_file" ]; then
     old_hash="$(cat "$stamp_file" 2>/dev/null || true)"
   fi
 
   # 依赖清单未变化且核心网络库已就绪时直接复用，既省时又免疫临时断网
-  if [ -n "$req_hash" ] && [ "$req_hash" = "$old_hash" ] && "$venv_dir/bin/python" -c "import requests" >/dev/null 2>&1; then
+  if [ -n "$req_hash" ] && [ "$req_hash" = "$old_hash" ] && "$venv_dir/bin/python" -c "$dep_check_py" >/dev/null 2>&1; then
     ok "独立运行环境与依赖无变化，已快速复用"
     return 0
   fi
@@ -1317,13 +1320,13 @@ setup_python_venv() {
     if ! "$venv_dir/bin/pip" install --disable-pip-version-check -q -i https://pypi.tuna.tsinghua.edu.cn/simple -r "$req_file"; then
       warn "清华镜像源暂不可用，自动尝试阿里云镜像源..."
       if ! "$venv_dir/bin/pip" install --disable-pip-version-check -q -i https://mirrors.aliyun.com/pypi/simple/ -r "$req_file"; then
-        err "安装基础网络库 requests 失败，请检查服务器网络连通性。"
+        err "安装基础网络库（requests / PySocks）失败，请检查服务器网络连通性。"
         return 1
       fi
     fi
   fi
 
-  if ! "$venv_dir/bin/python" -c "import requests" >/dev/null 2>&1; then
+  if ! "$venv_dir/bin/python" -c "$dep_check_py" >/dev/null 2>&1; then
     err "运行环境依赖自检失败。"
     return 1
   fi
@@ -1358,6 +1361,7 @@ RestartSec=5
 TimeoutStopSec=15
 NoNewPrivileges=true
 PrivateTmp=true
+UMask=0077
 LimitNOFILE=4096
 
 [Install]
@@ -1713,26 +1717,142 @@ do_diagnose() {
     fi
   fi
 
-  local acc_count="无权限读取"
-  if [ -r "$INSTALL_DIR/data/accounts_vault.json" ] && [ -n "$py_bin" ]; then
-    acc_count="$("$py_bin" - "$INSTALL_DIR/data/accounts_vault.json" 2>/dev/null <<'PYEOF' || echo "解析异常"
-import json, sys
-try:
-    with open(sys.argv[1], "r", encoding="utf-8") as fp:
-        data = json.load(fp)
-    if isinstance(data, dict):
-        items = data.get("accounts")
-        print(f"{len(items) if isinstance(items, list) else len(data)} 个")
-    elif isinstance(data, list):
-        print(f"{len(data)} 个")
+  local acc_count="无权限读取（请使用管理员权限执行）"
+  if [ -r "$INSTALL_DIR/data" ] && [ -n "$py_bin" ]; then
+    acc_count="$("$py_bin" - "$INSTALL_DIR/data" 2>/dev/null <<'PYEOF' || echo "解析异常"
+import json
+import os
+import sys
+from pathlib import Path
+
+data_dir = Path(sys.argv[1])
+PLATFORM_LABELS = (
+    ("raccoon", "商汤小浣熊"),
+    ("qoder_cn", "Qoder 国内版"),
+    ("qoder_global", "Qoder 国际版"),
+    ("minimax", "MiniMax 编程版"),
+    ("trae", "Trae 自动签到"),
+    ("doubaowork", "豆包工作"),
+)
+
+
+def count_vault_file(path):
+    """安全统计单个账号库文件中的条目数，严禁读取或打印任何凭据内容。"""
+    if not path.is_file():
+        return 0, False, False
+    if not os.access(str(path), os.R_OK):
+        return 0, True, False
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return 0, False, True
+    if isinstance(raw, dict):
+        accs = raw.get("accounts")
+        if isinstance(accs, list):
+            return len(accs), False, False
+        if isinstance(accs, dict):
+            return len(accs), False, False
+        return len(raw), False, False
+    if isinstance(raw, list):
+        return len(raw), False, False
+    return 0, False, False
+
+
+total = 0
+details = []
+perm_denied = 0
+parse_errors = 0
+
+# 1. WorkBuddy 国内版（data/accounts_vault.json）
+cn_cnt, cn_perm, cn_err = count_vault_file(data_dir / "accounts_vault.json")
+total += cn_cnt
+perm_denied += int(cn_perm)
+parse_errors += int(cn_err)
+if cn_cnt > 0:
+    details.append(f"WorkBuddy 国内版 {cn_cnt}")
+
+# 2. WorkBuddy 国际版（真实文件名 intl_accounts_vault.json，兼容 accounts_intl_vault.json）
+intl_primary = data_dir / "intl_accounts_vault.json"
+intl_alias = data_dir / "accounts_intl_vault.json"
+if intl_primary.is_file():
+    intl_cnt, intl_perm, intl_err = count_vault_file(intl_primary)
+    if intl_cnt == 0 and not intl_perm and not intl_err and intl_alias.is_file():
+        intl_cnt, intl_perm, intl_err = count_vault_file(intl_alias)
+elif intl_alias.is_file():
+    intl_cnt, intl_perm, intl_err = count_vault_file(intl_alias)
+else:
+    intl_cnt, intl_perm, intl_err = 0, False, False
+total += intl_cnt
+perm_denied += int(intl_perm)
+parse_errors += int(intl_err)
+if intl_cnt > 0:
+    details.append(f"WorkBuddy 国际版 {intl_cnt}")
+
+# 3. 6 大扩展平台（优先 data/platforms/<平台>/vault.json，同时兼容平铺 data/platforms/*.json）
+plat_root = data_dir / "platforms"
+seen_pids = set()
+if plat_root.is_dir() and os.access(str(plat_root), os.R_OK):
+    for pid, label in PLATFORM_LABELS:
+        seen_pids.add(pid)
+        sub_vault = plat_root / pid / "vault.json"
+        flat_json = plat_root / f"{pid}.json"
+        target = sub_vault if sub_vault.is_file() else (flat_json if flat_json.is_file() else None)
+        if target is None:
+            continue
+        cnt, p_deny, p_err = count_vault_file(target)
+        total += cnt
+        perm_denied += int(p_deny)
+        parse_errors += int(p_err)
+        if cnt > 0:
+            details.append(f"{label} {cnt}")
+    for child in sorted(plat_root.iterdir()):
+        if child.is_dir():
+            pid = child.name
+            if pid in seen_pids:
+                continue
+            v_file = child / "vault.json"
+            if v_file.is_file():
+                seen_pids.add(pid)
+                cnt, p_deny, p_err = count_vault_file(v_file)
+                total += cnt
+                perm_denied += int(p_deny)
+                parse_errors += int(p_err)
+                if cnt > 0:
+                    details.append(f"{pid} {cnt}")
+        elif child.is_file() and child.suffix == ".json" and child.name != "options.json":
+            pid = child.stem
+            if pid in seen_pids:
+                continue
+            seen_pids.add(pid)
+            cnt, p_deny, p_err = count_vault_file(child)
+            total += cnt
+            perm_denied += int(p_deny)
+            parse_errors += int(p_err)
+            if cnt > 0:
+                details.append(f"{pid} {cnt}")
+elif plat_root.exists():
+    perm_denied += 1
+
+notes = []
+if perm_denied > 0:
+    notes.append(f"{perm_denied} 处无读取权限")
+if parse_errors > 0:
+    notes.append(f"{parse_errors} 处解析异常")
+suffix = f"；注：{'，'.join(notes)}" if notes else ""
+
+if total == 0 and not details:
+    if perm_denied > 0:
+        print(f"无权限读取（{perm_denied} 处受限，请使用管理员权限执行）")
+    elif parse_errors > 0:
+        print(f"0 个（{parse_errors} 处文件解析异常）")
     else:
-        print("0 个")
-except Exception:
-    print("解析异常")
+        print("0 个（尚未添加账号）")
+else:
+    print(f"总计 {total} 个（{'、'.join(details)}）{suffix}")
 PYEOF
     )"
-  elif [ ! -f "$INSTALL_DIR/data/accounts_vault.json" ]; then
-    acc_count="0 个（尚未添加账号）"
+  elif [ ! -d "$INSTALL_DIR/data" ]; then
+    acc_count="0 个（尚未生成数据目录）"
   fi
 
   local listen_state="未检测到监听"
@@ -1802,52 +1922,134 @@ PYEOF
       local py_sanitize=""
       IFS= read -r -d '' py_sanitize <<'PYEOF' || true
 import json
+import os
 import re
 import sys
+from pathlib import Path
 
-cfg_path, vault_path = sys.argv[1], sys.argv[2]
+cfg_path = sys.argv[1] if len(sys.argv) > 1 else ""
+extra_paths = sys.argv[2:]
 raw_lines = [ln.rstrip("\r\n") for ln in sys.stdin.read().splitlines() if ln.strip()]
 
-# 采集需重点屏蔽的本地真实密文/账号串（绝不输出原文，仅用于精确替换擦除）
+# 采集需重点屏蔽的本地真实密文/账号串（覆盖双区与全部扩展平台，绝不输出原文，仅用于精确替换擦除）
 dynamic_secrets = set()
-try:
-    with open(cfg_path, "r", encoding="utf-8") as fp:
-        cfg = json.load(fp)
-    if isinstance(cfg, dict):
-        notify = cfg.get("notify") or {}
-        if isinstance(notify, dict):
-            for k, v in notify.items():
-                if k != "policy" and isinstance(v, str) and len(v.strip()) >= 6:
-                    dynamic_secrets.add(v.strip())
-except Exception:
-    pass
+SECRET_FIELDS = (
+    "phone",
+    "access_token",
+    "refresh_token",
+    "accessToken",
+    "refreshToken",
+    "token",
+    "cookie",
+    "icubeAuth",
+    "icube_auth",
+    "email",
+    "id",
+    "uid",
+    "proxy",
+    "machine_token",
+    "machine_code",
+    "device_key_pem",
+    "device_pub_pem",
+    "deviceKeyPem",
+)
 
-try:
-    with open(vault_path, "r", encoding="utf-8") as fp:
-        vault = json.load(fp)
-    if isinstance(vault, dict):
-        if isinstance(vault.get("accounts"), list):
-            items = vault["accounts"]
-        else:
+
+def add_secret(val):
+    if isinstance(val, str):
+        s = val.strip()
+        if len(s) >= 6:
+            dynamic_secrets.add(s)
+
+
+def collect_from_vault_obj(obj):
+    if isinstance(obj, dict):
+        if isinstance(obj.get("accounts"), list):
+            items = obj["accounts"]
+        elif isinstance(obj.get("accounts"), dict):
             items = []
-            for k, v in vault.items():
-                if isinstance(k, str) and len(k.strip()) >= 6:
-                    dynamic_secrets.add(k.strip())
+            for k, v in obj["accounts"].items():
+                add_secret(k)
                 if isinstance(v, dict):
                     items.append(v)
-    elif isinstance(vault, list):
-        items = vault
+        else:
+            items = []
+            for k, v in obj.items():
+                add_secret(k)
+                if isinstance(v, dict):
+                    items.append(v)
+                elif k in SECRET_FIELDS:
+                    add_secret(v)
+    elif isinstance(obj, list):
+        items = obj
     else:
         items = []
     for acc in items:
         if not isinstance(acc, dict):
             continue
-        for field in ("phone", "access_token", "refresh_token", "token", "email", "id"):
-            val = acc.get(field)
-            if isinstance(val, str) and len(val.strip()) >= 6:
-                dynamic_secrets.add(val.strip())
-except Exception:
-    pass
+        for field in SECRET_FIELDS:
+            add_secret(acc.get(field))
+        creds = acc.get("credentials")
+        if isinstance(creds, dict):
+            for field in SECRET_FIELDS:
+                add_secret(creds.get(field))
+
+
+def collect_from_file(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fp:
+            data = json.load(fp)
+        collect_from_vault_obj(data)
+    except Exception:
+        pass
+
+
+if cfg_path:
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as fp:
+            cfg = json.load(fp)
+        if isinstance(cfg, dict):
+            notify = cfg.get("notify") or {}
+            if isinstance(notify, dict):
+                for k, v in notify.items():
+                    if k != "policy":
+                        add_secret(v)
+            task_opts = cfg.get("task_options") or {}
+            if isinstance(task_opts, dict):
+                add_secret(task_opts.get("cn_proxy"))
+            intl_opts = cfg.get("intl_options") or {}
+            if isinstance(intl_opts, dict):
+                add_secret(intl_opts.get("proxy"))
+            network = cfg.get("network") or {}
+            if isinstance(network, dict):
+                for prof in network.get("profiles") or []:
+                    if isinstance(prof, dict):
+                        add_secret(prof.get("url"))
+                        add_secret(prof.get("proxy_url"))
+    except Exception:
+        pass
+
+for raw_p in extra_paths:
+    if not raw_p:
+        continue
+    p = Path(raw_p)
+    if p.is_file():
+        collect_from_file(p)
+    elif p.is_dir():
+        for fname in ("accounts_vault.json", "intl_accounts_vault.json", "accounts_intl_vault.json"):
+            fp = p / fname
+            if fp.is_file():
+                collect_from_file(fp)
+        plat_root = p / "platforms"
+        if plat_root.is_dir():
+            for child in plat_root.iterdir():
+                if child.is_dir():
+                    for sub_fn in ("vault.json", "options.json"):
+                        sfp = child / sub_fn
+                        if sfp.is_file():
+                            collect_from_file(sfp)
+                elif child.is_file() and child.suffix == ".json":
+                    collect_from_file(child)
 
 err_pat = re.compile(r"(error|err|warn|fail|exception|traceback|critical|refused|denied|401|403|429|500|失败|异常|报错|失效|拒绝|超时)", re.I)
 picked = [ln for ln in raw_lines if err_pat.search(ln)]
@@ -1861,6 +2063,7 @@ kv_re = re.compile(
     r"(?i)(\b(?:password|passwd|pwd|token|access_token|refresh_token|secret|sendkey|webhook|authorization|cookie|set-cookie|api_key|apikey|x-refresh-token|wb_panel_session)\b[\"']?\s*[:=]\s*[\"']?)([^\s\"'&,;}{]+)"
 )
 cn_pwd_re = re.compile(r"((?:初始登录密码|新管理员密码|随机管理员密码|管理员密码|INITIAL_PASSWORD)\s*[:：=]\s*)([^\s，,。；;）)]+)")
+proxy_auth_re = re.compile(r"\b((?:https?|socks[45]h?)://)([^\s/@\"']+@)", re.I)
 email_re = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 phone_re = re.compile(r"(?<![0-9])1[3-9][0-9]{9}(?![0-9])")
 notify_url_re = re.compile(r"https?://[^\s\"']*(?:pushplus|bark|wxpusher|sctapi|qyapi|dingtalk|oapi)[^\s\"']*", re.I)
@@ -1885,6 +2088,7 @@ def sanitize(line):
     out = jwt_re.sub("[已脱敏令牌]", out)
     out = cn_pwd_re.sub(r"\1[已脱敏密码]", out)
     out = kv_re.sub(r"\1[已脱敏]", out)
+    out = proxy_auth_re.sub(r"\1[已脱敏]@", out)
     out = notify_url_re.sub("[已脱敏通知地址]", out)
     out = email_re.sub("[已脱敏邮箱]", out)
     out = phone_re.sub("[已脱敏手机号]", out)
@@ -1895,7 +2099,7 @@ def sanitize(line):
 for ln in picked:
     print("  " + sanitize(ln))
 PYEOF
-      printf '%s\n' "$raw_logs" | "$py_bin" -c "$py_sanitize" "$INSTALL_DIR/data/config.json" "$INSTALL_DIR/data/accounts_vault.json" "$INSTALL_DIR/data/intl_accounts_vault.json"
+      printf '%s\n' "$raw_logs" | "$py_bin" -c "$py_sanitize" "$INSTALL_DIR/data/config.json" "$INSTALL_DIR/data"
     else
       printf '%s\n' "$raw_logs" | tail -n 20 | sed -E 's/eyJ[A-Za-z0-9._-]+/[已脱敏令牌]/g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[已脱敏邮箱]/g; s/^/  /'
     fi
@@ -2275,8 +2479,9 @@ preserve_newer_engines() {
   local old_eng="$1" new_eng="$2"
   [ -d "$old_eng" ] && [ -d "$new_eng" ] || return 0
   python3 -B - "$old_eng" "$new_eng" <<'PYEOF' || true
+import ast
+import datetime
 import json
-import os
 import re
 import shutil
 import sys
@@ -2284,79 +2489,256 @@ from pathlib import Path
 
 old_dir = Path(sys.argv[1])
 new_dir = Path(sys.argv[2])
-TITLE_VER_RE = re.compile(r"(?:WorkBuddy[^\n]{0,40}|全能签到脚本\s+)v([0-9]+(?:\.[0-9]+)*)", re.I)
-VER_RE = re.compile(r"""(?m)^\s*(?:SCRIPT_VERSION|VERSION)\s*=\s*["']v?([0-9]+(?:\.[0-9]+)*)["']""")
-HEADER_VER_RE = re.compile(r"\bv([0-9]+\.[0-9]+(?:\.[0-9]+)?)\b")
+TZ_CN = datetime.timezone(datetime.timedelta(hours=8))
+TITLE_VER_RE = re.compile(r"(?:WorkBuddy[^\n]{0,40}|全能签到脚本\s+|MiniMax-Daily\s+)v([0-9]+(?:\.[0-9]+)*(?:-[0-9A-Za-z.]+)?)", re.I)
+VER_RE = re.compile(r"""(?m)^\s*(?:SCRIPT_VERSION|VERSION)\s*=\s*["']v?([0-9]+(?:\.[0-9]+)*(?:-[0-9A-Za-z.]+)?)["']""")
+HEADER_VER_RE = re.compile(r"\bv([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[0-9A-Za-z.]+)?)\b")
+TAG_VER_RE = re.compile(r"^v?([0-9]+(?:\.[0-9]+)*)(?:-([0-9A-Za-z.]+))?$", re.I)
 
-def read_ver(path: Path) -> tuple:
+
+def parse_ver_key(raw):
+    """解析版本标签为可比较元组（正式版高于同主版本预发布版）。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    m = TAG_VER_RE.match(text)
+    if not m:
+        nums = [int(x) for x in re.findall(r"\d+", text)]
+        return (tuple(nums), 1, ()) if nums else None
+    core = tuple(int(x) for x in m.group(1).split("."))
+    pre = m.group(2)
+    if not pre:
+        return (core, 1, ())
+    pre_parts = []
+    for seg in pre.lower().split("."):
+        if seg.isdigit():
+            pre_parts.append((0, int(seg), ""))
+        else:
+            rank = {"alpha": 1, "a": 1, "beta": 2, "b": 2, "rc": 3}.get(seg, 0)
+            pre_parts.append((1, rank, seg))
+    return (core, 0, tuple(pre_parts))
+
+
+def cmp_ver_key(a, b):
+    if not a or not b:
+        return 0
+    ca, ra, pa = a
+    cb, rb, pb = b
+    n = max(len(ca), len(cb))
+    ca = ca + (0,) * (n - len(ca))
+    cb = cb + (0,) * (n - len(cb))
+    if ca != cb:
+        return 1 if ca > cb else -1
+    if ra != rb:
+        return 1 if ra > rb else -1
+    if pa != pb:
+        return 1 if pa > pb else -1
+    return 0
+
+
+def read_script_ver(path):
     if not path.is_file():
-        return ()
+        return None
     try:
         head = path.read_text(encoding="utf-8", errors="ignore")[:4096]
     except OSError:
-        return ()
+        return None
     m = TITLE_VER_RE.search(head[:1024]) or VER_RE.search(head) or HEADER_VER_RE.search(head[:1024])
     if not m:
-        return ()
-    return tuple(int(x) for x in m.group(1).split("."))
+        return None
+    return parse_ver_key(m.group(1))
 
-def cmp_ver(a: tuple, b: tuple) -> int:
-    if not a or not b:
-        return 0
-    n = max(len(a), len(b))
-    pa = a + (0,) * (n - len(a))
-    pb = b + (0,) * (n - len(b))
-    return 1 if pa > pb else (-1 if pa < pb else 0)
 
-def syntax_ok(path: Path) -> bool:
+def read_dir_max_ver(directory):
+    best = None
+    for p in sorted(directory.glob("*.py")):
+        if not p.is_file():
+            continue
+        v = read_script_ver(p)
+        if v is not None and (best is None or cmp_ver_key(v, best) > 0):
+            best = v
+    return best
+
+
+def syntax_ok(path):
+    """通过 ast.parse 核验脚本语法合法且非空。"""
     try:
-        compile(path.read_bytes(), str(path), "exec")
+        src = path.read_bytes()
+        if not src.strip():
+            return False
+        ast.parse(src, filename=str(path))
         return True
     except Exception:
         return False
 
+
+def load_meta(path):
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else None
+    except Exception:
+        return None
+
+
+def parse_ts(val):
+    """解析时间字段（ISO-8601 / 东八区时间 / 时间戳）为统一 UTC 秒数。"""
+    if isinstance(val, (int, float)) and val > 0:
+        return float(val) / 1000.0 if val > 1e12 else float(val)
+    text = str(val or "").strip()
+    if not text:
+        return None
+    if text.isdigit():
+        num = float(text)
+        return num / 1000.0 if num > 1e12 else num
+    iso_text = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        dt = datetime.datetime.fromisoformat(iso_text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=TZ_CN)
+        return dt.timestamp()
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+        try:
+            dt = datetime.datetime.strptime(text[:19], fmt).replace(tzinfo=TZ_CN)
+            return dt.timestamp()
+        except ValueError:
+            continue
+    return None
+
+
+def extract_meta_ts(meta):
+    if not isinstance(meta, dict):
+        return None
+    for key in ("updated_at", "commit_date", "synced_at"):
+        ts = parse_ts(meta.get(key))
+        if ts is not None:
+            return ts
+    return None
+
+
+def cmp_meta_time(old_meta, new_meta):
+    """优先对齐同名时间字段比较，其次按 updated_at / commit_date / synced_at 有效时间戳比对。"""
+    for key in ("commit_date", "updated_at", "synced_at"):
+        ot = parse_ts(old_meta.get(key))
+        nt = parse_ts(new_meta.get(key))
+        if ot is not None and nt is not None:
+            if abs(ot - nt) < 1e-6:
+                continue
+            return 1 if ot > nt else -1
+    ot = extract_meta_ts(old_meta)
+    nt = extract_meta_ts(new_meta)
+    if ot is not None and nt is not None:
+        if abs(ot - nt) < 1e-6:
+            return 0
+        return 1 if ot > nt else -1
+    return 0
+
+
+def same_commit(old_meta, new_meta):
+    osha = str(old_meta.get("commit_sha") or "").strip().lower()
+    nsha = str(new_meta.get("commit_sha") or "").strip().lower()
+    if len(osha) < 7 or len(nsha) < 7:
+        return False
+    return osha == nsha or osha.startswith(nsha) or nsha.startswith(osha)
+
+
+def should_keep_old_engine(old_meta, new_meta, old_ver, new_ver):
+    """比对新旧双方 upstream_meta.json 与脚本版本：仅当线上旧版确为更新版时返回保留。"""
+    # 同上游提交且脚本版本未领先时采用新版源码，以获取仓库安全补丁
+    if old_meta and new_meta and same_commit(old_meta, new_meta):
+        if cmp_ver_key(old_ver, new_ver) <= 0:
+            return False, ""
+
+    # 1. 优先比较 release_tag 版本号
+    old_tag_k = parse_ver_key((old_meta or {}).get("release_tag"))
+    new_tag_k = parse_ver_key((new_meta or {}).get("release_tag"))
+    tag_cmp = cmp_ver_key(old_tag_k, new_tag_k)
+    if tag_cmp > 0:
+        return True, str(old_meta.get("release_tag") or "").strip()
+    if tag_cmp < 0:
+        return False, ""
+
+    # 2. 其次比较脚本内版本号
+    ver_cmp = cmp_ver_key(old_ver, new_ver)
+    if ver_cmp > 0:
+        v_txt = ".".join(str(x) for x in old_ver[0]) if old_ver else ""
+        return True, f"v{v_txt}" if v_txt else "更高版本"
+    if ver_cmp < 0:
+        return False, ""
+
+    # 3. 比较 updated_at / commit_date / synced_at 时间戳
+    if old_meta and new_meta:
+        t_cmp = cmp_meta_time(old_meta, new_meta)
+        if t_cmp > 0:
+            lbl = str(old_meta.get("release_tag") or old_meta.get("commit_sha", "")[:8] or "线上新版").strip()
+            return True, lbl
+        return False, ""
+
+    # 4. 向下兼容：新源码缺少 upstream_meta.json 而线上旧目录有有效元数据
+    if old_meta and not new_meta:
+        lbl = str(old_meta.get("release_tag") or old_meta.get("commit_sha", "")[:8] or "已同步上游版").strip()
+        return True, lbl
+
+    return False, ""
+
+
 # 1. WorkBuddy 国内/国际双引擎保高不降级
 old_cn = old_dir / "workbuddy_daily.py"
 new_cn = new_dir / "workbuddy_daily.py"
-old_meta = old_dir / "upstream_meta.json"
-new_meta = new_dir / "upstream_meta.json"
-old_v = read_ver(old_cn)
-new_v = read_ver(new_cn)
-keep_wb = False
-if old_cn.is_file() and syntax_ok(old_cn):
-    c = cmp_ver(old_v, new_v)
-    if c > 0:
-        keep_wb = True
-    elif c == 0 and old_meta.is_file() and not new_meta.is_file():
-        keep_wb = True
-if keep_wb:
-    shutil.copy2(old_cn, new_cn)
-    old_intl = old_dir / "workbuddy_intl_daily.py"
-    new_intl = new_dir / "workbuddy_intl_daily.py"
-    if old_intl.is_file() and syntax_ok(old_intl):
-        shutil.copy2(old_intl, new_intl)
-    if old_meta.is_file():
-        shutil.copy2(old_meta, new_meta)
-    v_str = ".".join(str(x) for x in old_v) if old_v else "已同步上游版"
-    sys.stderr.write(f"  ✓ 已自动保留线上更高版本 WorkBuddy 双签到引擎（v{v_str}，防止降级）\n")
+old_meta_f = old_dir / "upstream_meta.json"
+new_meta_f = new_dir / "upstream_meta.json"
+old_wb_meta = load_meta(old_meta_f)
+new_wb_meta = load_meta(new_meta_f)
+old_wb_v = read_script_ver(old_cn)
+new_wb_v = read_script_ver(new_cn)
 
-# 2. 多平台 6 组扩展引擎：若旧目录已有面板拉取的 upstream_meta.json 且语法合法则一并保留
-old_multi = old_dir / "multi"
-new_multi = new_dir / "multi"
-if old_multi.is_dir() and new_multi.is_dir():
-    for sub in sorted(old_multi.iterdir()):
+if old_cn.is_file() and syntax_ok(old_cn):
+    keep_wb, wb_lbl = should_keep_old_engine(old_wb_meta, new_wb_meta, old_wb_v, new_wb_v)
+    if keep_wb:
+        shutil.copy2(old_cn, new_cn)
+        old_intl = old_dir / "workbuddy_intl_daily.py"
+        new_intl = new_dir / "workbuddy_intl_daily.py"
+        if old_intl.is_file() and syntax_ok(old_intl):
+            shutil.copy2(old_intl, new_intl)
+        if old_meta_f.is_file():
+            shutil.copy2(old_meta_f, new_meta_f)
+        if not wb_lbl:
+            wb_lbl = f"v{'.'.join(str(x) for x in old_wb_v[0])}" if old_wb_v else "已同步上游版"
+        sys.stderr.write(f"  ✓ 已自动保留线上更高版本 WorkBuddy 双签到引擎（{wb_lbl}，防止降级）\n")
+
+# 2. 多平台扩展引擎（真实路径：engine/platforms/*）：比对双方 upstream_meta.json 与脚本版本并校验全部 .py 语法
+old_platforms = old_dir / "platforms"
+new_platforms = new_dir / "platforms"
+if old_platforms.is_dir() and new_platforms.is_dir():
+    for sub in sorted(old_platforms.iterdir()):
         if not sub.is_dir():
             continue
-        meta_f = sub / "upstream_meta.json"
-        dst_sub = new_multi / sub.name
-        if not (meta_f.is_file() and dst_sub.is_dir() and not (dst_sub / "upstream_meta.json").is_file()):
+        dst_sub = new_platforms / sub.name
+        if not dst_sub.is_dir():
             continue
-        py_files = [p for p in sub.glob("*.py") if p.is_file()]
-        if py_files and all(syntax_ok(p) for p in py_files):
+        old_sub_meta_f = sub / "upstream_meta.json"
+        new_sub_meta_f = dst_sub / "upstream_meta.json"
+        old_sub_meta = load_meta(old_sub_meta_f)
+        if not old_sub_meta:
+            continue
+        if not any(old_sub_meta.get(k) for k in ("release_tag", "updated_at", "commit_date", "synced_at", "commit_sha")):
+            continue
+        py_files = [p for p in sorted(sub.glob("*.py")) if p.is_file()]
+        if not py_files or not all(syntax_ok(p) for p in py_files):
+            continue
+        new_sub_meta = load_meta(new_sub_meta_f)
+        old_sub_ver = read_dir_max_ver(sub)
+        new_sub_ver = read_dir_max_ver(dst_sub)
+        keep_sub, sub_lbl = should_keep_old_engine(old_sub_meta, new_sub_meta, old_sub_ver, new_sub_ver)
+        if keep_sub:
             for p in py_files:
                 shutil.copy2(p, dst_sub / p.name)
-            shutil.copy2(meta_f, dst_sub / "upstream_meta.json")
-            sys.stderr.write(f"  ✓ 已自动保留线上已同步的 {sub.name} 扩展引擎脚本\n")
+            shutil.copy2(old_sub_meta_f, new_sub_meta_f)
+            desc = f"（{sub_lbl}）" if sub_lbl else ""
+            sys.stderr.write(f"  ✓ 已自动保留线上更高版本 {sub.name} 扩展引擎脚本{desc}\n")
 PYEOF
 }
 
@@ -2373,6 +2755,8 @@ from pathlib import Path
 
 sf = Path(sys.argv[1])
 st, stage, msg, to_ver, to_sha = sys.argv[2:7]
+cur_id = str(os.environ.get("WB_UPGRADE_ID") or "").strip()
+active_states = {"starting", "downloading", "deps", "restarting", "verifying"}
 tz = datetime.timezone(datetime.timedelta(hours=8))
 now_s = datetime.datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S")
 data = {}
@@ -2383,6 +2767,16 @@ if sf.is_file():
             data = raw
     except Exception:
         data = {}
+# 防并发状态交叉污染：若已有活跃升级任务且 upgrade_id 与当前环境变量 WB_UPGRADE_ID 不一致，拒绝覆写
+existing_state = str(data.get("state") or "").strip().lower()
+existing_id = str(data.get("upgrade_id") or "").strip()
+if existing_state in active_states and existing_id and cur_id != existing_id:
+    sys.stderr.write(
+        f"  ! 检测到活跃升级任务（{existing_id}），当前会话标识不一致，已拒绝覆写升级状态文件\n"
+    )
+    sys.exit(0)
+if cur_id:
+    data["upgrade_id"] = cur_id
 data["state"] = st
 data["stage"] = stage
 data["message"] = msg
@@ -2424,11 +2818,13 @@ do_upgrade() {
   # 互斥锁：防止网页连点与命令行并发升级相互踩踏
   if [ "$DRY_RUN" != "1" ] && command -v flock >/dev/null 2>&1; then
     mkdir -p "$INSTALL_DIR/data"
+    chmod 700 "$INSTALL_DIR/data" 2>/dev/null || true
     exec 9>"$INSTALL_DIR/data/.upgrade.lock"
     if ! flock -n 9; then
-      write_upgrade_status "failed" "locked" "已有另一个面板升级任务正在进行中，请等待其完成"
-      die "已有另一个面板升级任务正在进行中，请稍候再试。"
+      # 严禁覆写状态文件，避免污染正在运行中的合法升级任务进度
+      die "已有另一个面板升级任务正在进行中，本次并发升级请求已拒绝退出（未改动当前升级进度）。"
     fi
+    chmod 600 "$INSTALL_DIR/data/.upgrade.lock" 2>/dev/null || true
   fi
 
   info "开始带健康门禁的原地升级（账号与日志目录 ${INSTALL_DIR}/data 完整保留）..."
@@ -2917,31 +3313,78 @@ parse_args() {
 }
 
 auto_elevate_if_needed() {
-  # 仅在普通用户执行需管理员权限的操作且具备 sudo 与控制终端时自动无缝提权，杜绝新手忘了加 sudo 卡住
+  # 仅在普通用户执行需管理员权限的操作时自动提权，杜绝新手忘了加 sudo 卡住；任何失败路径均确保清理临时引导文件
   [ "$(id -u)" -eq 0 ] && return 0
   [ "${WB_ELEVATED_ONCE:-0}" = "1" ] && return 0
   [ "$DRY_RUN" = "1" ] && return 0
   [ "$DO_STATUS" = "1" ] && return 0
   [ "$DO_DIAGNOSE" = "1" ] && return 0
-  command -v sudo >/dev/null 2>&1 || return 0
-  has_tty || return 0
 
-  # 1) 本地真实脚本文件（如 wbcheckin 或落地 install.sh）：直接无缝 sudo 重入
+  local fallback_cmd=""
   if [ -n "$SELF_PATH" ] && [ -f "$SELF_PATH" ] && [ -r "$SELF_PATH" ]; then
-    info "检测到当前为普通用户，正在自动请求管理员权限（sudo）..."
+    fallback_cmd="sudo bash ${SELF_PATH}"
+  else
+    fallback_cmd="curl -fsSL https://raw.githubusercontent.com/${APP_REPO}/${APP_REF}/install.sh | sudo bash"
+  fi
+
+  if ! command -v sudo >/dev/null 2>&1; then
+    warn "检测到当前为普通用户且系统未安装 sudo，无法自动提权；请切换管理员账号（如 su -）后重试。"
+    return 0
+  fi
+
+  local sudo_nopass=0
+  if sudo -n true >/dev/null 2>&1; then
+    sudo_nopass=1
+  fi
+
+  # 非免密且无控制终端（受限终端 / 非交互管道）：直接输出清晰中文指引，避免卡死在不可见的密码输入
+  if [ "$sudo_nopass" = "0" ] && ! has_tty; then
+    err "当前为普通用户且处于受限或非交互终端（无可用控制终端 /dev/tty），同时未配置免密 sudo，无法弹出密码验证。"
+    warn "请先在交互终端运行「sudo -v」缓存管理员授权，或切换 root 后改用：${fallback_cmd}"
+    exit 1
+  fi
+
+  # 1) 本地真实脚本文件（如 wbcheckin 或落地 install.sh）：确认管理员授权后无缝 sudo 重入
+  if [ -n "$SELF_PATH" ] && [ -f "$SELF_PATH" ] && [ -r "$SELF_PATH" ]; then
+    if [ "$sudo_nopass" = "1" ]; then
+      info "检测到当前为普通用户（已具备免密 sudo），正在自动请求管理员权限..."
+      if has_tty; then
+        exec sudo env WB_ELEVATED_ONCE=1 bash "$SELF_PATH" "$@" </dev/tty
+      else
+        exec sudo -n env WB_ELEVATED_ONCE=1 bash "$SELF_PATH" "$@"
+      fi
+    fi
+    info "检测到当前为普通用户，正在请求管理员权限（sudo，请按提示输入当前账号密码）..."
+    if ! sudo -v </dev/tty; then
+      err "管理员权限验证（sudo）失败：可能是密码输错/取消输入、当前用户不在 sudoers 授权组，或当前终端环境限制提权。"
+      warn "请确认账号具备管理员权限，或切换 root 后改用：${fallback_cmd}"
+      exit 1
+    fi
     exec sudo env WB_ELEVATED_ONCE=1 bash "$SELF_PATH" "$@" </dev/tty
   fi
 
-  # 2) 一条命令在线启动（bash <(curl ...) 或 curl ... | bash）：安全落盘校验后自动 sudo 接管终端
+  # 2) 一条命令在线启动（bash <(curl ...) 或 curl ... | bash）：先完成 sudo 鉴权再落盘校验，任何失败路径必清临时文件
+  if [ "$sudo_nopass" = "0" ]; then
+    info "检测到当前为普通用户，正在请求管理员权限（sudo，请按提示输入当前账号密码）以打开交互式安装菜单..."
+    if ! sudo -v </dev/tty; then
+      err "管理员权限验证（sudo）失败：可能是密码输错/取消输入、当前用户不在 sudoers 授权组，或当前终端环境限制提权。"
+      warn "请切换 root 用户，或改用显式管道提权命令：${fallback_cmd}"
+      exit 1
+    fi
+  else
+    info "检测到当前为普通用户，正在准备自动提权（sudo）以打开交互式安装菜单..."
+  fi
+
   local boot_tmp="" u="" got=0
   boot_tmp="$(mktemp /tmp/wbcheckin-bootstrap-XXXXXX.sh)"
+  # 立即登记到全局临时清理路径，确保下载中断、语法校验失败或提权异常均由退出清理钩子清除
+  WB_BOOTSTRAP_TMP="$boot_tmp"
   chmod 700 "$boot_tmp"
   local -a urls=(
     "https://raw.githubusercontent.com/${APP_REPO}/${APP_REF}/install.sh"
     "https://cdn.jsdelivr.net/gh/${APP_REPO}@${APP_REF}/install.sh"
     "https://gh-proxy.org/https://raw.githubusercontent.com/${APP_REPO}/${APP_REF}/install.sh"
   )
-  info "检测到当前为普通用户，正在准备自动提权（sudo）以打开交互式安装菜单..."
   for u in "${urls[@]}"; do
     if command -v curl >/dev/null 2>&1 && curl -fsSL --proto '=https' --tlsv1.2 --max-time 20 "$u" -o "$boot_tmp" 2>/dev/null; then
       if [ -s "$boot_tmp" ] && bash -n "$boot_tmp" >/dev/null 2>&1 && grep -qF -e "WorkBuddy 自动签到管理面板" "$boot_tmp"; then
@@ -2957,12 +3400,18 @@ auto_elevate_if_needed() {
   done
   if [ "$got" = "1" ]; then
     local rc=0
-    sudo env WB_ELEVATED_ONCE=1 WB_BOOTSTRAP_TMP="$boot_tmp" bash "$boot_tmp" "$@" </dev/tty || rc=$?
+    if has_tty; then
+      sudo env WB_ELEVATED_ONCE=1 WB_BOOTSTRAP_TMP="$boot_tmp" bash "$boot_tmp" "$@" </dev/tty || rc=$?
+    else
+      sudo -n env WB_ELEVATED_ONCE=1 WB_BOOTSTRAP_TMP="$boot_tmp" bash "$boot_tmp" "$@" || rc=$?
+    fi
     rm -f "$boot_tmp" 2>/dev/null || true
+    WB_BOOTSTRAP_TMP=""
     exit "$rc"
   fi
   rm -f "$boot_tmp" 2>/dev/null || true
-  warn "自动提权拉取引导副本失败，若后续提示权限不足，请改用：curl -fsSL https://raw.githubusercontent.com/${APP_REPO}/${APP_REF}/install.sh | sudo bash"
+  WB_BOOTSTRAP_TMP=""
+  warn "自动提权拉取引导副本失败（已清理临时文件），若后续提示权限不足，请改用：${fallback_cmd}"
 }
 
 main() {
@@ -2971,7 +3420,12 @@ main() {
   auto_elevate_if_needed "$@"
 
   if [ "$INSTALL_DIR_GIVEN" = "0" ]; then
-    INSTALL_DIR="${INSTALL_DIR_SELF:-$DEFAULT_INSTALL_DIR}"
+    if [ "$DO_UPGRADE" = "1" ] && [ -n "${WB_UPGRADE_INSTALL_DIR:-}" ]; then
+      validate_abs_dir "$WB_UPGRADE_INSTALL_DIR"
+      INSTALL_DIR="$(normalize_abs_dir "$WB_UPGRADE_INSTALL_DIR")"
+    else
+      INSTALL_DIR="${INSTALL_DIR_SELF:-$DEFAULT_INSTALL_DIR}"
+    fi
   fi
 
   # 只读查询、体检、备份、恢复、重置密码与卸载绝不触发自动安装系统依赖

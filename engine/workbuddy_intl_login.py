@@ -39,11 +39,16 @@ try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
-try:
-    from requests.packages.urllib3.exceptions import InsecureRequestWarning
-    requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
-except Exception:
-    pass
+def _tls_verify():
+    """默认开启传输层证书校验；仅显式设置 WB_INSECURE_TLS=1 时放开并屏蔽告警。"""
+    if os.environ.get("WB_INSECURE_TLS", "").strip().lower() in ("1", "true", "yes", "on"):
+        try:
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        except Exception:
+            pass
+        return False
+    return True
 
 ENDPOINT = "https://www.workbuddy.ai"
 PLATFORM = "workbuddy-ai"
@@ -86,7 +91,7 @@ def _uid_of(tok):
 def start_login():
     """第一步：申请一次授权会话，返回 {state, authUrl}。"""
     url = ENDPOINT + STATE_PATH + "?platform=" + PLATFORM
-    r = requests.post(url, headers=anon_headers(), json={}, timeout=25, verify=False)
+    r = requests.post(url, headers=anon_headers(), json={}, timeout=25, verify=_tls_verify())
     d = r.json()
     data = d.get("data") if isinstance(d, dict) else None
     if not isinstance(data, dict) or not data.get("state") or not data.get("authUrl"):
@@ -101,7 +106,7 @@ def poll_token(state, timeout_s=300, on_tick=None):
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         try:
-            r = requests.get(url, headers=anon_headers(), timeout=20, verify=False)
+            r = requests.get(url, headers=anon_headers(), timeout=20, verify=_tls_verify())
             d = r.json()
         except Exception:
             time.sleep(POLL_INTERVAL)
@@ -135,7 +140,7 @@ def fetch_account(state, at):
     deadline = time.time() + 30
     while time.time() < deadline:
         try:
-            r = requests.get(url, headers=headers, timeout=15, verify=False)
+            r = requests.get(url, headers=headers, timeout=15, verify=_tls_verify())
             d = r.json()
         except Exception:
             time.sleep(POLL_INTERVAL)
@@ -160,7 +165,7 @@ def refresh_token(rt, at=""):
         "X-Domain": DOMAIN,
         "Authorization": "Bearer " + str(at or ""),
     }
-    r = requests.post(ENDPOINT + REFRESH_PATH, headers=headers, json={}, timeout=20, verify=False)
+    r = requests.post(ENDPOINT + REFRESH_PATH, headers=headers, json={}, timeout=20, verify=_tls_verify())
     d = r.json()
     data = d.get("data") if isinstance(d, dict) else None
     if not isinstance(data, dict) or not data.get("accessToken"):

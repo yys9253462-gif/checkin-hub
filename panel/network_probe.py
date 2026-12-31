@@ -156,6 +156,8 @@ DEFAULT_UA = (
 
 def _redact_proxy_error(exc: Exception, proxy_url: str = "") -> str:
     """将网络异常转为简明简体中文并彻底抹除代理鉴权信息。"""
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "安全传输证书校验失败，请检查代理链路是否存在证书劫持或核对服务器系统时间与根证书"
     if isinstance(exc, requests.exceptions.ProxyError):
         raw = str(exc)
         if "407" in raw:
@@ -171,7 +173,7 @@ def _redact_proxy_error(exc: Exception, proxy_url: str = "") -> str:
     clean_p = str(proxy_url or "").strip()
     if clean_p and clean_p in text:
         text = text.replace(clean_p, "[代理地址已脱敏]")
-    text = re.sub(r"(https?|socks5h?)://[^@\s]+@", r"\1://***@", text, flags=re.IGNORECASE)
+    text = re.sub(r"(https?|socks[45][ah]?)://[^\s/]+@", r"\1://***@", text, flags=re.IGNORECASE)
     return text[:140]
 
 
@@ -313,7 +315,6 @@ def probe_target_connectivity(
                     headers=_raccoon_headers(),
                     json={"qrcode_code": "0123456789abcdef0123456789abcdef"},
                     timeout=timeout,
-                    verify=False,
                 )
                 latency_ms = int((time.monotonic() - t0) * 1000)
                 try:
@@ -354,7 +355,6 @@ def probe_target_connectivity(
                     headers=_cn_headers(),
                     json={"phone": ""},
                     timeout=timeout,
-                    verify=False,
                 )
                 latency_ms = int((time.monotonic() - t0) * 1000)
                 try:
@@ -395,7 +395,6 @@ def probe_target_connectivity(
                 headers={"User-Agent": DEFAULT_UA},
                 timeout=timeout,
                 allow_redirects=False,
-                verify=(tid == "telegram"),
             )
             latency_ms = int((time.monotonic() - t0) * 1000)
             # 电报根路径返回 200/302/404 均代表成功抵达电报网关；其余站点 < 500 且非 403 即判通

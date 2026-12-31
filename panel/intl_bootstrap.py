@@ -153,7 +153,6 @@ def _probe_intl_expiry_line(mod, token: str, uid: str) -> str:
             headers=mod.api_headers(token, uid),
             json=body,
             timeout=15,
-            verify=False,
         )
         if resp.status_code != 200:
             return ""
@@ -177,7 +176,6 @@ def _query_intl_streak(mod, token: str, uid: str) -> str:
             mod.BASE + mod.STREAK_PATH,
             headers=mod.growth_headers(token, uid),
             timeout=15,
-            verify=False,
         )
         if resp.status_code != 200:
             return "?"

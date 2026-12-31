@@ -2046,6 +2046,7 @@ def test_runner_telegram_auto_report_policies_and_log_receipt(tmp_path):
         while runner.is_run_active(rid) and time.monotonic() < deadline:
             time.sleep(0.05)
         assert not runner.is_run_active(rid)
+        runner.wait_pending_notifications(timeout=5.0)
         return store.get_run_detail(rid)
 
     try:
@@ -4594,7 +4595,7 @@ def test_panel_self_upgrade_capability_api_and_guards(tmp_path):
 
 
 def test_install_script_preserve_newer_engines_guard(tmp_path):
-    """核验 install.sh 内置的保高引擎保护逻辑：旧版引擎更高时绝不降级，新版更高时正常升级。"""
+    """核验 install.sh 内置的保高引擎保护逻辑：真实目录 engine/platforms/ 下线上较新保留、仓库大版本更新采用新版、坏语法拦截。"""
     import re
     import subprocess as sp
 
@@ -4612,34 +4613,87 @@ def test_install_script_preserve_newer_engines_guard(tmp_path):
     assert m is not None, "未能提取 preserve_newer_engines 逻辑"
     py_code = m.group(1)
 
-    # 场景 A：线上已更新为 v3.61，仓库附带为 v3.57 -> 必须保留 v3.61 及国际版与元数据
+    # 场景 A：线上较新（WorkBuddy v3.61 胜过仓库 v3.57；engine/platforms/raccoon 线上标签与版本更新）-> 必须保留线上高版本
     old_e = tmp_path / "old_eng"
     new_e = tmp_path / "new_eng"
-    (old_e / "multi" / "raccoon").mkdir(parents=True)
-    (new_e / "multi" / "raccoon").mkdir(parents=True)
+    (old_e / "platforms" / "raccoon").mkdir(parents=True)
+    (new_e / "platforms" / "raccoon").mkdir(parents=True)
+    (old_e / "platforms" / "qoder").mkdir(parents=True)
+    (new_e / "platforms" / "qoder").mkdir(parents=True)
+
     (old_e / "workbuddy_daily.py").write_text('"""WorkBuddy Daily - 全能签到脚本 v3.61"""\n# ONLINE_HIGH\n', encoding="utf-8")
     (old_e / "workbuddy_intl_daily.py").write_text("# INTL_ONLINE_HIGH\n", encoding="utf-8")
-    (old_e / "upstream_meta.json").write_text('{"tag":"v67"}\n', encoding="utf-8")
-    (old_e / "multi" / "raccoon" / "raccoon_daily.py").write_text("# RACCOON_UPDATED\n", encoding="utf-8")
-    (old_e / "multi" / "raccoon" / "upstream_meta.json").write_text('{"commit":"abc"}\n', encoding="utf-8")
+    (old_e / "upstream_meta.json").write_text(
+        json.dumps({"release_tag": "v67", "commit_sha": "aaa1111", "updated_at": "2026-12-30T10:00:00Z"}),
+        encoding="utf-8",
+    )
+    (old_e / "platforms" / "raccoon" / "raccoon_daily.py").write_text(
+        'SCRIPT_VERSION = "2.4.0"\n# RACCOON_ONLINE_NEWER\n',
+        encoding="utf-8",
+    )
+    (old_e / "platforms" / "raccoon" / "upstream_meta.json").write_text(
+        json.dumps({"release_tag": "v2.4.0", "commit_sha": "bbb2222", "updated_at": "2026-12-30T10:00:00Z"}),
+        encoding="utf-8",
+    )
+    # 场景 C（同轮一并核验）：线上 qoder 标签看似更高，但脚本语法损坏 -> 必须被 ast.parse 拦截并采用仓库新版
+    (old_e / "platforms" / "qoder" / "qoder_daily.py").write_text(
+        "def broken_syntax(:\n    pass\n",
+        encoding="utf-8",
+    )
+    (old_e / "platforms" / "qoder" / "upstream_meta.json").write_text(
+        json.dumps({"release_tag": "v9.9.9", "commit_sha": "ccc3333", "updated_at": "2026-12-31T00:00:00Z"}),
+        encoding="utf-8",
+    )
 
     (new_e / "workbuddy_daily.py").write_text('"""WorkBuddy Daily - 全能签到脚本 v3.57"""\n# REPO_OLD\n', encoding="utf-8")
     (new_e / "workbuddy_intl_daily.py").write_text("# INTL_REPO_OLD\n", encoding="utf-8")
-    (new_e / "multi" / "raccoon" / "raccoon_daily.py").write_text("# RACCOON_REPO\n", encoding="utf-8")
+    (new_e / "upstream_meta.json").write_text(
+        json.dumps({"release_tag": "v65", "commit_sha": "aaa0000", "updated_at": "2026-12-20T10:00:00Z"}),
+        encoding="utf-8",
+    )
+    (new_e / "platforms" / "raccoon" / "raccoon_daily.py").write_text(
+        'SCRIPT_VERSION = "2.1.0"\n# RACCOON_REPO_OLD\n',
+        encoding="utf-8",
+    )
+    (new_e / "platforms" / "raccoon" / "upstream_meta.json").write_text(
+        json.dumps({"release_tag": "v2.1.0", "commit_sha": "bbb1111", "updated_at": "2026-12-20T10:00:00Z"}),
+        encoding="utf-8",
+    )
+    (new_e / "platforms" / "qoder" / "qoder_daily.py").write_text(
+        'SCRIPT_VERSION = "1.2.0"\n# QODER_REPO_VALID\n',
+        encoding="utf-8",
+    )
+    (new_e / "platforms" / "qoder" / "upstream_meta.json").write_text(
+        json.dumps({"release_tag": "v1.2.0", "commit_sha": "ccc1111", "updated_at": "2026-12-20T10:00:00Z"}),
+        encoding="utf-8",
+    )
 
     r1 = sp.run([sys.executable, "-c", py_code, str(old_e), str(new_e)], capture_output=True, text=True)
     assert r1.returncode == 0
     assert "ONLINE_HIGH" in (new_e / "workbuddy_daily.py").read_text(encoding="utf-8")
     assert "INTL_ONLINE_HIGH" in (new_e / "workbuddy_intl_daily.py").read_text(encoding="utf-8")
     assert (new_e / "upstream_meta.json").is_file()
-    assert "RACCOON_UPDATED" in (new_e / "multi" / "raccoon" / "raccoon_daily.py").read_text(encoding="utf-8")
+    assert "RACCOON_ONLINE_NEWER" in (new_e / "platforms" / "raccoon" / "raccoon_daily.py").read_text(encoding="utf-8")
+    assert "QODER_REPO_VALID" in (new_e / "platforms" / "qoder" / "qoder_daily.py").read_text(encoding="utf-8")
 
-    # 场景 B：仓库升级到更高版本 v3.65 > 线上 v3.61 -> 必须采用新版 v3.65
-    (new_e / "workbuddy_daily.py").write_text('"""WorkBuddy Daily - 全能签到脚本 v3.65"""\n# REPO_NEWER\n', encoding="utf-8")
-    (new_e / "upstream_meta.json").unlink()
+    # 场景 B：仓库大版本更新（WorkBuddy v3.65 > 线上 v3.61；小浣熊 v3.0.0 > 线上 v2.4.0）-> 必须采用仓库新版源码
+    (new_e / "workbuddy_daily.py").write_text('"""WorkBuddy Daily - 全能签到脚本 v3.65"""\n# REPO_MAJOR_NEW\n', encoding="utf-8")
+    (new_e / "upstream_meta.json").write_text(
+        json.dumps({"release_tag": "v70", "commit_sha": "ddd9999", "updated_at": "2026-12-31T08:00:00Z"}),
+        encoding="utf-8",
+    )
+    (new_e / "platforms" / "raccoon" / "raccoon_daily.py").write_text(
+        'SCRIPT_VERSION = "3.0.0"\n# RACCOON_REPO_MAJOR\n',
+        encoding="utf-8",
+    )
+    (new_e / "platforms" / "raccoon" / "upstream_meta.json").write_text(
+        json.dumps({"release_tag": "v3.0.0", "commit_sha": "eee9999", "updated_at": "2026-12-31T08:00:00Z"}),
+        encoding="utf-8",
+    )
     r2 = sp.run([sys.executable, "-c", py_code, str(old_e), str(new_e)], capture_output=True, text=True)
     assert r2.returncode == 0
-    assert "REPO_NEWER" in (new_e / "workbuddy_daily.py").read_text(encoding="utf-8")
+    assert "REPO_MAJOR_NEW" in (new_e / "workbuddy_daily.py").read_text(encoding="utf-8")
+    assert "RACCOON_REPO_MAJOR" in (new_e / "platforms" / "raccoon" / "raccoon_daily.py").read_text(encoding="utf-8")
 
 
 def test_generic_platforms_agent2api_and_magpie_export_roundtrip(tmp_path):

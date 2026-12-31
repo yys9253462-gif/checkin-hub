@@ -70,9 +70,24 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import requests
-
 import urllib3
-urllib3.disable_warnings()
+
+
+def _tls_verify():
+    """默认开启传输层证书校验；仅显式设置 QODER_INSECURE_TLS=1 或 WB_INSECURE_TLS=1 时放开。"""
+    for env_name in ("QODER_INSECURE_TLS", "WB_INSECURE_TLS"):
+        if os.environ.get(env_name, "").strip().lower() in ("1", "true", "yes", "on"):
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            return False
+    return True
+
+
+def _qoder_proxies():
+    """读取 QODER_PROXY 环境变量，确保命令行与面板代理均生效。"""
+    proxy = os.environ.get("QODER_PROXY", "").strip()
+    if not proxy:
+        return None
+    return {"http": proxy, "https": proxy}
 
 try:
     sys.stdout.reconfigure(errors="replace")
@@ -137,16 +152,20 @@ def split_accounts(raw):
 
 def request(method, url, headers=None, body=None, timeout=20, retries=3, form=None):
     last = None
+    proxies = _qoder_proxies()
+    verify = _tls_verify()
     for attempt in range(retries):
         try:
             session = requests.Session()
             session.trust_env = False
+            if proxies:
+                session.proxies.update(proxies)
             return session.request(
                 method, url,
                 headers=headers or {},
                 json=body if body is not None and form is None else None,
                 data=form,
-                timeout=timeout, verify=False,
+                timeout=timeout, verify=verify,
             )
         except Exception as error:
             last = error
@@ -207,10 +226,14 @@ def save_store(store):
     fd, temporary = tempfile.mkstemp(
         prefix=".qoder-store-", suffix=".tmp", dir=directory)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             json.dump(store, handle, ensure_ascii=False, indent=2)
             handle.flush()
             os.fsync(handle.fileno())
+        try:
+            os.chmod(temporary, 0o600)
+        except OSError:
+            pass
         os.replace(temporary, STORE_FILE)
     except Exception:
         try:
@@ -253,6 +276,8 @@ def persist(account):
         "note": account.get("note", ""),
         "at": int(time.time()),
     }
+    if account.get("uid"):
+        value["uid"] = str(account["uid"])
     # The next process still starts with the original environment/Secret values.
     # Update those aliases as well as the current fingerprints, without storing
     # the original credential strings in the payload.
@@ -329,8 +354,15 @@ def machine_id(account):
         pass
     value = uuid.uuid4().hex
     try:
-        with open(MACHINE_ID_FILE, "w", encoding="utf-8") as handle:
+        parent = os.path.dirname(os.path.abspath(MACHINE_ID_FILE))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(MACHINE_ID_FILE, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(value)
+        try:
+            os.chmod(MACHINE_ID_FILE, 0o600)
+        except OSError:
+            pass
     except Exception:
         pass
     return value
@@ -471,7 +503,10 @@ def run_umid_component(component, uid):
 def http_get_bytes(url, timeout=60):
     session = requests.Session()
     session.trust_env = False
-    response = session.get(url, timeout=timeout, verify=False)
+    proxies = _qoder_proxies()
+    if proxies:
+        session.proxies.update(proxies)
+    response = session.get(url, timeout=timeout, verify=_tls_verify())
     response.raise_for_status()
     return response.content
 
@@ -518,22 +553,31 @@ def install_umid_component(region):
     machine = {"x86_64": 62, "aarch64": 183}.get(arch)
     if not machine:
         raise RuntimeError("当前 CPU 架构不受支持")
+    # 供应链安全约束：必须先从官方权威源获取版本与 sha512 校验摘要；
+    # 官方权威校验失败时立即中止，绝不降级盲信镜像源自报摘要与二进制。
     try:
         authority = npm_meta(NPM_AUTHORITY, key)
-    except Exception:
-        authority = None
+    except Exception as error:
+        raise RuntimeError("连接官方源 %s 获取校验摘要失败，已中止安装：%s" % (NPM_AUTHORITY, error))
+    auth_integrity = str(authority.get("integrity") or "").strip()
+    if not auth_integrity.startswith("sha512-") or len(auth_integrity) <= 7:
+        raise RuntimeError("官方源返回的 integrity 校验摘要无效（缺少 sha512），已中止安装")
+    expected_sha512 = auth_integrity[7:]
+
     errors = []
     for registry in NPM_PACKAGES:
-        try:
-            meta = npm_meta(registry, key)
-        except Exception as error:
-            errors.append("%s：%s" % (registry, error))
-            continue
-        if registry != NPM_AUTHORITY and authority:
-            if authority["version"] and meta["version"] and authority["version"] != meta["version"]:
+        if registry == NPM_AUTHORITY:
+            meta = authority
+        else:
+            try:
+                meta = npm_meta(registry, key)
+            except Exception as error:
+                errors.append("%s：%s" % (registry, error))
+                continue
+            if not meta.get("version") or meta["version"] != authority.get("version"):
                 errors.append("%s：版本与官方源不一致" % registry)
                 continue
-            if authority["integrity"] != meta["integrity"]:
+            if meta.get("integrity") != auth_integrity:
                 errors.append("%s：integrity 与官方源不一致" % registry)
                 continue
         try:
@@ -541,11 +585,10 @@ def install_umid_component(region):
         except Exception as error:
             errors.append("%s：下载失败 %s" % (registry, error))
             continue
-        if meta["integrity"].startswith("sha512-"):
-            actual = base64.b64encode(hashlib.sha512(body).digest()).decode()
-            if actual != meta["integrity"][7:]:
-                errors.append("%s：下载内容与 integrity 不一致" % registry)
-                continue
+        actual = base64.b64encode(hashlib.sha512(body).digest()).decode()
+        if actual != expected_sha512:
+            errors.append("%s：下载内容与官方 sha512 摘要不一致" % registry)
+            continue
         try:
             with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as archive:
                 bundle = ""
@@ -1567,7 +1610,7 @@ def do_legacy_checkin(account):
 def post_json(url, payload, timeout=20):
     session = requests.Session()
     session.trust_env = False
-    return session.post(url, json=payload, timeout=timeout, verify=False)
+    return session.post(url, json=payload, timeout=timeout, verify=_tls_verify())
 
 
 def _env(name):
@@ -1646,7 +1689,7 @@ def notify_ql(title, content):
         session = requests.Session()
         session.trust_env = False
         answer = session.post(endpoint + "/api/system/notify?token=" + token,
-                              json={"title": title, "content": content}, timeout=15, verify=False)
+                              json={"title": title, "content": content}, timeout=15, verify=_tls_verify())
         return str(json_of(answer).get("code")) in ("0", "200")
     except Exception:
         return False
@@ -1728,8 +1771,10 @@ def main():
         if REFRESH_ONLY:
             try:
                 refresh_account(account)
+                log("   ✅ token 续期成功")
                 report.append("账号%d %s: ✅ token 续期成功" % (index, account["note"]))
             except Exception as error:
+                log("   ❌ token 续期失败: %s" % error)
                 report.append("账号%d %s: ❌ token 续期失败: %s" % (index, account["note"], error))
             continue
         try:

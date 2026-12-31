@@ -245,12 +245,13 @@ def find_oauth_credential():
         for rec in records.values():
             if not isinstance(rec, dict):
                 continue
-            at = rec.get("accessToken")
-            if not at:
+            at = rec.get("accessToken") or ""
+            rt = rec.get("refreshToken") or ""
+            if not at and not rt:
                 continue
-            exp = rec.get("expiresAtMs") or 0
+            exp = (rec.get("expiresAtMs") or 0) if at else 0
             if best is None or exp > best[2]:
-                best = (at, rec.get("refreshToken"), exp, p)
+                best = (at, rt, exp, p)
     if best:
         return best[0], best[1], best[2], best[3]
     return None, None, 0, None
@@ -261,9 +262,12 @@ def _atomic_write_json(path, payload):
     directory = os.path.dirname(path)
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".auth-", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-        os.chmod(tmp, 0o600)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
         os.replace(tmp, path)
     except Exception:
         try:
@@ -421,18 +425,23 @@ def refresh_oauth_token(auth_path):
 def get_bearer_token():
     """返回 (access_token, kind)。kind = 'oauth' | 'legacy-jwt'。
 
-    优先使用新版 OAuth 凭据；accessToken 过期时用 refreshToken 自助续期。
-    找不到 OAuth 凭据时回退到老版 leveldb 明文 JWT。
+    优先使用新版 OAuth 凭据；accessToken 缺失或过期时用 refreshToken 自助续期。
+    当已显式指定 MINIMAX_OAUTH_AUTH_FILE 时，不再无意义扫描宿主机桌面旧版 leveldb。
     """
     at, rt, exp, path = find_oauth_credential()
-    if at:
-        if exp > time.time() * 1000 + 60_000:
+    if at or rt:
+        if at and exp > time.time() * 1000 + 60_000:
             return at, "oauth"
-        new_at, new_rt, new_exp = refresh_oauth_token(path)
-        if new_at and new_exp > time.time() * 1000 + 60_000:
-            return new_at, "oauth"
-        # 刷新失败仍返回旧 token，让服务端给出权威结论
-        return at, "oauth"
+        if rt and path:
+            new_at, new_rt, new_exp = refresh_oauth_token(path)
+            if new_at and new_exp > time.time() * 1000 + 60_000:
+                return new_at, "oauth"
+        # 刷新失败：若有旧访问令牌仍返回让服务端给出权威结论
+        if at:
+            return at, "oauth"
+        return None, None
+    if os.environ.get("MINIMAX_OAUTH_AUTH_FILE", "").strip():
+        return None, None
     jwt = find_legacy_jwt()
     if jwt:
         return jwt, "legacy-jwt"
@@ -477,18 +486,19 @@ def find_legacy_jwt():
 
 
 def real_user_id(token=None, kind=None):
-    """Resolve realUserID from env, desktop config, or the account identity API."""
+    """按环境变量、桌面配置（未显式指定隔离凭据文件时）或用户信息接口解析真实用户标识。"""
     override = os.environ.get("MINIMAX_REAL_USER_ID", "").strip()
     if override:
         return override
-    try:
-        with open(os.path.join(os.path.expanduser("~"), CONFIG_REL), "r", encoding="utf-8") as f:
-            cfg = json.load(f)
-        value = str(cfg.get("user", {}).get("realUserID") or "").strip()
-        if value:
-            return value
-    except Exception:
-        pass
+    if not os.environ.get("MINIMAX_OAUTH_AUTH_FILE", "").strip():
+        try:
+            with open(os.path.join(os.path.expanduser("~"), CONFIG_REL), "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            value = str(cfg.get("user", {}).get("realUserID") or "").strip()
+            if value:
+                return value
+        except Exception:
+            pass
     if token:
         code, body = signed_request("/v1/api/user/info", token, kind or "oauth", "0")
         if code == 200 and isinstance(body, dict):

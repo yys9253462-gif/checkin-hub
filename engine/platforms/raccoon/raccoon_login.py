@@ -41,9 +41,15 @@ import uuid
 import webbrowser
 
 import requests
-
 import urllib3
-urllib3.disable_warnings()
+
+
+def _tls_verify():
+    """默认开启传输层证书校验；仅显式设置 WB_INSECURE_TLS=1 时放开。"""
+    if os.environ.get("WB_INSECURE_TLS", "").strip().lower() in ("1", "true", "yes", "on"):
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        return False
+    return True
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -98,7 +104,7 @@ def request(method, url, headers=None, body=None, timeout=20, retries=2):
             session.trust_env = False
             return session.request(method, url, headers=headers or {},
                                    json=body if body is not None else None,
-                                   timeout=timeout, verify=False)
+                                   timeout=timeout, verify=_tls_verify())
         except Exception as error:
             last = error
             if attempt + 1 < retries:

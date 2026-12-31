@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from pathlib import Path
 from . import PANEL_VERSION
 from .storage import TZ_SHANGHAI, now_str
 
+DEFAULT_INSTALL_DIR = "/opt/workbuddy-checkin-panel"
 UPGRADE_STATUS_FILENAME = "panel_upgrade_status.json"
 UPGRADE_LOG_FILENAME = "panel_upgrade.log"
 ACTIVE_UPGRADE_STATES = frozenset({"starting", "downloading", "deps", "restarting", "verifying"})
@@ -22,16 +24,21 @@ STALE_UPGRADE_SECONDS = 420
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 SAFE_UNIT_RE = re.compile(r"^[A-Za-z0-9_.-]{4,80}$")
 
-# 独立瞬态升级单元包裹脚本：实时落盘脱敏日志，若脚本非零退出且未写终态则兜底标为失败
+# 独立瞬态升级单元包裹脚本：显式传递安装目录，实时落盘脱敏日志，并在核对升级会话编号后才兜底标记失败
 _WRAPPER_SHELL = r'''set -o pipefail
-("$WB_UPGRADE_INSTALLER" --upgrade --yes 2>&1 | tee -a "$WB_UPGRADE_LOG_FILE")
+if [ -n "${WB_UPGRADE_INSTALL_DIR:-}" ]; then
+  ("$WB_UPGRADE_INSTALLER" --upgrade --yes --dir "$WB_UPGRADE_INSTALL_DIR" 2>&1 | tee -a "$WB_UPGRADE_LOG_FILE")
+else
+  ("$WB_UPGRADE_INSTALLER" --upgrade --yes 2>&1 | tee -a "$WB_UPGRADE_LOG_FILE")
+fi
 rc=$?
 if [ "$rc" -ne 0 ]; then
-  python3 -B - "$WB_UPGRADE_STATUS_FILE" "$rc" <<'PYEOF' || true
+  python3 -B - "$WB_UPGRADE_STATUS_FILE" "$rc" "${WB_UPGRADE_ID:-}" <<'PYEOF' || true
 import datetime, json, os, sys
 from pathlib import Path
 sf = Path(sys.argv[1])
 rc = int(sys.argv[2])
+expected_id = sys.argv[3].strip() if len(sys.argv) > 3 else ""
 tz = datetime.timezone(datetime.timedelta(hours=8))
 now_s = datetime.datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S")
 data = {}
@@ -42,7 +49,11 @@ if sf.is_file():
             data = raw
     except Exception:
         data = {}
-if data.get("state") not in ("succeeded", "rolled_back", "failed"):
+cur_id = str(data.get("upgrade_id") or "").strip()
+cur_state = str(data.get("state") or "").strip()
+if expected_id and cur_id and cur_id != expected_id and cur_state in ("starting", "downloading", "deps", "restarting", "verifying"):
+    sys.exit(0)
+if cur_state not in ("succeeded", "rolled_back", "failed"):
     data["state"] = "failed"
     data["stage"] = "升级异常中止"
     data["message"] = f"升级程序非正常退出（退出码 {rc}），请查看下方升级日志排查原因"
@@ -129,8 +140,13 @@ class PanelSelfUpgradeManager:
 
     def probe_capability(self) -> dict:
         """检测当前服务器是否具备安全脱钩网页一键升级能力。"""
-        base_cmd = "sudo wbcheckin --upgrade --yes"
         install_root = self.app_root.parent
+        install_root_str = str(install_root)
+        norm_root = install_root_str.rstrip("/\\")
+        if norm_root and norm_root != DEFAULT_INSTALL_DIR:
+            base_cmd = f"sudo wbcheckin --upgrade --yes --dir {shlex.quote(install_root_str)}"
+        else:
+            base_cmd = "sudo wbcheckin --upgrade --yes"
         install_conf = install_root / "install.conf"
         candidates = [Path("/usr/local/bin/wbcheckin"), install_root / "install.sh"]
         installer_path = ""
@@ -377,6 +393,7 @@ class PanelSelfUpgradeManager:
                 _write_json_atomic(self.status_path, init_status)
                 return False, {"message": init_status["message"], "upgrade": self._build_public_from_raw(init_status, cap)}, 500
 
+            install_dir = str(cap.get("install_root") or self.app_root.parent)
             cmd = [
                 systemd_run,
                 f"--unit={unit_name}",
@@ -384,6 +401,7 @@ class PanelSelfUpgradeManager:
                 "--no-block",
                 "--description=Checkin-Hub Web Self-Upgrade",
                 f"--setenv=WB_UPGRADE_INSTALLER={cap['installer_path']}",
+                f"--setenv=WB_UPGRADE_INSTALL_DIR={install_dir}",
                 f"--setenv=WB_UPGRADE_STATUS_FILE={str(self.status_path)}",
                 f"--setenv=WB_UPGRADE_LOG_FILE={str(self.log_path)}",
                 f"--setenv=WB_UPGRADE_ID={upgrade_id}",

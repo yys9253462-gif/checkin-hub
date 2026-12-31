@@ -9,6 +9,21 @@ from .runner import RunManager
 from .storage import PanelStore, TZ_SHANGHAI, now_shanghai
 
 
+def _parse_hhmm(raw_time: str):
+    """解析 24 小时制时间文本（兼容手工未补零如 8:00），返回 (时, 分, 规范化HH:MM) 或 None。"""
+    t_str = str(raw_time or "").strip()
+    parts = t_str.split(":")
+    if len(parts) != 2:
+        return None
+    try:
+        hh, mm = int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return None
+    return hh, mm, f"{hh:02d}:{mm:02d}"
+
+
 def _normalize_shanghai_dt(current_dt: datetime.datetime = None) -> datetime.datetime:
     """规范化任意时间对象为北京时间（无时区视为东八区，其他时区自动换算）。"""
     if current_dt is None:
@@ -86,9 +101,10 @@ class ScheduleManager:
         for item in schedules:
             if not isinstance(item, dict) or not item.get("enabled", True):
                 continue
-            if str(item.get("time") or "").strip() != hm:
+            parsed_tm = _parse_hhmm(item.get("time"))
+            if parsed_tm is None or parsed_tm[2] != hm:
                 continue
-            sid = str(item.get("id") or hm)
+            sid = str(item.get("id") or parsed_tm[2])
             with self._lock:
                 if self._last_fired.get(sid) == minute_key:
                     continue
@@ -135,16 +151,10 @@ class ScheduleManager:
         for item in cfg.get("schedules") or []:
             if not isinstance(item, dict) or not item.get("enabled", True):
                 continue
-            t_str = str(item.get("time") or "").strip()
-            parts = t_str.split(":")
-            if len(parts) != 2:
+            parsed_tm = _parse_hhmm(item.get("time"))
+            if parsed_tm is None:
                 continue
-            try:
-                hh, mm = int(parts[0]), int(parts[1])
-            except ValueError:
-                continue
-            if not (0 <= hh <= 23 and 0 <= mm <= 59):
-                continue
+            hh, mm, norm_time = parsed_tm
             target = now_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
             if target <= now_dt:
                 target = target + datetime.timedelta(days=1)
@@ -156,8 +166,8 @@ class ScheduleManager:
                     delta_sec,
                     {
                         "id": item.get("id", ""),
-                        "name": item.get("name", t_str),
-                        "time": t_str,
+                        "name": item.get("name", norm_time),
+                        "time": norm_time,
                         "mode": item.get("mode", "full"),
                         "edition": safe_ed,
                         "next_at": target.astimezone(TZ_SHANGHAI).strftime("%Y-%m-%d %H:%M"),

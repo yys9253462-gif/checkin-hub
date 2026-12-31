@@ -26,6 +26,22 @@ from .storage import TZ_SHANGHAI, now_str
 SAFE_REF_RE = re.compile(r"^[A-Za-z0-9._/-]{1,80}$")
 PANEL_VERSION_LINE_RE = re.compile(r"""PANEL_VERSION\s*=\s*["']([^"'\r\n]+)["']""")
 VER_NUM_RE = re.compile(r"\d+")
+# 语义版本号解析：拆分核心数字段与可选预发布标识（兼容 v 前缀与 + 构建元数据）
+SEMVER_SPLIT_RE = re.compile(r"^[vV]?\s*(\d+(?:\.\d+)*)(?:[-._]?(.*))?$")
+PRERELEASE_TOKEN_RE = re.compile(r"\d+|[A-Za-z]+")
+# 预发布阶段词优先级映射（数值越大越接近正式版；正式版排序优先于所有预发布版）
+PRERELEASE_STAGE_RANKS = {
+    "dev": 10,
+    "snapshot": 12,
+    "nightly": 15,
+    "alpha": 20,
+    "a": 20,
+    "beta": 30,
+    "b": 30,
+    "pre": 35,
+    "preview": 35,
+    "rc": 40,
+}
 
 # 限流保护与自动巡检周期常量（秒）
 SUCCESS_TTL_SECONDS = 1800  # 成功检查结果缓存 30 分钟，避免触发远端匿名限流
@@ -34,27 +50,72 @@ MANUAL_COOLDOWN_SECONDS = 15  # 手动点击复检最小间隔 15 秒
 STARTUP_DELAY_SECONDS = 2.5  # 服务启动后延后首次后台检查，避免与启动探针争抢
 
 
+def _tokenize_prerelease(suffix: str) -> tuple:
+    """将预发布后缀拆分为可安全比较的标准化令牌元组（避免数字与文本跨类型比较异常）。"""
+    cleaned = str(suffix or "").strip()
+    if not cleaned:
+        return ()
+    tokens = []
+    for raw_tok in PRERELEASE_TOKEN_RE.findall(cleaned):
+        if raw_tok.isdigit():
+            tokens.append((0, int(raw_tok), ""))
+        else:
+            low = raw_tok.lower()
+            rank = PRERELEASE_STAGE_RANKS.get(low)
+            if rank is not None:
+                tokens.append((rank, 0, ""))
+            else:
+                tokens.append((50, 0, low))
+    return tuple(tokens)
+
+
 def _parse_version_tuple(raw: str) -> tuple:
-    """从版本号文本提取数字段元组（如 v1.4.0 -> (1, 4, 0)）。"""
+    """从版本号文本解析语义化比较元组：(核心数字段, 是否正式版标记, 预发布令牌元组)。
+
+    其中正式版标记为 1、预发布版标记为 0，确保 2.2.0 > 2.2.0-rc1 > 2.2.0-beta1 > 2.2.0-alpha1。
+    """
     text = str(raw or "").strip()
     if not text:
         return ()
-    nums = [int(x) for x in VER_NUM_RE.findall(text)]
-    return tuple(nums)
+    # 按语义化版本规范，忽略 + 号后的构建元数据
+    core_and_pre = text.split("+", 1)[0].strip()
+    if not core_and_pre:
+        return ()
+    m = SEMVER_SPLIT_RE.match(core_and_pre)
+    if m:
+        core_nums = tuple(int(x) for x in m.group(1).split("."))
+        pre_raw = str(m.group(2) or "").strip()
+        pre_tokens = _tokenize_prerelease(pre_raw)
+        is_release = 0 if pre_tokens else 1
+        return (core_nums, is_release, pre_tokens)
+    nums = [int(x) for x in VER_NUM_RE.findall(core_and_pre)]
+    if not nums:
+        return ()
+    return (tuple(nums), 1, ())
 
 
 def compare_versions(ver_a: str, ver_b: str) -> int:
     """比较两个版本号大小：前者更新返回 1，相等返回 0，前者更旧返回 -1。"""
-    ta = _parse_version_tuple(ver_a)
-    tb = _parse_version_tuple(ver_b)
-    if not ta or not tb:
+    pa_full = _parse_version_tuple(ver_a)
+    pb_full = _parse_version_tuple(ver_b)
+    if not pa_full or not pb_full:
         return 0
+    ta, rel_a, pre_a = pa_full
+    tb, rel_b, pre_b = pb_full
     max_len = max(len(ta), len(tb))
     pa = ta + (0,) * (max_len - len(ta))
     pb = tb + (0,) * (max_len - len(tb))
     if pa > pb:
         return 1
     if pa < pb:
+        return -1
+    if rel_a > rel_b:
+        return 1
+    if rel_a < rel_b:
+        return -1
+    if pre_a > pre_b:
+        return 1
+    if pre_a < pre_b:
         return -1
     return 0
 

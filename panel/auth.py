@@ -13,6 +13,8 @@ from .storage import PanelStore
 SESSION_COOKIE_NAME = "wb_panel_session"
 MAX_LOGIN_FAILURES = 5
 LOGIN_WINDOW_SECONDS = 300
+MAX_PASSWORD_CHANGE_FAILURES = 5
+PASSWORD_CHANGE_WINDOW_SECONDS = 300
 MIN_SESSION_TTL_HOURS = 1
 MAX_SESSION_TTL_HOURS = 24 * 365
 
@@ -136,6 +138,32 @@ class AuthManager:
             ttl_hours = _clamp_session_ttl_hours(auth_cfg.get("session_ttl_hours"))
             self.store.create_session(hash_session_token(raw_token), ttl_hours * 3600, ip_key, ua_clean)
             return True, raw_token, 200
+
+    def change_password(self, old_password: str, new_password: str, client_ip: str) -> tuple:
+        """带来源地址串行锁与防爆破限流的修改管理员密码流程，返回 (是否成功, 提示说明, 状态码)。"""
+        ip_key = str(client_ip or "unknown").strip()[:56] or "unknown"
+        # 使用独立命名空间记录改密尝试，既防并发爆破又不与登录窗口互相污染
+        bucket_key = f"pwdchg:{ip_key}"[:64]
+        with self._get_ip_lock(bucket_key):
+            failures = self.store.count_recent_failures(bucket_key, PASSWORD_CHANGE_WINDOW_SECONDS)
+            if failures >= MAX_PASSWORD_CHANGE_FAILURES:
+                return False, "原密码错误次数过多，请 5 分钟后再试", 429
+
+            auth_cfg = self.store.load_config().get("auth") or {}
+            if not verify_password(old_password, auth_cfg.get("password_salt", ""), auth_cfg.get("password_hash", "")):
+                self.store.record_login_attempt(bucket_key, False)
+                left = max(0, MAX_PASSWORD_CHANGE_FAILURES - failures - 1)
+                if left == 0:
+                    return False, "原密码不正确，该地址修改密码已触发 5 分钟临时锁定", 400
+                return False, f"原密码不正确（还可重试 {left} 次）", 400
+
+            try:
+                self.set_password(new_password, clear_sessions=True)
+            except ValueError as exc:
+                return False, str(exc), 400
+
+            self.store.record_login_attempt(bucket_key, True)
+            return True, "密码修改成功，请使用新密码重新登录", 200
 
     def extract_session_token(self, cookie_header: str) -> str:
         """从请求头中解析面板会话令牌。"""

@@ -20,6 +20,9 @@ BAD_SYNTAX_SRC="/tmp/wb_bad_syntax_${STAMP}"
 BAD_RUNTIME_SRC="/tmp/wb_bad_runtime_${STAMP}"
 FAKE_CADDY="/tmp/wb_fake_caddy_${STAMP}"
 FAKE_CADDY_NONL="/tmp/wb_fake_caddy_nonl_${STAMP}"
+PRESERVE_TMP="/tmp/wb_preserve_test_${STAMP}"
+LOCK_READY="/tmp/wb_lock_ready_${STAMP}"
+LOCK_HOLD_PID=""
 
 PASS=0
 FAIL=0
@@ -29,6 +32,11 @@ fail() { FAIL=$((FAIL + 1)); printf '  [失败] %s\n' "$*"; }
 
 # shellcheck disable=SC2329
 cleanup() {
+  if [ -n "${LOCK_HOLD_PID:-}" ]; then
+    kill "$LOCK_HOLD_PID" 2>/dev/null || true
+    wait "$LOCK_HOLD_PID" 2>/dev/null || true
+    LOCK_HOLD_PID=""
+  fi
   local svc
   for svc in "$TEST_SVC" "$MENU_SVC"; do
     systemctl stop "$svc" 2>/dev/null || true
@@ -40,11 +48,12 @@ cleanup() {
     "$TEST_DIR" "$MENU_DIR" "$PWN_MARKER" \
     "$BAK_FILE" "$EVIL_BAK" "$CORRUPT_BAK" "$EVIL_ESCAPE" \
     "$BAD_SYNTAX_SRC" "$BAD_RUNTIME_SRC" \
+    "$PRESERVE_TMP" "$LOCK_READY" \
     "$FAKE_CADDY" "${FAKE_CADDY}.bak-"* \
     "$FAKE_CADDY_NONL" "${FAKE_CADDY_NONL}.bak-"* \
     "/tmp/wb_inst_${STAMP}.log" "/tmp/wb_upg_${STAMP}.log" \
     "/tmp/wb_upg_bad_${STAMP}.log" "/tmp/wb_upg_venv_${STAMP}.log" \
-    "/tmp/wb_menu_${STAMP}.log"
+    "/tmp/wb_upg_lock_${STAMP}.log" "/tmp/wb_menu_${STAMP}.log"
 }
 trap cleanup EXIT
 
@@ -190,6 +199,77 @@ else
   fail "内部单测异常：$unit_res"
 fi
 
+# 5b. preserve_newer_engines 真实 engine/platforms/* 回归单测（线上更新版保高 + 仓库新版正常升级 + 坏语法拦截）
+preserve_res="$(
+  bash -euo pipefail -c '
+    eval "$(sed "\$d" "$1")"
+    root="$2"
+    rm -rf "$root"
+    old_e="$root/old_engine"
+    new_e="$root/new_engine"
+    mkdir -p \
+      "$old_e/platforms/raccoon" "$new_e/platforms/raccoon" \
+      "$old_e/platforms/minimax" "$new_e/platforms/minimax" \
+      "$old_e/platforms/qoder" "$new_e/platforms/qoder" \
+      "$old_e/platforms/doubaowork" "$new_e/platforms/doubaowork" \
+      "$old_e/platforms/trae" "$new_e/platforms/trae"
+
+    # 根目录 WorkBuddy：线上更新版 v3.60 / v65 应保高，覆盖仓库旧版 v3.57 / v63
+    printf "# WorkBuddy 全能签到脚本 v3.60\n# ONLINE_WB_CN\n" > "$old_e/workbuddy_daily.py"
+    printf "# ONLINE_WB_INTL\n" > "$old_e/workbuddy_intl_daily.py"
+    printf "{\"release_tag\":\"v65\",\"commit_sha\":\"aaaa1111aaaa1111\",\"synced_at\":\"2026-12-30 12:00:00\"}\n" > "$old_e/upstream_meta.json"
+    printf "# WorkBuddy 全能签到脚本 v3.57\n# REPO_WB_CN\n" > "$new_e/workbuddy_daily.py"
+    printf "# REPO_WB_INTL\n" > "$new_e/workbuddy_intl_daily.py"
+    printf "{\"release_tag\":\"v63\",\"commit_sha\":\"bbbb2222bbbb2222\",\"synced_at\":\"2026-12-24 13:25:00\"}\n" > "$new_e/upstream_meta.json"
+
+    # 场景 1a（线上版 tag 更高）：raccoon 线上 v1.3.0 > 仓库 v1.2.0 -> 应保留线上版
+    printf "# ONLINE_RACCOON_V130\nprint(1)\n" > "$old_e/platforms/raccoon/raccoon_daily.py"
+    printf "{\"release_tag\":\"v1.3.0\",\"commit_sha\":\"1111aaaa1111aaaa\",\"synced_at\":\"2026-12-30 10:00:00\"}\n" > "$old_e/platforms/raccoon/upstream_meta.json"
+    printf "# REPO_RACCOON_V120\nprint(0)\n" > "$new_e/platforms/raccoon/raccoon_daily.py"
+    printf "{\"release_tag\":\"v1.2.0\",\"commit_sha\":\"2222bbbb2222bbbb\",\"synced_at\":\"2026-12-24 13:25:00\"}\n" > "$new_e/platforms/raccoon/upstream_meta.json"
+
+    # 场景 1b（同 tag 不同 commit，线上 updated_at 更晚）：minimax 应保留线上热修版
+    printf "# ONLINE_MINIMAX_HOTFIX\nprint(1)\n" > "$old_e/platforms/minimax/minimax_daily.py"
+    printf "{\"release_tag\":\"v1.1.0\",\"commit_sha\":\"3333cccc3333cccc\",\"updated_at\":\"2026-12-31 09:00:00\"}\n" > "$old_e/platforms/minimax/upstream_meta.json"
+    printf "# REPO_MINIMAX_BASE\nprint(0)\n" > "$new_e/platforms/minimax/minimax_daily.py"
+    printf "{\"release_tag\":\"v1.1.0\",\"commit_sha\":\"4444dddd4444dddd\",\"synced_at\":\"2026-12-24 13:25:00\"}\n" > "$new_e/platforms/minimax/upstream_meta.json"
+
+    # 场景 2a（仓库大版本 tag 更高）：qoder 线上 v1.0.24 < 仓库 v1.1.0 -> 必须采用仓库新版
+    printf "# OLD_QODER\nprint(0)\n" > "$old_e/platforms/qoder/qoder_daily.py"
+    printf "{\"release_tag\":\"v1.0.24\",\"commit_sha\":\"5555eeee5555eeee\",\"synced_at\":\"2026-12-31 12:00:00\"}\n" > "$old_e/platforms/qoder/upstream_meta.json"
+    printf "# REPO_NEW_QODER\nprint(1)\n" > "$new_e/platforms/qoder/qoder_daily.py"
+    printf "{\"release_tag\":\"v1.1.0\",\"commit_sha\":\"6666ffff6666ffff\",\"synced_at\":\"2026-12-28 10:00:00\"}\n" > "$new_e/platforms/qoder/upstream_meta.json"
+
+    # 场景 2b（同 tag 仓库时间更新）：doubaowork 仓库 12-30 > 线上 12-20 -> 必须采用仓库新版
+    printf "# OLD_DOUBAO\nprint(0)\n" > "$old_e/platforms/doubaowork/doubaowork_daily.py"
+    printf "{\"release_tag\":\"v1.4.0\",\"commit_sha\":\"7777aaaa7777aaaa\",\"synced_at\":\"2026-12-20 10:00:00\"}\n" > "$old_e/platforms/doubaowork/upstream_meta.json"
+    printf "# REPO_NEW_DOUBAO\nprint(1)\n" > "$new_e/platforms/doubaowork/doubaowork_daily.py"
+    printf "{\"release_tag\":\"v1.4.0\",\"commit_sha\":\"8888bbbb8888bbbb\",\"commit_date\":\"2026-12-30T10:00:00Z\"}\n" > "$new_e/platforms/doubaowork/upstream_meta.json"
+
+    # 场景 3（旧版语法损坏）：trae 线上标称 v9.9.9 但脚本语法损坏 -> 必须被 ast.parse 拒绝并采用新版
+    printf "def broken_syntax(:\n" > "$old_e/platforms/trae/trae_checkin.py"
+    printf "{\"release_tag\":\"v9.9.9\",\"commit_sha\":\"9999cccc9999cccc\",\"synced_at\":\"2026-12-31 12:00:00\"}\n" > "$old_e/platforms/trae/upstream_meta.json"
+    printf "# REPO_SAFE_TRAE\nprint(1)\n" > "$new_e/platforms/trae/trae_checkin.py"
+    printf "{\"release_tag\":\"v1.2.4\",\"commit_sha\":\"0000dddd0000dddd\",\"synced_at\":\"2026-12-24 13:25:00\"}\n" > "$new_e/platforms/trae/upstream_meta.json"
+
+    preserve_newer_engines "$old_e" "$new_e"
+
+    grep -qF "# ONLINE_WB_CN" "$new_e/workbuddy_daily.py" || { echo "FAIL:wb_not_kept"; exit 1; }
+    grep -qF "# ONLINE_RACCOON_V130" "$new_e/platforms/raccoon/raccoon_daily.py" || { echo "FAIL:raccoon_not_kept"; exit 1; }
+    grep -qF "\"v1.3.0\"" "$new_e/platforms/raccoon/upstream_meta.json" || { echo "FAIL:raccoon_meta_not_kept"; exit 1; }
+    grep -qF "# ONLINE_MINIMAX_HOTFIX" "$new_e/platforms/minimax/minimax_daily.py" || { echo "FAIL:minimax_not_kept"; exit 1; }
+    grep -qF "# REPO_NEW_QODER" "$new_e/platforms/qoder/qoder_daily.py" || { echo "FAIL:qoder_blocked_upgrade"; exit 1; }
+    grep -qF "# REPO_NEW_DOUBAO" "$new_e/platforms/doubaowork/doubaowork_daily.py" || { echo "FAIL:doubao_blocked_upgrade"; exit 1; }
+    grep -qF "# REPO_SAFE_TRAE" "$new_e/platforms/trae/trae_checkin.py" || { echo "FAIL:trae_bad_syntax_kept"; exit 1; }
+    echo "PRESERVE_OK"
+  ' _ "$INSTALLER" "$PRESERVE_TMP" 2>&1 || true
+)"
+if printf '%s' "$preserve_res" | grep -qF -e "PRESERVE_OK"; then
+  pass "preserve_newer_engines 覆盖 engine/platforms/* 保高、大版本正常升级与坏语法拦截全通过"
+else
+  fail "preserve_newer_engines 回归失败：$preserve_res"
+fi
+
 # 6. dry-run 无副作用
 if bash "$INSTALLER" --dry-run --yes --dir "$TEST_DIR" --service-name "$TEST_SVC" --source-dir "$SRC_DIR" --port auto --no-domain >/dev/null 2>&1 \
    && [ ! -d "$TEST_DIR" ] && [ ! -f "/etc/systemd/system/${TEST_SVC}.service" ]; then
@@ -213,13 +293,14 @@ else
   fail "无法从状态文件读取端口：$PORT"
 fi
 
-# 8. 权限检查
+# 8. 权限与 systemd 单元安全基线检查
 conf_perm="$(stat -c '%a' "$TEST_DIR/install.conf" 2>/dev/null || echo '')"
 data_perm="$(stat -c '%a' "$TEST_DIR/data" 2>/dev/null || echo '')"
-if [ "$conf_perm" = "600" ] && [ "$data_perm" = "700" ]; then
-  pass "敏感目录与状态文件权限收敛（data=700, install.conf=600）"
+if [ "$conf_perm" = "600" ] && [ "$data_perm" = "700" ] \
+   && grep -qF "UMask=0077" "/etc/systemd/system/${TEST_SVC}.service"; then
+  pass "敏感目录、状态文件权限与 systemd UMask=0077 收敛符合预期（data=700, install.conf=600）"
 else
-  fail "权限不符合预期（data=$data_perm, install.conf=$conf_perm）"
+  fail "权限或 systemd 单元不符合预期（data=$data_perm, install.conf=$conf_perm）"
 fi
 
 # 9. 真实健康接口与登录鉴权检查
@@ -414,6 +495,75 @@ else
   fail "损坏 .venv/bin/python 后自动重建失败（尾行：$(tail -n 12 "/tmp/wb_upg_venv_${STAMP}.log" | tr '\n' ' ')）"
 fi
 
+# 13d. 并发 --upgrade 撞 flock 不覆写活跃 panel_upgrade_status.json + write_upgrade_status 跨 upgrade_id 防污染验证
+if command -v flock >/dev/null 2>&1; then
+  active_status_f="$TEST_DIR/data/panel_upgrade_status.json"
+  active_upg_id="upg-active-${STAMP}"
+  cat > "$active_status_f" <<EOF
+{
+  "upgrade_id": "${active_upg_id}",
+  "state": "downloading",
+  "stage": "拉取源码与语法门禁",
+  "message": "正在执行主升级任务",
+  "started_at": "2026-12-31 12:00:00",
+  "updated_at": "2026-12-31 12:00:05"
+}
+EOF
+  chmod 600 "$active_status_f"
+  rm -f "$LOCK_READY"
+  (
+    exec 9>"$TEST_DIR/data/.upgrade.lock"
+    flock -x 9
+    printf 'locked\n' > "$LOCK_READY"
+    sleep 30
+  ) &
+  LOCK_HOLD_PID=$!
+  for _w in 1 2 3 4 5 6 7 8 9 10; do
+    [ -f "$LOCK_READY" ] && break
+    sleep 0.2
+  done
+  lock_rc=0
+  WB_UPGRADE_STATUS_FILE="$active_status_f" WB_UPGRADE_ID="upg-concurrent-${STAMP}" \
+    bash "$TEST_DIR/install.sh" --upgrade --yes --dir "$TEST_DIR" --source-dir "$SRC_DIR" \
+    >"/tmp/wb_upg_lock_${STAMP}.log" 2>&1 || lock_rc=$?
+  kill "$LOCK_HOLD_PID" 2>/dev/null || true
+  wait "$LOCK_HOLD_PID" 2>/dev/null || true
+  LOCK_HOLD_PID=""
+  rm -f "$LOCK_READY"
+  lock_chk="$(python3 - "$active_status_f" "$active_upg_id" <<'PYEOF'
+import json, sys
+d = json.loads(open(sys.argv[1], encoding="utf-8").read())
+assert d.get("state") == "downloading", d
+assert d.get("upgrade_id") == sys.argv[2], d
+assert d.get("stage") == "拉取源码与语法门禁", d
+print("LOCK_STATUS_INTACT")
+PYEOF
+  2>&1 || true)"
+  # 同步单测 write_upgrade_status 对异 ID 拒绝覆写、同 ID 允许推进
+  status_guard_res="$(
+    bash -euo pipefail -c '
+      eval "$(sed "\$d" "$1")"
+      export WB_UPGRADE_STATUS_FILE="$2"
+      WB_UPGRADE_ID="upg-foreign-999" write_upgrade_status "failed" "locked" "不应写入"
+      python3 -c "import json,sys; d=json.load(open(sys.argv[1],encoding=\"utf-8\")); assert d[\"state\"]==\"downloading\" and d[\"upgrade_id\"]==sys.argv[2]" "$2" "$3"
+      WB_UPGRADE_ID="$3" write_upgrade_status "verifying" "健康探针核验" "同会话合法推进"
+      python3 -c "import json,sys; d=json.load(open(sys.argv[1],encoding=\"utf-8\")); assert d[\"state\"]==\"verifying\" and d[\"upgrade_id\"]==sys.argv[2]" "$2" "$3"
+      echo "GUARD_OK"
+    ' _ "$INSTALLER" "$active_status_f" "$active_upg_id" 2>&1 || true
+  )"
+  rm -f "$active_status_f"
+  if [ "$lock_rc" -ne 0 ] \
+     && grep -qF -e "正在进行中" "/tmp/wb_upg_lock_${STAMP}.log" \
+     && printf '%s' "$lock_chk" | grep -qF -e "LOCK_STATUS_INTACT" \
+     && printf '%s' "$status_guard_res" | grep -qF -e "GUARD_OK"; then
+    pass "并发 --upgrade 撞 flock 不覆写活跃状态文件且 write_upgrade_status 跨会话防护通过"
+  else
+    fail "并发升级锁或状态防护异常（rc=$lock_rc, chk=$lock_chk, guard=$status_guard_res）"
+  fi
+else
+  printf '  [跳过] 未检测到 flock 工具，跳过并发升级锁测试\n'
+fi
+
 # 14. 重置密码后旧密码失效、新密码可用
 if bash "$TEST_DIR/install.sh" --reset-password "$NEW_PASS" >/dev/null 2>&1; then
   old_code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:${PORT}/api/auth/login" \
@@ -492,11 +642,73 @@ with tempfile.TemporaryDirectory() as td:
     ):
         assert secret not in out, f"leaked {secret}: {out}"
     assert "127.0.0.1:8765" in out
+
+    # 额外验证传入整个 data 目录时，国际版与扩展平台（raccoon/qoder_cn/options.json）动态脱敏同样全覆盖
+    intl_p = os.path.join(td, "intl_accounts_vault.json")
+    with open(intl_p, "w", encoding="utf-8") as fp:
+        json.dump({"INTL_KEY_880011": {"email": "intl_user@example.com", "access_token": "INTL_AT_SECRET_Z77"}}, fp)
+    os.makedirs(os.path.join(td, "platforms", "raccoon"), exist_ok=True)
+    with open(os.path.join(td, "platforms", "raccoon", "vault.json"), "w", encoding="utf-8") as fp:
+        json.dump({"rc_112233": {"credentials": {"access_token": "RACCOON_AT_SECRET_X66", "refresh_token": "RACCOON_RT_SECRET_Y55"}}}, fp)
+    with open(os.path.join(td, "platforms", "raccoon", "options.json"), "w", encoding="utf-8") as fp:
+        json.dump({"proxy": "socks5h://proxy_user:PROXY_PASS_W44@198.51.100.8:1080"}, fp)
+    sample2 = (
+        "2026-12-31 12:00:00 ERROR 国际 INTL_AT_SECRET_Z77 小浣熊 RACCOON_AT_SECRET_X66 "
+        "RACCOON_RT_SECRET_Y55 代理 socks5h://proxy_user:PROXY_PASS_W44@198.51.100.8:1080\n"
+    )
+    res2 = subprocess.run(["python3", "-c", py_code, cfg_p, td], input=sample2.encode("utf-8"), capture_output=True)
+    assert res2.returncode == 0, res2.stderr.decode("utf-8", "replace")
+    out2 = res2.stdout.decode("utf-8")
+    for secret in ("INTL_AT_SECRET_Z77", "RACCOON_AT_SECRET_X66", "RACCOON_RT_SECRET_Y55", "PROXY_PASS_W44"):
+        assert secret not in out2, f"leaked multi-platform secret {secret}: {out2}"
 PYEOF
 then
-  pass "--diagnose 真实顶层字典 accounts_vault.json 与通知密钥动态脱敏验证通过"
+  pass "--diagnose 双区与扩展平台动态脱敏验证通过"
 else
-  fail "--diagnose 真实顶层字典 accounts_vault.json 动态脱敏验证失败"
+  fail "--diagnose 双区与扩展平台动态脱敏验证失败"
+fi
+
+# 14d. --diagnose 全平台账号汇总（国内版 + 国际版 + 扩展平台 raccoon / qoder_cn）且零凭据泄露验证
+mkdir -p "$TEST_DIR/data/platforms/raccoon" "$TEST_DIR/data/platforms/qoder_cn"
+cat > "$TEST_DIR/data/accounts_vault.json" <<'EOF'
+{
+  "13800138001": {"phone": "13800138001", "access_token": "FAKE_CN_AT_9011"},
+  "13800138002": {"phone": "13800138002", "access_token": "FAKE_CN_AT_9012"}
+}
+EOF
+cat > "$TEST_DIR/data/intl_accounts_vault.json" <<'EOF'
+{
+  "intl_demo_01": {"email": "intl_diag@example.com", "access_token": "FAKE_INTL_AT_9022"}
+}
+EOF
+cat > "$TEST_DIR/data/platforms/raccoon/vault.json" <<'EOF'
+{
+  "rc_01": {"credentials": {"access_token": "FAKE_RACCOON_AT_9033"}},
+  "rc_02": {"credentials": {"access_token": "FAKE_RACCOON_AT_9034"}}
+}
+EOF
+cat > "$TEST_DIR/data/platforms/qoder_cn/vault.json" <<'EOF'
+{
+  "qdc_01": {"credentials": {"access_token": "FAKE_QODER_AT_9044"}}
+}
+EOF
+chmod 600 \
+  "$TEST_DIR/data/accounts_vault.json" \
+  "$TEST_DIR/data/intl_accounts_vault.json" \
+  "$TEST_DIR/data/platforms/raccoon/vault.json" \
+  "$TEST_DIR/data/platforms/qoder_cn/vault.json"
+diag_multi_rc=0
+diag_multi_out="$(bash "$TEST_DIR/install.sh" --diagnose 2>&1)" || diag_multi_rc=$?
+if [ "$diag_multi_rc" = "0" ] \
+   && printf '%s' "$diag_multi_out" | grep -qF -e "总计 6 个" \
+   && printf '%s' "$diag_multi_out" | grep -qF -e "WorkBuddy 国内版 2" \
+   && printf '%s' "$diag_multi_out" | grep -qF -e "WorkBuddy 国际版 1" \
+   && printf '%s' "$diag_multi_out" | grep -qF -e "商汤小浣熊 2" \
+   && printf '%s' "$diag_multi_out" | grep -qF -e "Qoder 国内版 1" \
+   && ! printf '%s' "$diag_multi_out" | grep -qE '13800138001|13800138002|intl_diag@example\.com|FAKE_CN_AT_|FAKE_INTL_AT_|FAKE_RACCOON_AT_|FAKE_QODER_AT_'; then
+  pass "--diagnose 准确汇总国内版 + 国际版 + 扩展平台共 6 个账号且零凭据/手机号泄露"
+else
+  fail "--diagnose 多平台账号汇总或脱敏异常（rc=$diag_multi_rc，输出：$(printf '%s' "$diag_multi_out" | grep -E '已登记账号数|错误' | tr '\n' ' ')）"
 fi
 
 # 15. 默认卸载保留数据 + 重装恢复 + 彻底清空卸载

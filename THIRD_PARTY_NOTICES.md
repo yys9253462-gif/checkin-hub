@@ -18,7 +18,7 @@
    - 上游仓库：https://github.com/L0NE-6/Qoder-Daily（作者：`L0NE-6`，协议：MIT）
 4. **MiniMax 编程版自动签到引擎**
    - 组件位置：`engine/platforms/minimax/minimax_daily.py`
-   - 上游仓库：https://github.com/L0NE-6/MiniMax-Daily（作者：`L0NE-6`，协议：MIT）
+   - 上游仓库：https://github.com/L0NE-6/MiniMax-Daily（版权署名：`L0NE-6`、`Minatoxiaohu`，协议：MIT）
 5. **Trae 自动签到与只读积分监控引擎**
    - 组件位置：`engine/platforms/trae/trae_checkin.py`、`engine/platforms/trae/trae_credit_monitor.py`
    - 上游仓库：https://github.com/L0NE-6/Trae-AutoCheckin（作者：`L0NE-6`，协议：MIT）
@@ -33,4 +33,5 @@
 
 ## 第三方运行依赖
 
-- **HTTP 客户端库** `requests`（Apache-2.0 许可协议）：用于发起签到、版本检查及通知网络请求。
+- **HTTP 客户端库 `requests`**（Apache-2.0 许可协议）：用于发起各平台自动签到、网页授权登录、上游版本检查、网络探针与多渠道战报通知请求（含 `requests[socks]` 代理扩展支持）。
+- **SOCKS 代理传输库 `PySocks`**（BSD-3-Clause 许可协议）：为 `requests` 提供 `socks5://`、`socks5h://`、`socks4://` 等 SOCKS 代理协议传输能力，用于 8 大平台独立网络分流与电报机器人通道代理。

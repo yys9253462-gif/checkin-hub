@@ -55,7 +55,13 @@ from urllib.parse import unquote, urlsplit
 import requests
 import urllib3
 
-urllib3.disable_warnings()
+
+def _tls_verify() -> bool:
+    """默认开启传输层证书校验；仅显式设置 WB_INSECURE_TLS=1 时放开。"""
+    if os.getenv("WB_INSECURE_TLS", "").strip().lower() in ("1", "true", "yes", "on"):
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        return False
+    return True
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -923,7 +929,7 @@ class DoubaoClient:
                 headers=self._headers(),
                 json=body,
                 timeout=timeout,
-                verify=False,
+                verify=_tls_verify(),
             )
         except Exception as error:
             self.last_diagnostic["message"] = str(error)

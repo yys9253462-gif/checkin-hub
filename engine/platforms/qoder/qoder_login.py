@@ -28,9 +28,16 @@ import uuid
 import webbrowser
 
 import requests
-
 import urllib3
-urllib3.disable_warnings()
+
+
+def _tls_verify():
+    """默认开启传输层证书校验；仅显式设置 QODER_INSECURE_TLS=1 或 WB_INSECURE_TLS=1 时放开。"""
+    for env_name in ("QODER_INSECURE_TLS", "WB_INSECURE_TLS"):
+        if os.environ.get(env_name, "").strip().lower() in ("1", "true", "yes", "on"):
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            return False
+    return True
 
 try:
     sys.stdout.reconfigure(errors="replace")
@@ -104,7 +111,7 @@ def request(method, url, headers=None, timeout=20, retries=3):
             options = {
                 "headers": headers or {},
                 "timeout": timeout,
-                "verify": False,
+                "verify": _tls_verify(),
             }
             proxy = os.getenv("QODER_PROXY", "").strip()
             if proxy:

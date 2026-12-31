@@ -94,10 +94,12 @@ REFRESH_FAIL_RE = re.compile(r"⚠️\s*(\S+)\s*续期失败:\s*(.+)")
 REFRESH_NO_RT_RE = re.compile(r"ℹ️\s*(\S+)\s*只有\s*AT\s*没有\s*RT")
 REFRESH_SUMMARY_OK_RE = re.compile(r"✅\s*共续期\s*\d+\s*个账号:\s*(.+)")
 
-# 单行日志与内存缓冲区上限
+# 单行日志、内存环形缓冲区与磁盘完整日志文件安全上限
 MAX_SINGLE_LINE_CHARS = 4000
 MAX_LIVE_LINES = 8000
 TRIM_LIVE_KEEP = 6000
+MAX_FULL_LOG_BYTES = 16 * 1024 * 1024
+CN_MOBILE_11_RE = re.compile(r"^1[3-9]\d{9}$")
 
 
 def _engine_mask_phone(phone: str) -> str:
@@ -154,18 +156,34 @@ def _describe_github_net_error(exc: Exception) -> str:
 
 
 def _terminate_process_tree(proc: subprocess.Popen, force: bool = False) -> None:
-    """跨平台终止子进程（类 Unix 系统按进程组清理，杜绝孤儿进程）。"""
+    """跨平台终止完整子进程树（类 Unix 按进程组清理，Windows 优先 taskkill /F /T /PID 并兜底强杀）。"""
     if proc is None or proc.poll() is not None:
         return
-    if os.name != "nt":
-        sig = signal.SIGKILL if force else signal.SIGTERM
+    if os.name == "nt":
         try:
-            os.killpg(proc.pid, sig)
-            return
-        except ProcessLookupError:
-            return
-        except OSError:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except Exception:
             pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        return
+    sig = signal.SIGKILL if force else signal.SIGTERM
+    try:
+        os.killpg(proc.pid, sig)
+        return
+    except ProcessLookupError:
+        return
+    except OSError:
+        pass
     try:
         if force:
             proc.kill()
@@ -175,8 +193,8 @@ def _terminate_process_tree(proc: subprocess.Popen, force: bool = False) -> None
         pass
 
 
-def sanitize_log_line(line: str, extra_secrets=None) -> str:
-    """清理终端控制符并遮蔽任何令牌与通知密钥原文，防止敏感信息写入日志或展示到前端。"""
+def sanitize_log_line(line: str, extra_secrets=None, extra_phones=None) -> str:
+    """清理终端控制符并遮蔽任何令牌、通知密钥与已知账号 11 位手机号原文，防止敏感信息落盘或前端泄露。"""
     clean = ANSI_RE.sub("", str(line or ""))
     clean = TG_BOT_URL_TOKEN_RE.sub("bot***[已脱敏]***", clean)
     clean = PROXY_AUTH_RE.sub(r"\1***@", clean)
@@ -193,6 +211,11 @@ def sanitize_log_line(line: str, extra_secrets=None) -> str:
         for secret in extra_secrets:
             if secret and len(secret) >= 8 and secret in clean:
                 clean = clean.replace(secret, "<密钥已脱敏>")
+    if extra_phones:
+        for raw_phone in extra_phones:
+            phone_str = str(raw_phone or "").strip()
+            if CN_MOBILE_11_RE.match(phone_str) and phone_str in clean:
+                clean = clean.replace(phone_str, mask_phone(phone_str))
     if len(clean) > MAX_SINGLE_LINE_CHARS:
         clean = clean[:MAX_SINGLE_LINE_CHARS] + "...[单行超长已截断]"
     return clean
@@ -1579,6 +1602,7 @@ class RunManager:
         self._updating_engine = False
         self._live_lines = []
         self._live_base_offset = 0
+        self._notify_threads = set()
 
     def _cancel_force_kill_timer_locked(self) -> None:
         """在持锁状态下取消已挂起的兜底强杀定时器。"""
@@ -1636,6 +1660,11 @@ class RunManager:
             for k, v in notify_cfg.items()
             if k != "policy" and len(str(v or "").strip()) >= 8
         ]
+        extra_phones = [
+            str(k).strip()
+            for k in (self.store.load_vault() or {}).keys()
+            if CN_MOBILE_11_RE.match(str(k or "").strip())
+        ]
         with self._state_lock:
             if self._current_run_id == rid:
                 meta = dict(self._current_meta or {})
@@ -1649,7 +1678,10 @@ class RunManager:
                     "============================================================",
                     "",
                 ]
-                body = "\n".join(sanitize_log_line(line, extra_secrets=extra_secrets) for line in lines_copy)
+                body = "\n".join(
+                    sanitize_log_line(line, extra_secrets=extra_secrets, extra_phones=extra_phones)
+                    for line in lines_copy
+                )
                 return f"workbuddy-run-{rid}.log", "\n".join(header) + body + "\n"
 
         detail = self.store.get_run_detail(rid)
@@ -1666,7 +1698,7 @@ class RunManager:
             "",
         ]
         safe_lines = [
-            sanitize_log_line(line, extra_secrets=extra_secrets)
+            sanitize_log_line(line, extra_secrets=extra_secrets, extra_phones=extra_phones)
             for line in str(detail.get("log_text") or "").splitlines()
         ]
         return f"workbuddy-run-{rid}.log", "\n".join(header) + "\n".join(safe_lines) + "\n"
@@ -2343,6 +2375,19 @@ class RunManager:
         msg = f"已向任务 #{run_id} 发送中止信号，正在等待进程退出" if already_stopping else f"已向任务 #{run_id} 发送中止信号"
         return True, {"run_id": run_id, "message": msg}, 200
 
+    def wait_pending_notifications(self, timeout: float = 5.0) -> None:
+        """等待正在异步派发的后台战报通知守护线程完成（不影响单实例运行锁）。"""
+        deadline = time.monotonic() + max(0.1, float(timeout))
+        while True:
+            with self._state_lock:
+                pending = [th for th in self._notify_threads if th.is_alive()]
+            if not pending:
+                return
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return
+            pending[0].join(timeout=min(0.5, rem))
+
     def shutdown(self, timeout: float = 5.0) -> None:
         """服务关闭时终止活跃引擎子进程并等待收尾，杜绝孤儿进程。"""
         with self._state_lock:
@@ -2350,6 +2395,7 @@ class RunManager:
             worker = self._current_worker
             if self._current_run_id is not None:
                 self._cancel_requested = True
+            self._cancel_force_kill_timer_locked()
         if proc is not None and proc.poll() is None:
             _terminate_process_tree(proc, force=False)
             deadline = time.monotonic() + max(0.5, float(timeout))
@@ -2359,6 +2405,7 @@ class RunManager:
                 _terminate_process_tree(proc, force=True)
         if worker is not None and worker.is_alive():
             worker.join(timeout=max(1.0, float(timeout)))
+        self.wait_pending_notifications(timeout=min(3.0, max(0.5, float(timeout))))
 
     def _build_subprocess_cmd_and_env(self, mode: str) -> tuple:
         cfg = self.store.load_config()
@@ -2590,6 +2637,84 @@ class RunManager:
         timeout_sec = max(180, int(opts.get("run_timeout_minutes", 15)) * 60)
         return cmd, env, timeout_sec, extra_secrets, state_dir, job_file, sync_file
 
+    def _dispatch_run_notification_async(
+        self,
+        run_id: int,
+        mode: str,
+        edition: str,
+        parsed: dict,
+        duration: float,
+        extra_secrets: list,
+        extra_phones: list,
+    ) -> None:
+        """在释放运行占位锁后的后台守护线程中异步派发战报通知，并将脱敏回执追加落库。"""
+        is_intl = edition == "intl"
+        is_generic = is_generic_platform(edition)
+        try:
+            latest_notify = self.store.load_config().get("notify") or {}
+            policy = str(latest_notify.get("policy") or "fail").strip().lower()
+            if not should_trigger_run_telegram(mode, policy, parsed.get("overall_status", "failed")):
+                return
+            rpt_title, rpt_body = build_run_telegram_report(mode, parsed, duration, edition=edition)
+            if is_intl or is_generic:
+                has_any_ch = any(
+                    str(latest_notify.get(k) or "").strip()
+                    for k in latest_notify
+                    if k != "policy"
+                )
+                if not has_any_ch:
+                    return
+                send_res = send_panel_notification(latest_notify, rpt_title, rpt_body)
+                ch_details = send_res.get("results") or []
+                ok_chs = [x["channel"] for x in ch_details if x.get("ok")]
+                fail_chs = [f"{x['channel']}({x.get('message', '')})" for x in ch_details if not x.get("ok")]
+                summary_bits = []
+                if ok_chs:
+                    summary_bits.append("已送达：" + "、".join(ok_chs))
+                if fail_chs:
+                    summary_bits.append("未送达：" + "、".join(fail_chs))
+                safe_rcpt = sanitize_log_line(
+                    "；".join(summary_bits) or str(send_res.get("message") or ""),
+                    extra_secrets=extra_secrets,
+                    extra_phones=extra_phones,
+                )
+                tag_label = "[面板通知]" if send_res.get("ok") else "[面板告警]"
+                plat_title = PLATFORM_REGISTRY.get(edition, {}).get("name", edition)
+                notice_line = f"[{now_str()}] {tag_label} {plat_title}多渠道战报推送：{safe_rcpt}"
+                self.store.append_run_log(run_id, notice_line)
+            else:
+                tg_tok = str(latest_notify.get("telegram_bot_token") or "").strip()
+                tg_chat = str(latest_notify.get("telegram_chat_id") or "").strip()
+                if not tg_tok and not tg_chat:
+                    return
+                tg_res = send_telegram_message(latest_notify, rpt_title, rpt_body)
+                tg_secrets = [
+                    s
+                    for s in (tg_tok, str(latest_notify.get("telegram_proxy") or "").strip())
+                    if s and len(s) >= 8
+                ]
+                safe_receipt = sanitize_log_line(
+                    str(tg_res.get("message") or ""),
+                    extra_secrets=list(extra_secrets) + tg_secrets,
+                    extra_phones=extra_phones,
+                )
+                if tg_res.get("ok"):
+                    notice_line = f"[{now_str()}] [面板通知] Telegram 机器人推送已送达（{safe_receipt}）"
+                else:
+                    notice_line = f"[{now_str()}] [面板告警] Telegram 机器人推送未送达：{safe_receipt}"
+                self.store.append_run_log(run_id, notice_line)
+        except Exception as exc:
+            safe_tg_err = sanitize_log_line(str(exc), extra_secrets=extra_secrets, extra_phones=extra_phones)
+            err_line = f"[{now_str()}] [面板告警] 战报推送执行异常：{safe_tg_err}"
+            try:
+                self.store.append_run_log(run_id, err_line)
+            except Exception:
+                pass
+        finally:
+            cur_th = threading.current_thread()
+            with self._state_lock:
+                self._notify_threads.discard(cur_th)
+
     def _execute_worker(
         self,
         run_id: int,
@@ -2603,11 +2728,68 @@ class RunManager:
         exit_code = -1
         timed_out = False
         extra_secrets = []
+        extra_phones = [
+            str(k).strip()
+            for k in (selected_keys or [])
+            if CN_MOBILE_11_RE.match(str(k or "").strip())
+        ]
         is_intl = edition == "intl"
         is_generic = is_generic_platform(edition)
         cleanup_files = []
         sync_file_path = None
+        full_log_path = None
+        full_log_fp = None
+        full_log_bytes = 0
+        full_log_capped = False
+        full_log_lock = threading.Lock()
+        notify_dispatch_args = None
+
+        def _record_full_log_line(safe_line: str) -> None:
+            nonlocal full_log_bytes, full_log_capped
+            if full_log_fp is None:
+                return
+            with full_log_lock:
+                if full_log_capped:
+                    return
+                raw_chunk = (safe_line + "\n").encode("utf-8", errors="replace")
+                if full_log_bytes + len(raw_chunk) > MAX_FULL_LOG_BYTES:
+                    cap_note = "...[完整日志已达 16 MB 磁盘安全封顶，后续输出仅保留于内存环形缓冲]...\n".encode("utf-8")
+                    try:
+                        full_log_fp.write(cap_note)
+                        full_log_fp.flush()
+                    except OSError:
+                        pass
+                    full_log_capped = True
+                    return
+                try:
+                    full_log_fp.write(raw_chunk)
+                    full_log_bytes += len(raw_chunk)
+                except OSError:
+                    pass
+
         try:
+            # 创建受控临时完整日志文件（0600 权限，受 16 MB 封顶保护，finally 必清理）
+            try:
+                log_fd, tmp_log_name = tempfile.mkstemp(
+                    prefix=f".runlog-{run_id}-",
+                    suffix=".log",
+                    dir=str(self.store.data_dir),
+                )
+                try:
+                    os.fchmod(log_fd, 0o600)
+                except (AttributeError, OSError):
+                    pass
+                full_log_path = Path(tmp_log_name)
+                cleanup_files.append(full_log_path)
+                full_log_fp = os.fdopen(log_fd, "wb")
+                with self._state_lock:
+                    init_lines = list(self._live_lines)
+                for init_ln in init_lines:
+                    _record_full_log_line(init_ln)
+            except OSError:
+                full_log_path = None
+                full_log_fp = None
+
             try:
                 if is_generic:
                     (
@@ -2631,7 +2813,9 @@ class RunManager:
                     run_cwd = str(self.store.state_dir)
                 with self._state_lock:
                     if self._cancel_requested:
-                        self._append_live_line_locked(f"[{now_str()}] [面板提示] 任务在子进程启动前已中止")
+                        abort_line = f"[{now_str()}] [面板提示] 任务在子进程启动前已中止"
+                        self._append_live_line_locked(abort_line)
+                        _record_full_log_line(abort_line)
                         cmd = None
 
                 if cmd is not None:
@@ -2642,7 +2826,9 @@ class RunManager:
                         "stderr": subprocess.STDOUT,
                         "bufsize": 0,
                     }
-                    if os.name != "nt":
+                    if os.name == "nt":
+                        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+                    else:
                         popen_kwargs["start_new_session"] = True
                     proc = subprocess.Popen(cmd, **popen_kwargs)
                     cancel_now = False
@@ -2658,10 +2844,10 @@ class RunManager:
                         nonlocal timed_out
                         if proc.poll() is None:
                             timed_out = True
+                            timeout_line = f"[{now_str()}] [面板提示] 任务执行超过超时上限（{timeout_sec // 60} 分钟），正在强制终止..."
                             with self._state_lock:
-                                self._append_live_line_locked(
-                                    f"[{now_str()}] [面板提示] 任务执行超过超时上限（{timeout_sec // 60} 分钟），正在强制终止..."
-                                )
+                                self._append_live_line_locked(timeout_line)
+                            _record_full_log_line(timeout_line)
                             _terminate_process_tree(proc, force=False)
                             time.sleep(3)
                             if proc.poll() is None:
@@ -2675,9 +2861,14 @@ class RunManager:
                         assert proc.stdout is not None
                         for raw_bytes in iter(proc.stdout.readline, b""):
                             text_line = raw_bytes.decode("utf-8", errors="replace").rstrip("\r\n")
-                            safe_line = sanitize_log_line(text_line, extra_secrets=extra_secrets)
+                            safe_line = sanitize_log_line(
+                                text_line,
+                                extra_secrets=extra_secrets,
+                                extra_phones=extra_phones,
+                            )
                             with self._state_lock:
                                 self._append_live_line_locked(safe_line)
+                            _record_full_log_line(safe_line)
                     finally:
                         timer.cancel()
                         if proc.stdout is not None:
@@ -2695,15 +2886,37 @@ class RunManager:
                                 pass
                         exit_code = int(proc.returncode if proc.returncode is not None else -1)
             except Exception as exc:
-                safe_err = sanitize_log_line(f"启动签到引擎失败：{exc}", extra_secrets=extra_secrets)
+                safe_err = sanitize_log_line(
+                    f"启动签到引擎失败：{exc}",
+                    extra_secrets=extra_secrets,
+                    extra_phones=extra_phones,
+                )
+                err_line = f"[{now_str()}] [面板异常] {safe_err}"
                 with self._state_lock:
-                    self._append_live_line_locked(f"[{now_str()}] [面板异常] {safe_err}")
+                    self._append_live_line_locked(err_line)
+                _record_full_log_line(err_line)
                 exit_code = -1
 
             duration = time.monotonic() - t0
+            if full_log_fp is not None:
+                with full_log_lock:
+                    try:
+                        full_log_fp.flush()
+                        full_log_fp.close()
+                    except OSError:
+                        pass
+                full_log_fp = None
+
             with self._state_lock:
                 cancelled = bool(self._cancel_requested or timed_out)
-                full_log = "\n".join(self._live_lines)
+                live_fallback = "\n".join(self._live_lines)
+
+            full_log = live_fallback
+            if full_log_path is not None and full_log_path.is_file():
+                try:
+                    full_log = full_log_path.read_text(encoding="utf-8", errors="replace").rstrip("\n")
+                except OSError:
+                    full_log = live_fallback
 
             try:
                 if is_generic:
@@ -2758,69 +2971,7 @@ class RunManager:
             except Exception as exc:
                 full_log += f"\n[{now_str()}] [面板告警] 回写令牌保险库异常：{exc}"
 
-            # 面板侧战报自动推送闭环：
-            # - 国内版：6 渠道由上游透传，电报机器人由面板侧直发；
-            # - 国际版与 6 大新增平台：已禁用上游散装推送，统一由面板向全部已配置 7 大渠道发送脱敏战报。
-            if mode not in ("query", "refresh"):
-                try:
-                    latest_notify = self.store.load_config().get("notify") or {}
-                    policy = str(latest_notify.get("policy") or "fail").strip().lower()
-                    if should_trigger_run_telegram(mode, policy, parsed.get("overall_status", "failed")):
-                        rpt_title, rpt_body = build_run_telegram_report(mode, parsed, duration, edition=edition)
-                        if is_intl or is_generic:
-                            has_any_ch = any(
-                                str(latest_notify.get(k) or "").strip()
-                                for k in latest_notify
-                                if k != "policy"
-                            )
-                            if has_any_ch:
-                                send_res = send_panel_notification(latest_notify, rpt_title, rpt_body)
-                                ch_details = send_res.get("results") or []
-                                ok_chs = [x["channel"] for x in ch_details if x.get("ok")]
-                                fail_chs = [f"{x['channel']}({x.get('message', '')})" for x in ch_details if not x.get("ok")]
-                                summary_bits = []
-                                if ok_chs:
-                                    summary_bits.append("已送达：" + "、".join(ok_chs))
-                                if fail_chs:
-                                    summary_bits.append("未送达：" + "、".join(fail_chs))
-                                safe_rcpt = sanitize_log_line(
-                                    "；".join(summary_bits) or str(send_res.get("message") or ""),
-                                    extra_secrets=extra_secrets,
-                                )
-                                tag_label = "[面板通知]" if send_res.get("ok") else "[面板告警]"
-                                plat_title = PLATFORM_REGISTRY.get(edition, {}).get("name", edition)
-                                notice_line = f"[{now_str()}] {tag_label} {plat_title}多渠道战报推送：{safe_rcpt}"
-                                with self._state_lock:
-                                    self._append_live_line_locked(notice_line)
-                                full_log += f"\n{notice_line}"
-                        else:
-                            tg_tok = str(latest_notify.get("telegram_bot_token") or "").strip()
-                            tg_chat = str(latest_notify.get("telegram_chat_id") or "").strip()
-                            if tg_tok or tg_chat:
-                                tg_res = send_telegram_message(latest_notify, rpt_title, rpt_body)
-                                tg_secrets = [
-                                    s
-                                    for s in (tg_tok, str(latest_notify.get("telegram_proxy") or "").strip())
-                                    if s and len(s) >= 8
-                                ]
-                                safe_receipt = sanitize_log_line(
-                                    str(tg_res.get("message") or ""),
-                                    extra_secrets=extra_secrets + tg_secrets,
-                                )
-                                if tg_res.get("ok"):
-                                    notice_line = f"[{now_str()}] [面板通知] Telegram 机器人推送已送达（{safe_receipt}）"
-                                else:
-                                    notice_line = f"[{now_str()}] [面板告警] Telegram 机器人推送未送达：{safe_receipt}"
-                                with self._state_lock:
-                                    self._append_live_line_locked(notice_line)
-                                full_log += f"\n{notice_line}"
-                except Exception as exc:
-                    safe_tg_err = sanitize_log_line(str(exc), extra_secrets=extra_secrets)
-                    err_line = f"[{now_str()}] [面板告警] 战报推送执行异常：{safe_tg_err}"
-                    with self._state_lock:
-                        self._append_live_line_locked(err_line)
-                    full_log += f"\n{err_line}"
-
+            # 解析并回写保险库后立刻落库，不等慢速推送通道，确保前端与调度器即时可见终态
             try:
                 self.store.finish_run(
                     run_id=run_id,
@@ -2834,14 +2985,30 @@ class RunManager:
                 )
             except Exception:
                 pass
+
+            if mode not in ("query", "refresh"):
+                notify_dispatch_args = (
+                    run_id,
+                    mode,
+                    edition,
+                    parsed,
+                    duration,
+                    list(extra_secrets),
+                    list(extra_phones),
+                )
         finally:
+            if full_log_fp is not None:
+                try:
+                    full_log_fp.close()
+                except OSError:
+                    pass
             for tmp_f in cleanup_files:
                 try:
                     if tmp_f is not None and tmp_f.exists():
                         tmp_f.unlink()
                 except OSError:
                     pass
-            # 无论中间出现何种异常，必须取消兜底定时器并保证全局单实例状态复位，绝不永久锁死 409
+            # 无论中间出现何种异常，必须取消兜底定时器并立即释放全局单实例锁，绝不阻塞 409 与调度器
             with self._state_lock:
                 self._cancel_force_kill_timer_locked()
                 self._current_proc = None
@@ -2849,3 +3016,19 @@ class RunManager:
                 self._current_meta = None
                 self._current_worker = None
                 self._cancel_requested = False
+
+            # 在释放单实例锁之后异步派发战报通知，发送回执安全追加至对应 run_id 日志末尾
+            if notify_dispatch_args is not None:
+                try:
+                    notify_th = threading.Thread(
+                        target=self._dispatch_run_notification_async,
+                        args=notify_dispatch_args,
+                        daemon=True,
+                        name=f"wb-notify-{run_id}",
+                    )
+                    with self._state_lock:
+                        self._notify_threads.add(notify_th)
+                    notify_th.start()
+                except Exception:
+                    with self._state_lock:
+                        self._notify_threads.discard(notify_th)

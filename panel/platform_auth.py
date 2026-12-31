@@ -12,9 +12,6 @@ import uuid
 from pathlib import Path
 
 import requests
-import urllib3
-
-urllib3.disable_warnings()
 
 
 # ══════════════════ 零依赖纯 Python ISO/IEC 18004 QR Code (Byte Mode, ECC-L, V1~V10) ══════════════════
@@ -418,6 +415,8 @@ def _raccoon_geo_block_message(scene: str = "登录") -> str:
 
 
 def _format_raccoon_net_error(exc: Exception, has_proxy: bool = False) -> str:
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "安全传输证书校验失败，请检查代理链路是否存在中间人拦截或核对服务器系统时间"
     if isinstance(exc, requests.exceptions.ProxyError):
         return "小浣熊代理连接失败，请核对代理地址、端口或鉴权信息"
     if isinstance(exc, requests.Timeout):
@@ -437,7 +436,6 @@ def start_raccoon_qr_login(proxy: str = "") -> dict:
                 headers=_raccoon_iam_headers(),
                 json={},
                 timeout=15,
-                verify=False,
             )
             try:
                 payload = resp.json() if resp.content else {}
@@ -496,7 +494,6 @@ def _confirm_raccoon_iam_session(sess: requests.Session, access_token: str) -> s
             headers=_raccoon_iam_headers(token=access_token),
             json={},
             timeout=12,
-            verify=False,
         )
     except Exception:
         pass
@@ -505,7 +502,6 @@ def _confirm_raccoon_iam_session(sess: requests.Session, access_token: str) -> s
             RACCOON_AUTH_BASE + "/user_info",
             headers=_raccoon_headers(token=access_token),
             timeout=12,
-            verify=False,
         )
         info_pay = r_info.json() if r_info.content else {}
         info_d = info_pay.get("data") if isinstance(info_pay.get("data"), dict) else info_pay
@@ -530,7 +526,6 @@ def poll_raccoon_qr_login(qrcode_code: str, proxy: str = "", protocol: str = "")
                 headers=req_headers,
                 json={"qrcode_code": clean_code},
                 timeout=15,
-                verify=False,
             )
             try:
                 payload = resp.json() if resp.content else {}
@@ -626,7 +621,6 @@ def exchange_raccoon_web_callback(callback_url: str, expected_state: str, proxy:
                 headers=headers,
                 json={"authorization_code": code},
                 timeout=20,
-                verify=False,
             )
             try:
                 payload = resp.json() if resp.content else {}
@@ -675,7 +669,6 @@ def refresh_raccoon_credential(refresh_token: str, proxy: str = "") -> dict:
                 headers={"Content-Type": "application/json", "Accept": "application/json"},
                 json={"refresh_token": rt},
                 timeout=20,
-                verify=False,
             )
             try:
                 payload = resp.json() if resp.content else {}
@@ -761,13 +754,15 @@ def start_qoder_device_login(platform_id: str, state_dir: Path) -> dict:
 
 def poll_qoder_device_login(poll_url: str, proxy: str = "") -> dict:
     headers = {"Cosy-Version": "1.0.1", "Cosy-ClientType": "5", "User-Agent": "qoder-local-proxy"}
-    kwargs = {"headers": headers, "timeout": 15, "verify": False}
+    kwargs = {"headers": headers, "timeout": 15}
     if proxy:
         kwargs["proxies"] = {"http": proxy, "https": proxy}
     try:
         with requests.Session() as sess:
             sess.trust_env = False
             resp = sess.get(poll_url, **kwargs)
+    except requests.exceptions.SSLError:
+        return {"ok": False, "status": "error", "message": "Qoder 授权接口安全证书校验失败，请检查代理或系统根证书"}
     except Exception as exc:
         return {"ok": True, "status": "pending", "message": f"等待授权确认（网络波动：{type(exc).__name__}）"}
 
@@ -815,7 +810,7 @@ def refresh_qoder_credential(platform_id: str, access_token: str, refresh_token:
     }
     if access_token:
         headers["Authorization"] = f"Bearer {access_token}"
-    kwargs = {"headers": headers, "json": {"refresh_token": rt}, "timeout": 20, "verify": False}
+    kwargs = {"headers": headers, "json": {"refresh_token": rt}, "timeout": 20}
     if proxy:
         kwargs["proxies"] = {"http": proxy, "https": proxy}
     try:
@@ -823,6 +818,8 @@ def refresh_qoder_credential(platform_id: str, access_token: str, refresh_token:
             sess.trust_env = False
             resp = sess.post(url, **kwargs)
             payload = resp.json() if resp.content else {}
+    except requests.exceptions.SSLError:
+        return {"ok": False, "message": "Qoder 续期接口安全证书校验失败，请检查代理或服务器系统根证书"}
     except Exception as exc:
         return {"ok": False, "message": f"Qoder 续期请求失败：{exc}"}
     data = payload.get("data") if isinstance(payload.get("data"), dict) else payload

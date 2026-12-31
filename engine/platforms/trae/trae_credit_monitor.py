@@ -214,11 +214,38 @@ def save_cache(cache):
         if d and not os.path.isdir(d):
             os.makedirs(d, exist_ok=True)
         tmp = path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
+        with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
             json.dump(cache, f, ensure_ascii=False, indent=2)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
         os.replace(tmp, path)
     except Exception as e:
         print('⚠️  [缓存] 写入失败:', e)
+
+
+def _rt_fp(rt):
+    """计算刷新令牌短摘要，避免缓存键依赖位置序号或明文落盘。"""
+    text = str(rt or '').strip()
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()[:16] if text else ''
+
+
+def _stable_cache_key(uid='', did='', label='', rt='', at=''):
+    """生成稳定的账号缓存键（优先级：uid > 非泛称备注名 > rt 哈希前缀 > deviceId），替代易串号的位置序号。"""
+    clean_uid = str(uid or '').strip() or (_jwt_uid(at) if at else '')
+    if clean_uid:
+        return clean_uid
+    clean_label = str(label or '').strip()
+    if clean_label and not (clean_label.startswith('账号') and clean_label[2:].isdigit()):
+        return clean_label
+    rt_hash = _rt_fp(rt)
+    if rt_hash:
+        return 'rt_' + rt_hash
+    clean_did = str(did or '').strip()
+    if clean_did:
+        return 'dev_' + clean_did
+    return 'default'
 
 
 # ══════════════════ HTTP ══════════════════
@@ -534,30 +561,63 @@ def persist_refresh_token(uid, new_rt, seed_rt):
             return
 
 
-def get_token(idx, rt_env, did_env, cache, force_refresh=False, keys=None, at_env=''):
-    key = str(idx)
+def get_token(idx, rt_env, did_env, cache, force_refresh=False, keys=None, at_env='', uid='', label=''):
+    # 使用稳定账号标识（uid / 备注名 / rt 哈希前缀 / deviceId）作为缓存键，彻底消除按位置序号 str(idx) 串号风险。
+    key = _stable_cache_key(uid=uid, did=did_env, label=label, rt=rt_env, at=at_env)
     # 账号级 realDeviceId/deviceId 与账号设备证明绑定，优先于本机其它登录态。
     did = did_env or real_device_id() or stable_device_id(rt_env)
-    ent = cache.get(key) or {}
+    ent = cache.get(key) if isinstance(cache.get(key), dict) else {}
+    if not ent and uid:
+        # 兼容查找已按同 uid 写入的其他稳定键条目（绝不按位置序号 str(idx) 盲取）
+        best_exp = -1
+        for ck, cv in cache.items():
+            if not isinstance(cv, dict):
+                continue
+            cand_uid = _jwt_uid(cv.get('accessToken') or '')
+            if str(ck) == str(uid) or (cand_uid and cand_uid == str(uid)):
+                cand_exp = int(cv.get('expiresAt') or 0)
+                if cand_exp > best_exp:
+                    best_exp = cand_exp
+                    ent = cv
     at = ent.get('accessToken')
-    rt_cache = ent.get('refreshToken')
+    rt_cache = (ent.get('refreshToken') or '').strip()
+    seed_fp = str(ent.get('seedRefreshFp') or '').strip()
     exp = ent.get('expiresAt') or 0
-    # 环境变量里的 token 比缓存新时就先用它（缓存里可能残留旧链里已失效的 token）
-    at_use, rt_use, exp_use = at, (rt_cache or rt_env), exp
-    if at_env:
-        e_env = _jwt_exp(at_env)
-        if e_env > exp_use:
-            at_use, rt_use, exp_use = at_env, rt_env, e_env
+    in_rt = str(rt_env or '').strip()
+    in_at = str(at_env or '').strip()
+
+    # 若入参 accessToken 为空但换入了与缓存不同的新 refreshToken（且非历史同源种子），
+    # 禁止直接沿用旧缓存的 accessToken 与旧 refreshToken。
+    new_rt_imported = bool(
+        (not in_at) and in_rt and rt_cache and in_rt != rt_cache
+        and not (seed_fp and seed_fp == _rt_fp(in_rt))
+    )
+    if new_rt_imported:
+        at_use, rt_use, exp_use = '', in_rt, 0
+    else:
+        # 环境变量里的 token 比缓存新时就先用它（缓存里可能残留旧链里已失效的 token）
+        at_use, rt_use, exp_use = at, (rt_cache or in_rt), exp
+        if in_at:
+            e_env = _jwt_exp(in_at)
+            if e_env > exp_use:
+                at_use, rt_use, exp_use = in_at, in_rt, e_env
     if at_use and not force_refresh:
         if exp_use and exp_use - 60 > time.time():
             return at_use, did, rt_use, None
         if token_ok(at_use, did):
             real_exp = _jwt_exp(at_use)
             if real_exp and real_exp != exp_use:
-                cache[key] = {'accessToken': at_use, 'refreshToken': rt_use, 'expiresAt': real_exp, 'updatedAt': int(time.time())}
+                cache[key] = {
+                    'accessToken': at_use,
+                    'refreshToken': rt_use,
+                    'expiresAt': real_exp,
+                    'updatedAt': int(time.time()),
+                    'seedRefreshFp': seed_fp or _rt_fp(in_rt),
+                }
             return at_use, did, rt_use, None
     cands = []
-    for c in (rt_cache, rt_env):
+    ordered_rts = (in_rt, rt_cache) if new_rt_imported else (rt_cache, in_rt)
+    for c in ordered_rts:
         if c and c not in cands:
             cands.append(c)
     last = 'no refreshToken'
@@ -566,11 +626,19 @@ def get_token(idx, rt_env, did_env, cache, force_refresh=False, keys=None, at_en
         new_at, new_rt, msg = refresh(rt, keys)
         if new_at:
             new_rt = new_rt or rt
-            cache[key] = {'accessToken': new_at, 'refreshToken': new_rt, 'expiresAt': _jwt_exp(new_at) or 0, 'updatedAt': int(time.time())}
-            persist_refresh_token(_jwt_uid(new_at), new_rt, rt)
+            resolved_uid = str(uid or '').strip() or _jwt_uid(new_at)
+            store_key = resolved_uid or key
+            cache[store_key] = {
+                'accessToken': new_at,
+                'refreshToken': new_rt,
+                'expiresAt': _jwt_exp(new_at) or 0,
+                'updatedAt': int(time.time()),
+                'seedRefreshFp': _rt_fp(in_rt) or seed_fp,
+            }
+            persist_refresh_token(resolved_uid, new_rt, rt)
             return new_at, did, new_rt, None
         last = msg
-    return None, did, (rt_cache or rt_env), last
+    return None, did, (in_rt if new_rt_imported else (rt_cache or in_rt)), last
 
 
 # ══════════════════ 积分接口 ══════════════════
@@ -733,49 +801,59 @@ def bj():
 
 
 # ══════════════════ 账号选择 ══════════════════
-def load_accounts():
-    """优先读 TRAE_ACCOUNTS（与签到脚本共用同一个变量），否则退回旧变量。"""
+def _load_account_records():
+    """读取完整账号记录（含 uid），供主流程构造稳定缓存键，同时保持 load_accounts 既有返回格式不变。"""
     raw = os.environ.get('TRAE_ACCOUNTS', '').strip()
     if raw:
         data = json.loads(raw)
         if isinstance(data, dict):
             data = [data]
         only = os.environ.get('TRAE_ONLY', '').strip()
-        accounts = []
+        records = []
         for i, a in enumerate(data):
             rt = a.get('refreshToken', '').strip()
             if not rt:
                 continue
             idx = i + 1
-            label = a.get('name') or a.get('uid') or '账号%d' % idx
-            if only and only not in (str(idx), str(a.get('uid', '')), label):
+            uid = str(a.get('uid') or '').strip()
+            label = a.get('name') or uid or '账号%d' % idx
+            if only and only not in (str(idx), uid, label):
                 continue
-            # 设备证明材料：优先账号自带的（不同账号可能绑在不同机器上），
-            # 拿不到时由 get_token 回落到环境变量里那套通用密钥。
             priv = norm_pem(a.get('deviceKeyPem', ''))
             pub = norm_pem(a.get('devicePubPem', ''))
-            # realDeviceId 来自客户端真实登录态，优先于可手填/生成的历史 deviceId。
             did = str(a.get('realDeviceId') or a.get('deviceId') or '').strip()
             keys = None
             if priv and pub and did:
                 keys = {'deviceId': did, 'privateKeyPem': priv, 'publicKeyPem': pub,
                         'machineId': (a.get('machineId') or '').strip()}
-            accounts.append((idx, rt, did, label, keys, (a.get('accessToken') or '').strip()))
-        if accounts:
-            return accounts
+            records.append({
+                'idx': idx, 'rt': rt, 'did': did, 'label': label,
+                'keys': keys, 'at_env': (a.get('accessToken') or '').strip(), 'uid': uid,
+            })
+        if records:
+            return records
     only = os.environ.get('TRAE_ONLY', '').strip()
-    accounts = []
+    records = []
     for i in range(1, 10):
         name = 'TRAE_REFRESH_TOKEN' if i == 1 else 'TRAE_REFRESH_TOKEN_%d' % i
         rt = os.environ.get(name, '').strip()
         if not rt:
             continue
         did = os.environ.get('TRAE_DEVICE_ID' if i == 1 else 'TRAE_DEVICE_ID_%d' % i, '').strip()
+        uid = os.environ.get('TRAE_UID' if i == 1 else 'TRAE_UID_%d' % i, '').strip()
         label = '账号%d' % i
-        if only and only not in (str(i), label):
+        if only and only not in (str(i), uid, label):
             continue
-        accounts.append((i, rt, did, label, None, ''))
-    return accounts
+        records.append({'idx': i, 'rt': rt, 'did': did, 'label': label, 'keys': None, 'at_env': '', 'uid': uid})
+    return records
+
+
+def load_accounts():
+    """优先读 TRAE_ACCOUNTS（与签到脚本共用同一个变量），否则退回旧变量。"""
+    return [
+        (r['idx'], r['rt'], r['did'], r['label'], r['keys'], r['at_env'])
+        for r in _load_account_records()
+    ]
 
 
 def iter_accts():
@@ -784,7 +862,7 @@ def iter_accts():
 
 
 def main():
-    accts = list(iter_accts())
+    accts = _load_account_records()
     if not accts:
         print('❌ 未找到账号配置（TRAE_ACCOUNTS 或 TRAE_REFRESH_TOKEN）')
         sys.exit(1)
@@ -796,15 +874,22 @@ def main():
     cache = load_cache()
     ok, fail = [], []
     out = ['📊 Trae 积分监控', '🕒 ' + bj()]
-    for i, (idx, rt, did, label, keys, at_env) in enumerate(accts):
+    for i, rec in enumerate(accts):
+        idx = rec['idx']
+        rt = rec['rt']
+        did = rec['did']
+        label = rec['label']
+        keys = rec['keys']
+        at_env = rec['at_env']
+        uid = rec['uid']
         name = label if label else '账号%d' % idx
-        token, did, new_rt, err = get_token(idx, rt, did, cache, keys=keys, at_env=at_env)
+        token, did, new_rt, err = get_token(idx, rt, did, cache, keys=keys, at_env=at_env, uid=uid, label=label)
         if not token:
             print('❌ [%s] 凭证续期失败: %s' % (name, err))
             fail.append(name + ' 凭证续期失败'); out.append('❌ %s：凭证续期失败' % name); continue
         cs = credits_summary(token, did)
         if cs and cs.get('code') in AUTH_FAIL_CODES:
-            token, did, new_rt, err = get_token(idx, rt, did, cache, force_refresh=True, keys=keys, at_env=at_env)
+            token, did, new_rt, err = get_token(idx, rt, did, cache, force_refresh=True, keys=keys, at_env=at_env, uid=uid, label=label)
             cs = credits_summary(token, did) if token else None
         if not cs or cs.get('total') is None:
             print('❌ [%s] 查询失败' % name)

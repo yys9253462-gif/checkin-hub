@@ -13,6 +13,17 @@ import threading
 import urllib.parse
 from pathlib import Path
 
+from .platform_parsers import (
+    RACCOON_OFFICIAL_HOME_URL,
+    _build_platform_summary,
+    _extract_first_number,
+    _parse_doubaowork_log,
+    _parse_minimax_log,
+    _parse_qoder_log,
+    _parse_raccoon_log,
+    _parse_trae_log,
+    parse_platform_run_output,
+)
 from .storage import (
     CONTROL_CHAR_RE,
     TZ_SHANGHAI,
@@ -48,9 +59,6 @@ GENERIC_PLATFORM_IDS = (
 )
 
 ALL_PLATFORM_IDS = set(PLATFORM_ORDER)
-
-# 商汤小浣熊官方每日积分页面（仅用于合规提示人工点击，严禁绕过任何验证）
-RACCOON_OFFICIAL_HOME_URL = "https://xiaohuanxiong.com/work/home"
 
 # 8 大平台统一元数据注册表
 PLATFORM_REGISTRY = {
@@ -689,9 +697,11 @@ def _normalize_platform_entry(pid: str, item: dict) -> dict:
         if not acc_id:
             seed = jwt_sub or (f"{org}:{refresh[:32]}" if refresh else token[:32])
             acc_id = _mask_token_id("rc", seed)
-        label = remark or (_mask_identifier(jwt_sub) if jwt_sub else f"小浣熊 {acc_id[-6:]}")
+        default_label = _mask_identifier(jwt_sub) if jwt_sub else f"小浣熊 {acc_id[-6:]}"
+        label = remark or default_label
         return {
             "account_id": acc_id,
+            "default_label": default_label,
             "label": label,
             "remark": remark,
             "enabled": enabled,
@@ -716,9 +726,11 @@ def _normalize_platform_entry(pid: str, item: dict) -> dict:
         if not acc_id:
             acc_id = _mask_token_id(prefix, uid or refresh or access)
         region_tag = "国内号" if pid == "qoder_cn" else "国际号"
-        label = remark or (_mask_identifier(uid) if uid else f"Qoder {region_tag} {acc_id[-6:]}")
+        default_label = _mask_identifier(uid) if uid else f"Qoder {region_tag} {acc_id[-6:]}"
+        label = remark or default_label
         return {
             "account_id": acc_id,
+            "default_label": default_label,
             "label": label,
             "remark": remark,
             "enabled": enabled,
@@ -763,9 +775,11 @@ def _normalize_platform_entry(pid: str, item: dict) -> dict:
         if not acc_id:
             acc_id = _mask_token_id("mm", f"{site}:{real_uid or record_key or refresh or access}")
         site_cn = "国际" if site == "global" else "国内"
-        label = remark or (f"MiniMax({site_cn}) {acc_id[-6:]}")
+        default_label = f"MiniMax({site_cn}) {acc_id[-6:]}"
+        label = remark or default_label
         return {
             "account_id": acc_id,
+            "default_label": default_label,
             "label": label,
             "remark": remark,
             "enabled": enabled,
@@ -796,9 +810,11 @@ def _normalize_platform_entry(pid: str, item: dict) -> dict:
         acc_id = _clean_text(item.get("account_id") or "", 64)
         if not acc_id:
             acc_id = _mask_token_id("tr", uid or rt or at or icube)
-        label = remark or (_mask_identifier(uid) if uid else f"Trae {acc_id[-6:]}")
+        default_label = _mask_identifier(uid) if uid else f"Trae {acc_id[-6:]}"
+        label = remark or default_label
         return {
             "account_id": acc_id,
+            "default_label": default_label,
             "label": label,
             "remark": remark,
             "enabled": enabled,
@@ -835,9 +851,11 @@ def _normalize_platform_entry(pid: str, item: dict) -> dict:
         if not acc_id:
             seed = uid_hint or pairs.get("sessionid") or pairs.get("sessionid_ss") or cookie
             acc_id = _mask_token_id("db", seed)
-        label = remark or (f"豆包 {acc_id[-6:]}")
+        default_label = f"豆包 {acc_id[-6:]}"
+        label = remark or default_label
         return {
             "account_id": acc_id,
+            "default_label": default_label,
             "label": label,
             "remark": remark,
             "enabled": enabled,
@@ -1059,6 +1077,120 @@ def parse_platform_import_payload(
         "items": [valid_map[k] for k in order],
         "errors": errors,
         "duplicate_count": duplicate_count,
+    }
+
+
+def _derive_platform_default_label(pid: str, account_id: str, entry: dict) -> str:
+    """推导扩展平台账号不带备注时的原始默认展示名，用于清空备注时安全还原。"""
+    saved_default = _clean_text((entry or {}).get("default_label") or "", 64)
+    if saved_default:
+        return saved_default
+    creds = (entry or {}).get("credentials") if isinstance((entry or {}).get("credentials"), dict) else {}
+    aid = str(account_id or "").strip()
+    tail = aid[-6:] if len(aid) >= 6 else aid
+    if pid == "raccoon":
+        sub = str(creds.get("user_sub") or "").strip()
+        return _mask_identifier(sub) if sub else f"小浣熊 {tail}"
+    if pid in ("qoder_cn", "qoder_global"):
+        uid = str(creds.get("uid") or "").strip()
+        region_tag = "国内号" if pid == "qoder_cn" else "国际号"
+        return _mask_identifier(uid) if uid else f"Qoder {region_tag} {tail}"
+    if pid == "minimax":
+        site = str(creds.get("site") or (entry or {}).get("site") or "cn").strip().lower()
+        site_cn = "国际" if site == "global" else "国内"
+        return f"MiniMax({site_cn}) {tail}"
+    if pid == "trae":
+        uid = str(creds.get("uid") or "").strip()
+        return _mask_identifier(uid) if uid else f"Trae {tail}"
+    if pid == "doubaowork":
+        return f"豆包 {tail}"
+    return aid or "未命名"
+
+
+def inspect_platform_import_preview_meta(pid: str, normalized_item: dict) -> dict:
+    """提取扩展平台导入预演项的凭据类型与有效期摘要（绝不返回任何明文令牌或 Cookie）。"""
+    creds = (normalized_item or {}).get("credentials") if isinstance((normalized_item or {}).get("credentials"), dict) else {}
+    has_at = False
+    has_rt = False
+    at_exp = ""
+    rt_exp = ""
+    cred_type_label = "仅 AT"
+
+    if pid == "raccoon":
+        at_tok = str(creds.get("access_token") or "").strip()
+        rt_tok = str(creds.get("refresh_token") or "").strip()
+        has_at = bool(at_tok)
+        has_rt = bool(rt_tok)
+        at_exp = _jwt_exp_info(at_tok)["exp_str"] if at_tok else ""
+        rt_exp = _jwt_exp_info(rt_tok)["exp_str"] if rt_tok else ""
+        if has_at and has_rt:
+            cred_type_label = "AT + RT"
+        elif has_rt:
+            cred_type_label = "仅 RT"
+        else:
+            cred_type_label = "仅 AT"
+    elif pid in ("qoder_cn", "qoder_global"):
+        at_tok = str(creds.get("access_token") or "").strip()
+        rt_tok = str(creds.get("refresh_token") or "").strip()
+        has_at = bool(at_tok)
+        has_rt = bool(rt_tok)
+        at_exp = _jwt_exp_info(at_tok)["exp_str"] if at_tok else ""
+        rt_exp = _jwt_exp_info(rt_tok)["exp_str"] if rt_tok else ""
+        if has_at and has_rt:
+            cred_type_label = "AT + RT"
+        elif has_rt:
+            cred_type_label = "仅 RT"
+        else:
+            cred_type_label = "仅 AT"
+    elif pid == "minimax":
+        at_tok = str(creds.get("access_token") or "").strip()
+        rt_tok = str(creds.get("refresh_token") or "").strip()
+        has_at = bool(at_tok)
+        has_rt = bool(rt_tok)
+        exp_ms = int(creds.get("expires_at_ms") or 0)
+        if exp_ms > 0:
+            try:
+                at_exp = datetime.datetime.fromtimestamp(exp_ms / 1000.0, TZ_SHANGHAI).strftime("%Y-%m-%d %H:%M")
+            except (OSError, OverflowError, ValueError):
+                at_exp = ""
+        if not at_exp and at_tok:
+            at_exp = _jwt_exp_info(at_tok)["exp_str"]
+        rt_exp = _jwt_exp_info(rt_tok)["exp_str"] if rt_tok else ""
+        if has_at and has_rt:
+            cred_type_label = "OAuth 令牌"
+        elif has_rt:
+            cred_type_label = "仅 RT"
+        else:
+            cred_type_label = "仅 AT"
+    elif pid == "trae":
+        at_tok = str(creds.get("accessToken") or "").strip()
+        rt_tok = str(creds.get("refreshToken") or "").strip()
+        icube = str(creds.get("icubeAuth") or "").strip()
+        has_at = bool(at_tok or icube)
+        has_rt = bool(rt_tok)
+        at_exp = _jwt_exp_info(at_tok)["exp_str"] if at_tok else ""
+        rt_exp = _jwt_exp_info(rt_tok)["exp_str"] if rt_tok else ""
+        if at_tok and rt_tok:
+            cred_type_label = "AT + RT"
+        elif rt_tok and icube:
+            cred_type_label = "OAuth 令牌"
+        elif rt_tok:
+            cred_type_label = "仅 RT"
+        elif at_tok:
+            cred_type_label = "仅 AT"
+        else:
+            cred_type_label = "OAuth 令牌"
+    elif pid == "doubaowork":
+        has_at = bool(str(creds.get("cookie") or "").strip())
+        has_rt = False
+        cred_type_label = "Cookie 会话"
+
+    return {
+        "has_at": has_at,
+        "has_rt": has_rt,
+        "at_exp": at_exp,
+        "rt_exp": rt_exp,
+        "cred_type_label": cred_type_label,
     }
 
 
@@ -1726,10 +1858,26 @@ class PlatformVaultStore:
                 final_enabled = True
 
             remark = normalized_item.get("remark") or old.get("remark", "")
-            label = normalized_item.get("label") or old.get("label") or remark or aid
+            cand_default = str(normalized_item.get("default_label") or "").strip()
+            if not cand_default:
+                cand_default = str(old.get("default_label") or "").strip()
+            if not cand_default:
+                raw_in_label = str(normalized_item.get("label") or "").strip()
+                if raw_in_label and raw_in_label != remark:
+                    cand_default = raw_in_label
+                else:
+                    old_lbl = str(old.get("label") or "").strip()
+                    old_rm = str(old.get("remark") or "").strip()
+                    if old_lbl and old_lbl != old_rm:
+                        cand_default = old_lbl
+            default_label = cand_default or _derive_platform_default_label(
+                pid, aid, {"credentials": new_creds, "site": normalized_item.get("site") or old.get("site", "")}
+            )
+            label = remark or normalized_item.get("label") or old.get("label") or default_label
 
             entry = {
                 "account_id": aid,
+                "default_label": default_label,
                 "label": label,
                 "remark": remark,
                 "enabled": final_enabled,
@@ -1763,9 +1911,19 @@ class PlatformVaultStore:
                 ent["enabled"] = bool(enabled)
             if remark is not None:
                 clean_rm = _clean_text(remark, 48)
+                # 首次修改备注前补齐 default_label，确保清空备注后可精确还原默认展示名
+                if not ent.get("default_label"):
+                    orig_lbl = str(ent.get("label") or "").strip()
+                    old_rm = str(ent.get("remark") or "").strip()
+                    if orig_lbl and orig_lbl != old_rm:
+                        ent["default_label"] = orig_lbl
+                    else:
+                        ent["default_label"] = _derive_platform_default_label(pid, account_id, ent)
                 ent["remark"] = clean_rm
                 if clean_rm:
                     ent["label"] = clean_rm
+                else:
+                    ent["label"] = str(ent.get("default_label") or _derive_platform_default_label(pid, account_id, ent))
             ent["updated_at"] = now_str()
             vault[account_id] = ent
             self.save_vault(pid, vault)
@@ -1855,435 +2013,3 @@ class PlatformVaultStore:
             "total_credits": clean_points_number(tot_credits) if has_credits else 0,
             "manual_action_accounts": manual_cnt,
         }
-
-
-# ══════════════════ 6 大新平台严格日志解析（绝不假绿） ══════════════════
-
-def _extract_first_number(text: str, patterns: tuple):
-    for pat in patterns:
-        m = re.search(pat, text)
-        if m:
-            raw = m.group(1).replace(",", "").strip()
-            try:
-                return clean_points_number(float(raw))
-            except ValueError:
-                continue
-    return None
-
-
-def _build_platform_summary(pid: str, mode: str, selected_records: list, acc_results: dict, cancelled: bool, exit_code: int) -> dict:
-    ok_cnt = 0
-    fail_cnt = 0
-    pub_accounts = []
-    for aid, ent in selected_records:
-        display = str(ent.get("remark") or ent.get("label") or aid)
-        res = acc_results.get(aid) or {
-            "status": "error",
-            "message": "日志中未找到该账号执行回执，已按失败处理",
-        }
-        st = str(res.get("status") or "error")
-        if st in ("ok", "already", "pending"):
-            ok_cnt += 1
-        else:
-            fail_cnt += 1
-        pub_accounts.append({
-            "account_id": aid,
-            "masked_phone": display,
-            "status": "ok" if st in ("ok", "already", "pending") else ("auth_failed" if st == "auth_failed" else "error"),
-            "detail_status": st,
-            "message": str(res.get("message") or "")[:140],
-            "needs_manual_action": bool(res.get("needs_manual_action", False)),
-            "manual_action_url": str(res.get("manual_action_url") or ""),
-            "summary": {
-                "credits_num": res.get("credits_num"),
-                "credits_text": str(res.get("credits_text") or ""),
-                "checkin_streak": str(res.get("streak") or ""),
-                "expiry_text": str(res.get("expiry_text") or ""),
-            },
-        })
-
-    if cancelled:
-        overall = "cancelled"
-    elif len(selected_records) == 0:
-        overall = "failed"
-    elif fail_cnt == 0 and ok_cnt == len(selected_records) and exit_code in (0, None):
-        overall = "success"
-    elif ok_cnt > 0:
-        overall = "partial"
-    else:
-        overall = "failed"
-
-    return {
-        "overall_status": overall,
-        "ok_accounts": ok_cnt,
-        "fail_accounts": fail_cnt,
-        "total_accounts": len(selected_records),
-        "account_results": acc_results,
-        "summary_public": {
-            "edition": pid,
-            "mode": mode,
-            "status": overall,
-            "accounts": pub_accounts,
-        },
-    }
-
-
-def _parse_raccoon_log(log_text: str, selected_records: list) -> dict:
-    """解析商汤小浣熊日志：区分每日积分到账、旧额度可用、需人工滑块提示与登录失效。"""
-    results = {}
-    blocks = {}
-    cur_idx = None
-    for line in log_text.splitlines():
-        m_hdr = re.search(r"👤\s*\[(\d+)\]", line)
-        if m_hdr:
-            cur_idx = int(m_hdr.group(1))
-            blocks.setdefault(cur_idx, []).append(line)
-            continue
-        if line.strip().startswith("🐻 小浣熊签到报告"):
-            cur_idx = None
-            continue
-        if cur_idx is not None:
-            blocks.setdefault(cur_idx, []).append(line)
-
-    for idx, (aid, _ent) in enumerate(selected_records, 1):
-        lines = blocks.get(idx) or []
-        chunk = "\n".join(lines)
-        if not chunk.strip():
-            results[aid] = {"status": "error", "message": "未采集到小浣熊账号运行回执"}
-            continue
-        if any(kw in chunk for kw in ("登录状态失效", "refresh_token 已失效", "access_token 已过期", "没有 refresh_token", "200003")):
-            results[aid] = {"status": "auth_failed", "message": "登录态或刷新令牌已失效，请重新微信扫码或导入 auth.json"}
-            continue
-        if "❌ 异常" in chunk or "❌" in chunk:
-            err_line = next((l for l in lines if "❌" in l), lines[-1])
-            results[aid] = {"status": "error", "message": re.sub(r"^\[[\d:]+\]\s*", "", err_line).strip()[:120]}
-            continue
-
-        # 提取余额与到期日
-        credits_num = _extract_first_number(
-            chunk,
-            (
-                r"每日积分\s*\+([\d,.]+)",
-                r"今日额度可用\s*([\d,.]+)",
-                r"余额[^\d]*([\d,.]+)",
-            ),
-        )
-        m_exp = re.search(r"最早\s*(\d{4}-\d{2}-\d{2})\s*到期", chunk)
-        expiry_text = f"最早 {m_exp.group(1)} 到期" if m_exp else ""
-        m_streak = re.search(r"已打卡\s*(\d+)\s*天", chunk)
-        streak = m_streak.group(1) if m_streak else ""
-
-        if "✅" in chunk:
-            ok_line = next((l for l in lines if "✅" in l), "")
-            msg = re.sub(r"^\[[\d:]+\]\s*", "", ok_line).replace("✅", "").strip()
-            results[aid] = {
-                "status": "ok",
-                "message": msg[:150] or "今日每日积分与任务已完成",
-                "credits_num": credits_num,
-                "credits_text": f"{credits_num} 积分" if credits_num is not None else "",
-                "streak": streak,
-                "expiry_text": expiry_text,
-                "needs_manual_action": False,
-                "manual_action_url": "",
-            }
-        elif "上游今日每日积分尚未发放" in chunk or "上游今日每日积分尚未同步" in chunk:
-            info_line = next((l for l in lines if "ℹ️" in l), "")
-            msg = re.sub(r"^\[[\d:]+\]\s*", "", info_line).replace("ℹ️", "").strip()
-            results[aid] = {
-                "status": "pending",
-                "message": f"{msg[:110]}（2026-12-09 新规可能需人工前往官网完成滑块领取）",
-                "credits_num": credits_num,
-                "streak": streak,
-                "expiry_text": expiry_text,
-                "needs_manual_action": True,
-                "manual_action_url": RACCOON_OFFICIAL_HOME_URL,
-            }
-        else:
-            results[aid] = {"status": "error", "message": "未识别到明确的签到成功状态"}
-    return results
-
-
-def _parse_qoder_log(log_text: str, selected_records: list, mode: str) -> dict:
-    """解析 Qoder 双区日志：区分成功领取、今日已领、10:00 未开窗中性态、风控提示与凭据失效。"""
-    results = {}
-    blocks = {}
-    cur_idx = None
-    for line in log_text.splitlines():
-        m_hdr = re.search(r"👤\s*\[(\d+)\]", line)
-        if m_hdr:
-            cur_idx = int(m_hdr.group(1))
-            blocks.setdefault(cur_idx, []).append(line)
-            continue
-        if line.strip().startswith("🧭 Qoder 签到报告"):
-            cur_idx = None
-            continue
-        if cur_idx is not None:
-            blocks.setdefault(cur_idx, []).append(line)
-
-    for idx, (aid, _ent) in enumerate(selected_records, 1):
-        lines = blocks.get(idx) or []
-        chunk = "\n".join(lines)
-        if not chunk.strip():
-            # refresh 模式下可能只打印在报告行
-            m_rep = re.search(rf"账号{idx}\s+[^:]+:\s*(.+)", log_text)
-            if m_rep:
-                chunk = m_rep.group(1)
-                lines = [chunk]
-            else:
-                results[aid] = {"status": "error", "message": "未采集到 Qoder 账号运行回执"}
-                continue
-
-        if any(kw in chunk for kw in ("HTTP 401", "HTTP 403", "10019901001", "业务码 105", "重新登录", "鉴权失败", "token 续期失败")):
-            results[aid] = {"status": "auth_failed", "message": "Qoder 登录态或刷新令牌失效，请重新网页设备授权"}
-            continue
-        if "❌" in chunk:
-            err_line = next((l for l in lines if "❌" in l), lines[-1])
-            results[aid] = {"status": "error", "message": re.sub(r"^\[[\d:]+\]\s*", "", err_line).strip()[:140]}
-            continue
-
-        # 提取额度数字（例如：额度回读 +100（500 → 600））
-        credits_num = _extract_first_number(
-            chunk,
-            (
-                r"→\s*([\d,.]+)",
-                r"额度回读\s*\+([\d,.]+)",
-            ),
-        )
-        if mode == "refresh" and ("续期成功" in chunk or "token 已刷新" in chunk or "✅" in chunk):
-            results[aid] = {"status": "ok", "message": "Qoder 令牌续期成功并已同步回保险库"}
-            continue
-        if "签到成功" in chunk or "旧版签到成功" in chunk or "Pro 升级包领取成功" in chunk or "✅" in chunk:
-            ok_line = next((l for l in lines if "✅" in l), lines[-1])
-            results[aid] = {
-                "status": "ok",
-                "message": re.sub(r"^\[[\d:]+\]\s*", "", ok_line).replace("✅", "").strip()[:150],
-                "credits_num": credits_num,
-                "credits_text": f"{credits_num} 额度" if credits_num is not None else "",
-            }
-            continue
-        if "今日已领取" in chunk or "今日已签到" in chunk:
-            results[aid] = {
-                "status": "already",
-                "message": "今日每日额度已领取",
-                "credits_num": credits_num,
-            }
-            continue
-        if any(kw in chunk for kw in ("10:00（UTC+8）才刷新", "暂未给该账号下发每日积分活动", "签到已受理")):
-            info_line = next((l for l in lines if "ℹ️" in l), lines[-1])
-            results[aid] = {
-                "status": "pending",
-                "message": re.sub(r"^\[[\d:]+\]\s*", "", info_line).replace("ℹ️", "").strip()[:150],
-                "credits_num": credits_num,
-            }
-            continue
-        if "设备身份（UMID）" in chunk or "设备风控未通过" in chunk:
-            info_line = next((l for l in lines if "ℹ️" in l or "未领取" in l), lines[-1])
-            results[aid] = {
-                "status": "error",
-                "message": re.sub(r"^\[[\d:]+\]\s*", "", info_line).replace("ℹ️", "").strip()[:150],
-            }
-            continue
-        results[aid] = {"status": "error", "message": "未识别到 Qoder 明确领取回执"}
-    return results
-
-
-def _parse_minimax_log(log_text: str, selected_records: list) -> dict:
-    """解析 MiniMax 结构化单账号回执行 [MM_ACCOUNT:<aid>] {...}。"""
-    results = {}
-    parsed_by_id = {}
-    for line in log_text.splitlines():
-        m = re.search(r"\[MM_ACCOUNT:([^\]]+)\]\s*(\{.*\})$", line.strip())
-        if not m:
-            continue
-        aid = m.group(1).strip()
-        try:
-            parsed_by_id[aid] = json.loads(m.group(2))
-        except Exception:
-            continue
-
-    for aid, _ent in selected_records:
-        obj = parsed_by_id.get(aid)
-        if not isinstance(obj, dict):
-            results[aid] = {"status": "error", "message": "未采集到 MiniMax 账号结构化回执"}
-            continue
-        code = str(obj.get("result") or "ERROR").upper()
-        report = str(obj.get("report") or "").strip()[:150]
-        credits = obj.get("credits")
-        if credits is not None:
-            try:
-                credits = clean_points_number(float(credits))
-            except (TypeError, ValueError):
-                credits = None
-        day_no = obj.get("day_no")
-        streak = f"第 {day_no} 天" if day_no else ""
-        if code == "CLAIMED":
-            results[aid] = {"status": "ok", "message": report or "今日积分领取成功", "credits_num": credits, "streak": streak}
-        elif code == "ALREADY":
-            results[aid] = {"status": "already", "message": report or "今日已签到", "credits_num": credits, "streak": streak}
-        elif code in ("PENDING", "INACTIVE"):
-            results[aid] = {"status": "pending", "message": report or "查询完成", "credits_num": credits, "streak": streak}
-        elif code in ("NO_SESSION", "NO_AUTH"):
-            results[aid] = {"status": "auth_failed", "message": report or "登录态失效，请重新网页授权或导入 auth.json"}
-        else:
-            results[aid] = {"status": "error", "message": report or f"执行异常（{code}）"}
-    return results
-
-
-def _parse_trae_log(log_text: str, selected_records: list, mode: str) -> dict:
-    """解析 Trae 签到（trae_checkin.py）或积分监控（trae_credit_monitor.py）日志。"""
-    results = {}
-    name_to_aid = {}
-    for idx, (aid, ent) in enumerate(selected_records, 1):
-        display = str(ent.get("remark") or ent.get("label") or aid)
-        name_to_aid[display] = aid
-        name_to_aid[f"账号{idx}"] = aid
-        uid = str((ent.get("credentials") or {}).get("uid") or "").strip()
-        if uid:
-            name_to_aid[uid] = aid
-
-    if mode == "query":
-        for line in log_text.splitlines():
-            s = line.strip()
-            m_bal = re.match(r"^💰\s*(.+?)：已用\s*([\d,.]+)\s*·\s*剩余\s*([\d,.]+)", s)
-            if m_bal:
-                aid = name_to_aid.get(m_bal.group(1).strip())
-                if aid:
-                    rem = clean_points_number(float(m_bal.group(3).replace(",", "")))
-                    results[aid] = {
-                        "status": "ok",
-                        "message": f"已用 {m_bal.group(2)} · 剩余 {m_bal.group(3)}",
-                        "credits_num": rem,
-                        "credits_text": f"剩余 {rem} 积分",
-                    }
-                continue
-            m_pack = re.match(r"^📦\s*(.+?)：最早到期包\s*(.+?)\s*·\s*剩余\s*([\d,.]+)", s)
-            if m_pack:
-                aid = name_to_aid.get(m_pack.group(1).strip())
-                if aid and aid in results:
-                    results[aid]["expiry_text"] = f"最早 {m_pack.group(2)} 到期（剩 {m_pack.group(3)}）"
-                continue
-            m_err = re.match(r"^❌\s*\[(.+?)\]\s*(.+)$", s)
-            if m_err:
-                aid = name_to_aid.get(m_err.group(1).strip())
-                if aid:
-                    detail = m_err.group(2).strip()
-                    st = "auth_failed" if "续期失败" in detail or "鉴权" in detail else "error"
-                    results[aid] = {"status": st, "message": detail[:140]}
-        for aid, _ in selected_records:
-            results.setdefault(aid, {"status": "error", "message": "未采集到 Trae 积分查询回执"})
-        return results
-
-    # full 签到模式：读取逐账号终态行 `%s [%s] %s：%s`
-    for line in log_text.splitlines():
-        s = line.strip()
-        m_row = re.match(r"^(?:✅|☑️|⏳|🚫|🔑|❌)\s*\[([^\]]+)\]\s*(.+?)：(.*)$", s)
-        if not m_row:
-            continue
-        st_cn = m_row.group(1).strip()
-        who = m_row.group(2).strip()
-        detail = m_row.group(3).strip()
-        aid = name_to_aid.get(who)
-        if not aid:
-            continue
-        credits_num = _extract_first_number(detail, (r"余额\s*([\d,.]+)", r"积分\s*([\d,.]+)"))
-        if st_cn == "签到成功":
-            results[aid] = {"status": "ok", "message": detail[:150], "credits_num": credits_num}
-        elif st_cn == "已签到":
-            results[aid] = {"status": "already", "message": detail[:150], "credits_num": credits_num}
-        elif st_cn in ("待重试", "待确认"):
-            results[aid] = {"status": "rate_limited", "message": detail[:150], "credits_num": credits_num}
-        elif st_cn in ("鉴权失败", "token失效", "无token"):
-            results[aid] = {"status": "auth_failed", "message": detail[:150]}
-        else:
-            results[aid] = {"status": "error", "message": f"[{st_cn}] {detail}"[:150]}
-
-    # 若某些账号处于当日冷却跳过，未进入 results 列表，捕获冷却提示
-    for idx, (aid, ent) in enumerate(selected_records, 1):
-        if aid in results:
-            continue
-        display = str(ent.get("remark") or ent.get("label") or aid)
-        if re.search(rf"\[冷却\]\s*{re.escape(display)}", log_text):
-            results[aid] = {"status": "rate_limited", "message": "9074 限流冷却中，本轮跳过等待下次补签"}
-        else:
-            results[aid] = {"status": "error", "message": "未采集到 Trae 签到终态回执"}
-    return results
-
-
-def _parse_doubaowork_log(log_text: str, selected_records: list) -> dict:
-    """解析豆包工作纯接口日志。"""
-    results = {}
-    blocks = {}
-    cur_idx = None
-    for line in log_text.splitlines():
-        m_hdr = re.search(r"👤\s*账号(\d+)", line)
-        if m_hdr:
-            cur_idx = int(m_hdr.group(1))
-            blocks.setdefault(cur_idx, []).append(line)
-            continue
-        if line.strip().startswith("🫘 豆包工作每日奖励"):
-            cur_idx = None
-            continue
-        if cur_idx is not None:
-            blocks.setdefault(cur_idx, []).append(line)
-
-    for idx, (aid, _ent) in enumerate(selected_records, 1):
-        lines = blocks.get(idx) or []
-        chunk = "\n".join(lines)
-        if not chunk.strip():
-            results[aid] = {"status": "error", "message": "未采集到豆包工作账号运行回执"}
-            continue
-        if "⛔ 登录态失效" in chunk or re.search(r"^\s*auth\s*:", chunk, re.M):
-            err_line = next((l for l in lines if "⛔" in l or "auth:" in l), lines[-1])
-            results[aid] = {"status": "auth_failed", "message": err_line.strip()[:150]}
-            continue
-        if "⏳ 限流" in chunk:
-            err_line = next((l for l in lines if "⏳" in l), lines[-1])
-            results[aid] = {"status": "rate_limited", "message": err_line.strip()[:150]}
-            continue
-        if "❌" in chunk or re.search(r"^\s*error\s*:", chunk, re.M):
-            err_line = next((l for l in lines if "❌" in l or "error:" in l), lines[-1])
-            results[aid] = {"status": "error", "message": err_line.strip()[:150]}
-            continue
-
-        credits_num = _extract_first_number(chunk, (r"奖励额度:\s*([\d,.]+)",))
-        m_streak = re.search(r"连签:\s*(\d+)\s*天", chunk)
-        streak = m_streak.group(1) if m_streak else ""
-        m_st = re.search(r"^\s*(claimed|already|pending|inactive|ok|confirming)\s*:\s*(.+)$", chunk, re.M)
-        if m_st:
-            st_key = m_st.group(1).lower()
-            st_msg = m_st.group(2).strip()[:150]
-            mapped = "ok" if st_key in ("claimed", "ok") else ("already" if st_key == "already" else "pending")
-            results[aid] = {
-                "status": mapped,
-                "message": st_msg,
-                "credits_num": credits_num,
-                "streak": streak,
-            }
-            continue
-        results[aid] = {"status": "error", "message": "未识别到豆包工作明确签到回执"}
-    return results
-
-
-def parse_platform_run_output(
-    platform_id: str,
-    log_text: str,
-    selected_records: list,
-    mode: str,
-    exit_code: int,
-    cancelled: bool = False,
-) -> dict:
-    """统一入口：解析 6 大新平台运行日志，严格遵循绝不假绿原则。"""
-    pid = str(platform_id or "").strip().lower()
-    if pid == "raccoon":
-        acc_res = _parse_raccoon_log(log_text, selected_records)
-    elif pid in ("qoder_cn", "qoder_global"):
-        acc_res = _parse_qoder_log(log_text, selected_records, mode)
-    elif pid == "minimax":
-        acc_res = _parse_minimax_log(log_text, selected_records)
-    elif pid == "trae":
-        acc_res = _parse_trae_log(log_text, selected_records, mode)
-    elif pid == "doubaowork":
-        acc_res = _parse_doubaowork_log(log_text, selected_records)
-    else:
-        raise ValueError(f"不支持解析该平台日志：{platform_id}")
-    return _build_platform_summary(pid, mode, selected_records, acc_res, cancelled=cancelled, exit_code=exit_code)

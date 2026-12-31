@@ -7388,7 +7388,7 @@ def main():
         print("╚═══════════════════════════════════╝")
         updated = refresh_all()
         if updated:
-            print("✅ 共续期 %d 个账号: %s" % (len(updated), ", ".join(updated.keys())))
+            print("✅ 共续期 %d 个账号: %s" % (len(updated), ", ".join(mask_phone(k) for k in updated.keys())))
         else:
             print("⚠️ 无账号续期（检查 wb_refresh_tokens.json 是否存在）")
         print("📄 WORKBUDDY_ACCESS_TOKEN.txt 已同步更新")

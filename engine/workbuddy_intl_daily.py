@@ -62,7 +62,13 @@ from contextlib import contextmanager
 import requests
 import urllib3
 
-urllib3.disable_warnings()
+
+def _tls_verify():
+    """默认开启传输层证书校验；仅显式设置 WB_INSECURE_TLS=1 时放开并屏蔽告警。"""
+    if os.environ.get("WB_INSECURE_TLS", "").strip().lower() in ("1", "true", "yes", "on"):
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        return False
+    return True
 
 BASE = "https://www.workbuddy.ai"
 STATUS_PATH = "/billing/meter/checkin-activity-status"
@@ -201,7 +207,7 @@ def query_credit_total(token, uid):
             headers=api_headers(token, uid),
             json={},
             timeout=20,
-            verify=False,
+            verify=_tls_verify(),
         )
         payload = json_of(response)
         _check_growth_response(response, payload)
@@ -351,7 +357,7 @@ def report_activity(token, uid):
         session = requests.Session()
         session.trust_env = False
         response = session.post(BASE + REPORT_PATH, headers=api_headers(token, uid),
-                                json=[report_event(uid)], timeout=25, verify=False)
+                                json=[report_event(uid)], timeout=25, verify=_tls_verify())
         payload = json_of(response)
         if (response.status_code != 200 or not isinstance(payload, dict) or
                 "code" not in payload or payload.get("code") != 0):
@@ -366,7 +372,7 @@ def report_activity(token, uid):
     try:
         session = requests.Session()
         session.trust_env = False
-        streak = session.get(BASE + STREAK_PATH, headers=api_headers(token, uid), timeout=20, verify=False)
+        streak = session.get(BASE + STREAK_PATH, headers=api_headers(token, uid), timeout=20, verify=_tls_verify())
         streak_payload = json_of(streak)
         if (streak.status_code != 200 or not isinstance(streak_payload, dict) or
                 streak_payload.get("code") != 0):
@@ -413,7 +419,7 @@ def web_conversation_session(token, uid, prompt="Hi", session=None):
         }
         try:
             response = session.post(BASE + WEB_CONVERSATIONS_PATH, headers=headers,
-                                    json=body, timeout=40, verify=False)
+                                    json=body, timeout=40, verify=_tls_verify())
             payload = json_of(response)
             data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
             code = payload.get("code")
@@ -536,7 +542,7 @@ def create_web_task_conversation(token, uid, session=None):
         headers=headers,
         json=body,
         timeout=20,
-        verify=False,
+        verify=_tls_verify(),
     )
     payload = json_of(response)
     _check_growth_response(response, payload)
@@ -641,7 +647,7 @@ def web_task_conversation_session(token, uid, prompt, metadata=None):
             headers=headers,
             json=body,
             timeout=90,
-            verify=False,
+            verify=_tls_verify(),
             stream=True,
         )
         try:
@@ -792,7 +798,7 @@ def fetch_growth_tasks(token, uid):
                 BASE + path,
                 headers=headers,
                 timeout=25,
-                verify=False,
+                verify=_tls_verify(),
             )
             payload = json_of(response)
             _check_growth_response(response, payload)
@@ -835,7 +841,7 @@ def accept_growth_task(token, uid, task_code):
             headers=growth_headers(token, uid),
             json={"task_codes": [task_code]},
             timeout=20,
-            verify=False,
+            verify=_tls_verify(),
         )
         payload = json_of(response)
         _check_growth_response(response, payload)
@@ -886,7 +892,7 @@ def report_growth_events(token, uid, events):
         headers=task_report_headers(token, uid),
         json=body,
         timeout=25,
-        verify=False,
+        verify=_tls_verify(),
     )
     payload = json_of(response)
     _check_growth_response(response, payload)
@@ -905,7 +911,7 @@ def claim_growth_task(token, uid, task_code):
         headers=growth_headers(token, uid),
         json={},
         timeout=20,
-        verify=False,
+        verify=_tls_verify(),
     )
     payload = json_of(response)
     _check_growth_response(response, payload)
@@ -1038,7 +1044,7 @@ def fetch_task_expert(token, uid, expected_id=""):
             headers=growth_headers(token, uid),
             json={"page": page, "page_size": 50, "expert_type": "agent"},
             timeout=25,
-            verify=False,
+            verify=_tls_verify(),
         )
         payload = json_of(response)
         _check_growth_response(response, payload)
@@ -1088,7 +1094,7 @@ def fetch_task_skill(token, uid):
         headers=growth_headers(token, uid),
         json={"page": 1, "page_size": 8},
         timeout=25,
-        verify=False,
+        verify=_tls_verify(),
     )
     payload = json_of(response)
     _check_growth_response(response, payload)
@@ -1123,7 +1129,7 @@ def fetch_task_scene(token, uid):
         BASE + WEB_TASK_SCENES_PATH,
         headers={"Accept": "application/json", "User-Agent": WEB_UA},
         timeout=20,
-        verify=False,
+        verify=_tls_verify(),
     )
     payload = json_of(response)
     _check_growth_response(response, payload)
@@ -1152,7 +1158,7 @@ def install_task_skill(token, uid, skill):
             BASE + "/console/as/user/plugins/installed",
             headers=growth_headers(token, uid),
             timeout=20,
-            verify=False,
+            verify=_tls_verify(),
         )
         check_payload = json_of(check)
         _check_growth_response(check, check_payload)
@@ -1177,7 +1183,7 @@ def install_task_skill(token, uid, skill):
         BASE + "/console/as/marketplace/sources",
         headers=growth_headers(token, uid),
         timeout=20,
-        verify=False,
+        verify=_tls_verify(),
     )
     payload = json_of(response)
     _check_growth_response(response, payload)
@@ -1201,7 +1207,7 @@ def install_task_skill(token, uid, skill):
             "version": "latest",
         },
         timeout=30,
-        verify=False,
+        verify=_tls_verify(),
     )
     payload = json_of(response)
     _check_growth_response(response, payload)
@@ -1500,7 +1506,7 @@ def post_json(path, token, uid, body=None, timeout=25, retries=3):
             session = requests.Session()
             session.trust_env = False
             response = session.post(url, headers=api_headers(token, uid), json=body if body is not None else {},
-                                    timeout=timeout, verify=False)
+                                    timeout=timeout, verify=_tls_verify())
             if 500 <= response.status_code < 600 and attempt < retries:
                 last = RuntimeError("http %s" % response.status_code)
                 time.sleep(1.0 * attempt)
@@ -1675,7 +1681,7 @@ def keepalive(token, uid):
             session = requests.Session()
             session.trust_env = False
             response = session.post(BASE + CHAT_PATH, headers=chat_headers(token, uid),
-                                    json=body, timeout=60, verify=False, stream=True)
+                                    json=body, timeout=60, verify=_tls_verify(), stream=True)
             status = response.status_code
             payload = {}
             detail = ""
@@ -1902,7 +1908,7 @@ def refresh_token(at, rt):
     try:
         session = requests.Session()
         session.trust_env = False
-        response = session.post(BASE + REFRESH_PATH, json={}, timeout=20, verify=False,
+        response = session.post(BASE + REFRESH_PATH, json={}, timeout=20, verify=_tls_verify(),
                                 headers={"X-Refresh-Token": rt,
                                          "X-Auth-Refresh-Source": "plugin",
                                          "Content-Type": "application/json"})

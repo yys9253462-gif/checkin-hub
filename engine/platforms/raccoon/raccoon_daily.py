@@ -45,9 +45,15 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import requests
-
 import urllib3
-urllib3.disable_warnings()
+
+
+def _tls_verify():
+    """默认开启传输层证书校验；仅显式设置 WB_INSECURE_TLS=1 时放开。"""
+    if os.environ.get("WB_INSECURE_TLS", "").strip().lower() in ("1", "true", "yes", "on"):
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        return False
+    return True
 
 try:
     sys.stdout.reconfigure(errors="replace")
@@ -166,7 +172,7 @@ def request(method, url, headers=None, body=None, timeout=20, retries=3):
             session.trust_env = False
             return session.request(method, url, headers=headers or {},
                                    json=body if body is not None else None,
-                                   timeout=timeout, verify=False)
+                                   timeout=timeout, verify=_tls_verify())
         except Exception as error:
             last = error
             if attempt + 1 < retries:
@@ -632,7 +638,7 @@ def do_checkin(account):
 def post_json(url, payload, timeout=20):
     session = requests.Session()
     session.trust_env = False
-    return session.post(url, json=payload, timeout=timeout, verify=False)
+    return session.post(url, json=payload, timeout=timeout, verify=_tls_verify())
 
 
 def _env(name):
@@ -711,7 +717,7 @@ def notify_ql(title, content):
         session = requests.Session()
         session.trust_env = False
         answer = session.post(endpoint + "/api/system/notify?token=" + token,
-                              json={"title": title, "content": content}, timeout=15, verify=False)
+                              json={"title": title, "content": content}, timeout=15, verify=_tls_verify())
         return str(json_of(answer).get("code")) in ("0", "200")
     except Exception:
         return False
@@ -739,9 +745,11 @@ def parse_accounts(raw):
         else:
             note, token, refresh = "账号%d" % index, parts[0], ""
         token = strip_bearer(token)
-        if token:
+        clean_refresh = strip_bearer(refresh)
+        if token or clean_refresh:
             account = {"note": note or ("账号%d" % index), "token": token,
-                       "refresh": strip_bearer(refresh),
+                       "refresh": clean_refresh,
+                       "_seed_refresh": clean_refresh,
                        "office_identity": office_identity}
             account["_key"] = account_store_key(account, index)
             accounts.append(account)
@@ -808,8 +816,12 @@ def save_token_store(state):
         if folder and not os.path.isdir(folder):
             os.makedirs(folder)
         temp = path + ".tmp"
-        with open(temp, "w", encoding="utf-8") as handle:
+        with open(temp, "w", encoding="utf-8", newline="\n") as handle:
             json.dump(state, handle, ensure_ascii=False, indent=2, sort_keys=True)
+        try:
+            os.chmod(temp, 0o600)
+        except OSError:
+            pass
         os.replace(temp, path)
         return True
     except Exception as error:
@@ -840,13 +852,22 @@ def account_store_key(account, index):
 
 
 def refresh_candidates(account):
-    """可尝试的 refresh_token：本地缓存（最新一份）在前，环境变量里的在后。"""
-    out = []
+    """生成续期候选刷新令牌：同源静态种子轮换链优先缓存，新传入不同刷新令牌时优先新值并保留旧缓存回退兼容。"""
     entry = load_token_store()["accounts"].get(account.get("_key") or "")
-    if isinstance(entry, dict) and entry.get("refresh"):
-        out.append(str(entry["refresh"]).strip())
-    if account.get("refresh"):
-        out.append(str(account["refresh"]).strip())
+    cached_rt = str(entry.get("refresh") or "").strip() if isinstance(entry, dict) else ""
+    cached_seed = str(entry.get("seed_refresh") or "").strip() if isinstance(entry, dict) else ""
+    input_rt = str(account.get("refresh") or "").strip()
+
+    if input_rt and cached_rt and input_rt != cached_rt:
+        # 仅当旧缓存明确由当前入参种子轮换而来时，才优先使用缓存中的最新滚动令牌；
+        # 否则视为新传入了不同的刷新令牌，优先尝试新值并将旧缓存置于后位作回退兼容。
+        if cached_seed and cached_seed == input_rt:
+            out = [cached_rt, input_rt]
+        else:
+            out = [input_rt, cached_rt]
+    else:
+        out = [cached_rt, input_rt]
+
     seen = set()
     result = []
     for item in out:
@@ -880,12 +901,14 @@ def refresh_account(account):
         if not access:
             raise RuntimeError("续期响应缺少 access_token")
         new_refresh = first_text(data.get("refresh_token")) or refresh
+        seed_refresh = str(account.get("_seed_refresh") or refresh).strip()
         account["token"] = access
         account["refresh"] = new_refresh
         state = load_token_store()
         state["accounts"][account.get("_key") or account_state_key(access)] = {
             "access": access,
             "refresh": new_refresh,
+            "seed_refresh": seed_refresh,
             "updated": int(time.time() * 1000),
         }
         save_token_store(state)
@@ -895,8 +918,14 @@ def refresh_account(account):
 
 
 def ensure_token_fresh(account):
-    """临期（5 分钟内）主动续期；已过期且无 RT 时直接报失效。"""
-    exp = jwt_exp(account.get("token") or "")
+    """临期（5 分钟内）或缺失访问令牌时主动续期；已过期且无 RT 时直接报失效。"""
+    tok = account.get("token") or ""
+    if not tok:
+        if account.get("refresh") or load_token_store()["accounts"].get(account.get("_key") or ""):
+            refresh_account(account)
+            return
+        raise AuthExpired("缺少 access_token 且没有 refresh_token，请用 raccoon_login.py 重新登录")
+    exp = jwt_exp(tok)
     if not exp:
         return
     if exp - time.time() > REFRESH_LEAD_SECONDS:
@@ -935,8 +964,12 @@ def save_onboarding_state(state):
         if folder and not os.path.isdir(folder):
             os.makedirs(folder)
         temp = path + ".tmp"
-        with open(temp, "w", encoding="utf-8") as handle:
+        with open(temp, "w", encoding="utf-8", newline="\n") as handle:
             json.dump(state, handle, ensure_ascii=False, indent=2, sort_keys=True)
+        try:
+            os.chmod(temp, 0o600)
+        except OSError:
+            pass
         os.replace(temp, path)
         return True
     except Exception as error:

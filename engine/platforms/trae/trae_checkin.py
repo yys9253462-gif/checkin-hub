@@ -393,6 +393,12 @@ def load_cache():
         return {}
 
 
+def _rt_fp(rt):
+    """计算 refreshToken 的短摘要，用于识别是否属于静态种子轮换链，不落明文旧凭据。"""
+    text = str(rt or '').strip()
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()[:16] if text else ''
+
+
 def save_cache(cache):
     try:
         path = _cache_path()
@@ -400,8 +406,12 @@ def save_cache(cache):
         if d and not os.path.isdir(d):
             os.makedirs(d, exist_ok=True)
         tmp = path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as fh:
+        with open(tmp, 'w', encoding='utf-8', newline='\n') as fh:
             json.dump(cache, fh, ensure_ascii=False, indent=2)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
         os.replace(tmp, path)
     except Exception as e:
         print('⚠️  [缓存] 写入失败:', e)
@@ -412,10 +422,12 @@ def put_cache(cache, acc):
     key = _acct_key(acc)
     if not (key and acc.get('accessToken')):
         return
+    seed_fp = str(acc.get('_seedRefreshFp') or _rt_fp(acc.get('refreshToken') or ''))
     cache[key] = {'accessToken': acc['accessToken'],
                   'refreshToken': acc.get('refreshToken', ''),
                   'expiresAt': _jwt_exp(acc['accessToken']),
-                  'updatedAt': int(time.time())}
+                  'updatedAt': int(time.time()),
+                  'seedRefreshFp': seed_fp}
     save_cache(cache)
 
 
@@ -424,6 +436,8 @@ def apply_cache(accounts, cache=None):
 
     缓存里可能残留历史键（如 账号1 / 1 / uid 三种写法），所以按 accessToken 里的
     uid 归位，同 uid 取有效期最大的那条 —— 否则旧键里的过期 token 会把新 token 覆盖掉。
+    当入参账号 accessToken 为空但携带了与缓存不同的新 refreshToken 时，
+    除非缓存明确记录该入参属于历史静态种子，否则禁止用旧缓存覆写刚导入的新 refreshToken。
     """
     cache = load_cache() if cache is None else cache
     if not cache:
@@ -448,12 +462,21 @@ def apply_cache(accounts, cache=None):
                 rec = by_uid[key][1]
                 break
         if rec and rec.get('accessToken'):
+            in_at = (a.get('accessToken') or '').strip()
+            in_rt = (a.get('refreshToken') or '').strip()
+            cached_rt = (rec.get('refreshToken') or '').strip()
+            seed_fp = str(rec.get('seedRefreshFp') or '').strip()
+            # 重导仅 refreshToken 保护：入参无 accessToken 但换入了不同的新 refreshToken，
+            # 禁止用旧缓存把刚导入的新 refreshToken 顶回去。
+            if (not in_at) and in_rt and cached_rt and in_rt != cached_rt:
+                if not (seed_fp and seed_fp == _rt_fp(in_rt)):
+                    continue
             # 只有缓存里的 token 比环境变量里的更新（有效期更大）才覆盖，
             # 否则环境变量里刚换上的新 token 会被旧缓存顶回去。
-            if int(rec.get('expiresAt') or 0) >= _jwt_exp(a.get('accessToken') or ''):
+            if int(rec.get('expiresAt') or 0) >= _jwt_exp(in_at):
                 a['accessToken'] = rec['accessToken']
-                if rec.get('refreshToken'):
-                    a['refreshToken'] = rec['refreshToken']
+                if cached_rt:
+                    a['refreshToken'] = cached_rt
                 hit += 1
     if hit:
         print('🔁 [缓存] 已用上次续期的 token 覆盖 %d 个账号' % hit)
@@ -1056,14 +1079,16 @@ def normalize(d, src, name='', real=''):
     设备相关字段（deviceId / deviceKeyPem / devicePubPem / machineId）会原样带出来 ——
     不同账号可能绑在不同机器上，续期时必须用**签发它的那台机器的设备密钥**。
     """
+    rt_val = pick(d, 'refreshToken', 'refresh_token')
     return {'accessToken': pick(d, 'accessToken', 'token', 'access_token'),
-            'refreshToken': pick(d, 'refreshToken', 'refresh_token'),
+            'refreshToken': rt_val,
             'deviceId': pick(d, 'deviceId', 'device_id'),
             'deviceKeyPem': pick(d, 'deviceKeyPem', 'device_key_pem'),
             'devicePubPem': pick(d, 'devicePubPem', 'device_pub_pem'),
             'machineId': pick(d, 'machineId', 'machine_id'),
             'uid': str(pick(d, 'uid', 'userId', 'user_id')),
-            '_src': src, '_name': name, '_realDid': real}
+            '_src': src, '_name': name, '_realDid': real,
+            '_seedRefreshFp': _rt_fp(rt_val)}
 
 
 def build_account(raw, name):

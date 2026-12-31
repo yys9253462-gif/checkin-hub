@@ -2,6 +2,7 @@
 """WorkBuddy 自动签到管理面板 HTTP 服务端与命令行入口。"""
 
 import argparse
+import ipaddress
 import json
 import mimetypes
 import os
@@ -56,6 +57,7 @@ from .platforms import (
     _normalize_platform_entry,
     export_platform_credentials,
     get_platform_export_formats,
+    inspect_platform_import_preview_meta,
     is_generic_platform,
     parse_platform_import_payload,
 )
@@ -79,6 +81,49 @@ from .storage import (
 MAX_BODY_BYTES = 1024 * 1024 * 2  # 单次请求体上限 2 MB（兼容大批量账号凭据导入）
 REQUEST_SOCKET_TIMEOUT = 30.0  # 防止慢速连接长期占用工作线程
 DEFAULT_TRUSTED_PROXIES = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+
+# 静态目录安全放行白名单扩展名及显式内容类型映射（兼容前端模块化拆分的脚本与样式，防系统注册表误判）
+STATIC_ALLOWED_EXTENSIONS = frozenset({
+    ".js",
+    ".css",
+    ".html",
+    ".htm",
+    ".svg",
+    ".png",
+    ".ico",
+    ".webp",
+    ".jpg",
+    ".jpeg",
+    ".woff2",
+})
+STATIC_MIME_OVERRIDES = {
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".woff2": "font/woff2",
+}
+
+
+def _normalize_ip_candidate(raw: str) -> str:
+    """校验并规范化转发头中的单个网络地址候选值，拒绝非法或伪造字符串。"""
+    text = str(raw or "").strip()
+    if not text or len(text) > 64:
+        return ""
+    if text.startswith("[") and "]" in text:
+        text = text[1:text.index("]")]
+    elif text.count(":") == 1 and "." in text:
+        text = text.split(":", 1)[0]
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return ""
 
 # 严格本地零外链内容安全策略（兼容内联样式与本地静态资源）
 STATIC_CSP_POLICY = (
@@ -322,14 +367,25 @@ def make_handler(app: PanelApp):
             return self._peer_ip() in app.trusted_proxies
 
         def _client_ip(self) -> str:
-            """仅当对端属于可信反代时采信转发头，阻断客户端伪造来源绕过防爆破。"""
+            """仅当对端属于可信反代时采信转发头：优先 X-Real-IP，回落 X-Forwarded-For 时从右向左防客户端伪造。"""
             peer = self._peer_ip()
             if self._is_trusted_proxy():
-                real = self.headers.get("X-Real-IP", "").strip()
-                fwd = self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-                candidate = real or fwd
-                if candidate:
-                    return candidate[:64]
+                real = _normalize_ip_candidate(self.headers.get("X-Real-IP", ""))
+                if real:
+                    return real[:64]
+                fwd_raw = self.headers.get("X-Forwarded-For", "")
+                if fwd_raw:
+                    hops = []
+                    for seg in fwd_raw.split(","):
+                        ip_norm = _normalize_ip_candidate(seg)
+                        if ip_norm:
+                            hops.append(ip_norm)
+                    # 从最右侧（可信反代追加侧）向左寻找第一个非可信代理的真实客户端地址
+                    for hop in reversed(hops):
+                        if hop not in app.trusted_proxies:
+                            return hop[:64]
+                    if hops:
+                        return hops[-1][:64]
             return peer[:64]
 
         def _is_https(self) -> bool:
@@ -449,21 +505,38 @@ def make_handler(app: PanelApp):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "非法文件路径"})
                 return
             file_path = (app.static_dir / clean).resolve()
-            if not file_path.is_relative_to(app.static_dir) or not file_path.is_file():
-                # 前端单页兜底返回首页
+            if not file_path.is_relative_to(app.static_dir):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "非法文件路径"})
+                return
+            req_suffix = Path(clean).suffix.lower()
+            if req_suffix:
+                # 带扩展名的显式静态文件请求必须命中安全白名单且真实存在，绝不把缺失脚本兜底为首页
+                if req_suffix not in STATIC_ALLOWED_EXTENSIONS or not file_path.is_file():
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "静态资源不存在"})
+                    return
+            elif not file_path.is_file():
+                # 无扩展名的单页应用路由兜底返回首页
                 file_path = (app.static_dir / "index.html").resolve()
                 if not file_path.is_relative_to(app.static_dir) or not file_path.is_file():
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "页面资源缺失"})
                     return
-            mime, _ = mimetypes.guess_type(str(file_path))
-            ctype = mime or "application/octet-stream"
-            if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
-                ctype = f"{ctype}; charset=utf-8"
-            is_html = file_path.suffix.lower() in (".html", ".htm")
+            ext = file_path.suffix.lower()
+            if ext not in STATIC_ALLOWED_EXTENSIONS:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "静态资源不存在"})
+                return
+            ctype = STATIC_MIME_OVERRIDES.get(ext)
+            if not ctype:
+                mime, _ = mimetypes.guess_type(str(file_path))
+                ctype = mime or "application/octet-stream"
+                if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+                    ctype = f"{ctype}; charset=utf-8"
+            is_html = ext in (".html", ".htm")
+            extra_hdrs = [("Cache-Control", "no-cache")] if (not is_html and ext in (".js", ".css")) else None
             self._send_bytes(
                 HTTPStatus.OK,
                 file_path.read_bytes(),
                 ctype,
+                extra_headers=extra_hdrs,
                 no_store=(file_path.name == "index.html"),
                 with_csp=is_html,
             )
@@ -797,7 +870,7 @@ def make_handler(app: PanelApp):
             if path.startswith("/api/runs/"):
                 tail = path[len("/api/runs/"):].strip("/")
                 parts = tail.split("/")
-                if not parts[0].isdigit():
+                if not (parts[0].isascii() and parts[0].isdigit()):
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "任务编号无效"})
                     return
                 run_id = int(parts[0])
@@ -905,19 +978,18 @@ def make_handler(app: PanelApp):
             if path == "/api/auth/password":
                 old_pwd = str(body.get("old_password") or "")
                 new_pwd = str(body.get("new_password") or "")
-                auth_cfg = app.store.load_config().get("auth") or {}
-                if not verify_password(old_pwd, auth_cfg.get("password_salt", ""), auth_cfg.get("password_hash", "")):
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "原密码不正确"})
-                    return
-                try:
-                    app.auth.set_password(new_pwd, clear_sessions=True)
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": str(exc)})
+                ok_chg, msg_chg, chg_code = app.auth.change_password(
+                    old_password=old_pwd,
+                    new_password=new_pwd,
+                    client_ip=self._client_ip(),
+                )
+                if not ok_chg:
+                    self._send_json(chg_code, {"ok": False, "message": msg_chg})
                     return
                 clear_hdr = app.auth.build_clear_cookie_header(is_https=self._is_https())
                 self._send_json(
                     HTTPStatus.OK,
-                    {"ok": True, "message": "密码修改成功，请使用新密码重新登录"},
+                    {"ok": True, "message": msg_chg},
                     extra_headers=[("Set-Cookie", clear_hdr)],
                 )
                 return
@@ -1185,6 +1257,8 @@ def make_handler(app: PanelApp):
                             "update_count": update_cnt,
                             "skip_count": skip_cnt,
                             "duplicate_count": duplicate_count,
+                            "partial": bool(errors),
+                            "error_count": len(errors),
                             "preview": preview,
                             "errors": errors,
                         },
@@ -1248,6 +1322,8 @@ def make_handler(app: PanelApp):
                         "updated_count": updated_count,
                         "skipped_count": skipped_count,
                         "duplicate_count": duplicate_count,
+                        "partial": bool(errors),
+                        "error_count": len(errors),
                         "errors": errors,
                     },
                 )
@@ -1467,6 +1543,8 @@ def make_handler(app: PanelApp):
                             "update_count": update_cnt,
                             "skip_count": skip_cnt,
                             "duplicate_count": duplicate_count,
+                            "partial": bool(errors),
+                            "error_count": len(errors),
                             "preview": preview_rows,
                             "errors": errors,
                         },
@@ -1522,6 +1600,8 @@ def make_handler(app: PanelApp):
                         "updated_count": updated_count,
                         "skipped_count": skipped_count,
                         "duplicate_count": duplicate_count,
+                        "partial": bool(errors),
+                        "error_count": len(errors),
                         "errors": errors,
                     },
                 )
@@ -1760,12 +1840,18 @@ def make_handler(app: PanelApp):
                                 else:
                                     act = "create"
                                     c_cnt += 1
+                                cred_meta = inspect_platform_import_preview_meta(pid, it)
                                 preview.append({
                                     "account_id": it["account_id"],
                                     "masked_phone": it["label"],
                                     "remark": it["remark"],
                                     "action": act,
                                     "enabled": it.get("enabled"),
+                                    "has_at": cred_meta["has_at"],
+                                    "has_rt": cred_meta["has_rt"],
+                                    "at_exp": cred_meta["at_exp"],
+                                    "rt_exp": cred_meta["rt_exp"],
+                                    "cred_type_label": cred_meta["cred_type_label"],
                                 })
                             self._send_json(
                                 HTTPStatus.OK,
@@ -1778,6 +1864,8 @@ def make_handler(app: PanelApp):
                                     "update_count": u_cnt,
                                     "skip_count": s_cnt,
                                     "duplicate_count": parsed_res["duplicate_count"],
+                                    "partial": bool(errors),
+                                    "error_count": len(errors),
                                     "preview": preview,
                                     "errors": errors,
                                 },
@@ -1799,6 +1887,19 @@ def make_handler(app: PanelApp):
                                     c_cnt += 1
                             except ValueError as exc:
                                 errors.append(str(exc))
+                        if not saved and s_cnt == 0:
+                            self._send_json(
+                                HTTPStatus.BAD_REQUEST,
+                                {
+                                    "ok": False,
+                                    "detected_format": parsed_res["detected_format"],
+                                    "message": "；".join(errors[:3]) if errors else "未成功导入任何账号",
+                                    "partial": False,
+                                    "error_count": len(errors),
+                                    "errors": errors,
+                                },
+                            )
+                            return
                         parts = [f"识别为「{parsed_res['detected_format']}」"]
                         if c_cnt:
                             parts.append(f"新增 {c_cnt} 个")
@@ -1806,6 +1907,10 @@ def make_handler(app: PanelApp):
                             parts.append(f"更新 {u_cnt} 个")
                         if s_cnt:
                             parts.append(f"跳过 {s_cnt} 个")
+                        if parsed_res["duplicate_count"]:
+                            parts.append(f"批内去重 {parsed_res['duplicate_count']} 条")
+                        if errors:
+                            parts.append(f"另有 {len(errors)} 条被拦截")
                         self._send_json(
                             HTTPStatus.OK,
                             {
@@ -1816,6 +1921,9 @@ def make_handler(app: PanelApp):
                                 "created_count": c_cnt,
                                 "updated_count": u_cnt,
                                 "skipped_count": s_cnt,
+                                "duplicate_count": parsed_res["duplicate_count"],
+                                "partial": bool(errors),
+                                "error_count": len(errors),
                                 "errors": errors,
                             },
                         )
@@ -2296,7 +2404,7 @@ def make_handler(app: PanelApp):
                 return
             if path.startswith("/api/runs/"):
                 tail = path[len("/api/runs/"):].strip("/")
-                if not tail or "/" in tail or not tail.isdigit():
+                if not tail or "/" in tail or not (tail.isascii() and tail.isdigit()):
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "任务编号无效"})
                     return
                 run_id = int(tail)
