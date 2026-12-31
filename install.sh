@@ -157,6 +157,11 @@ cleanup_temp_stage() {
     esac
   fi
   TEMP_STAGE_DIR=""
+  if [ -n "${WB_BOOTSTRAP_TMP:-}" ] && [ -f "$WB_BOOTSTRAP_TMP" ]; then
+    case "$WB_BOOTSTRAP_TMP" in
+      /tmp/wbcheckin-bootstrap-*.sh) rm -f "$WB_BOOTSTRAP_TMP" 2>/dev/null || true ;;
+    esac
+  fi
 }
 
 on_signal() {
@@ -1505,9 +1510,9 @@ execute_install_pipeline() {
   fi
 
   printf '\n  %s进面板后只要做 3 件事：%s\n' "$C_BOLD" "$C_RESET"
-  printf '    1) 点左侧「账号与凭据」→「短信验证码登录添加」，输入国内手机号收验证码即可接入；\n'
-  printf '    2) 回「总览仪表盘」点「立即全流程签到」，确认积分与连签正常更新；\n'
-  printf '    3) （强烈建议）进「推送与系统」配一个常用通知通道，默认“仅失败时推送”，平时零打扰。\n'
+  printf '    1) 点左侧「账号与凭据」，选择任意平台通过网页一键授权、微信扫码或导入凭据接入账号；\n'
+  printf '    2) 回「总览仪表盘」点快捷签到指令，确认积分、到期提醒与连签正常更新；\n'
+  printf '    3) （推荐）进「推送与系统」配置通知通道，后续版本可直接点击左下角卡片在网页一键升级。\n'
 
   if [ -z "$DOMAIN" ]; then
     local ssh_ip="${pub_ip:-<你的服务器IP>}"
@@ -2731,8 +2736,8 @@ run_interactive_menu() {
     fi
 
     printf '\n%s╔══════════════════════════════════════════════════════════╗%s\n' "$C_CYAN" "$C_RESET" >&2
-    printf '%s║    WorkBuddy 自动签到管理面板 · 新手一键搭建管理菜单     ║%s\n' "$C_BOLD" "$C_RESET" >&2
-    printf '%s║    国内版零容器直装 · 网页短信登录 · 北京时间自动签到    ║%s\n' "$C_DIM" "$C_RESET" >&2
+    printf '%s║       Checkin Hub 多平台自动签到总控台 · 一键菜单        ║%s\n' "$C_BOLD" "$C_RESET" >&2
+    printf '%s║     零容器直装 · 8 大平台隔离 · 北京时间自动调度         ║%s\n' "$C_DIM" "$C_RESET" >&2
     printf '%s╚══════════════════════════════════════════════════════════╝%s\n' "$C_CYAN" "$C_RESET" >&2
 
     if [ "$is_installed" = "0" ]; then
@@ -2911,9 +2916,56 @@ parse_args() {
   done
 }
 
+auto_elevate_if_needed() {
+  # 仅在普通用户执行需管理员权限的操作且具备 sudo 与控制终端时自动无缝提权，杜绝新手忘了加 sudo 卡住
+  [ "$(id -u)" -eq 0 ] && return 0
+  [ "${WB_ELEVATED_ONCE:-0}" = "1" ] && return 0
+  [ "$DRY_RUN" = "1" ] && return 0
+  [ "$DO_STATUS" = "1" ] && return 0
+  [ "$DO_DIAGNOSE" = "1" ] && return 0
+  command -v sudo >/dev/null 2>&1 || return 0
+  has_tty || return 0
+
+  # 1) 本地真实脚本文件（如 wbcheckin 或落地 install.sh）：直接无缝 sudo 重入
+  if [ -n "$SELF_PATH" ] && [ -f "$SELF_PATH" ] && [ -r "$SELF_PATH" ]; then
+    info "检测到当前为普通用户，正在自动请求管理员权限（sudo）..."
+    exec sudo env WB_ELEVATED_ONCE=1 bash "$SELF_PATH" "$@" </dev/tty
+  fi
+
+  # 2) 一条命令在线启动（bash <(curl ...) 或 curl ... | bash）：安全落盘校验后自动 sudo 接管终端
+  local boot_tmp="" u="" got=0
+  boot_tmp="$(mktemp /tmp/wbcheckin-bootstrap-XXXXXX.sh)"
+  chmod 700 "$boot_tmp"
+  local -a urls=(
+    "https://raw.githubusercontent.com/${APP_REPO}/${APP_REF}/install.sh"
+    "https://cdn.jsdelivr.net/gh/${APP_REPO}@${APP_REF}/install.sh"
+    "https://gh-proxy.org/https://raw.githubusercontent.com/${APP_REPO}/${APP_REF}/install.sh"
+  )
+  info "检测到当前为普通用户，正在准备自动提权（sudo）以打开交互式安装菜单..."
+  for u in "${urls[@]}"; do
+    if command -v curl >/dev/null 2>&1 && curl -fsSL --proto '=https' --tlsv1.2 --max-time 20 "$u" -o "$boot_tmp" 2>/dev/null; then
+      if [ -s "$boot_tmp" ] && bash -n "$boot_tmp" >/dev/null 2>&1 && grep -qF -e "WorkBuddy 自动签到管理面板" "$boot_tmp"; then
+        got=1
+        break
+      fi
+    elif command -v wget >/dev/null 2>&1 && wget -qO "$boot_tmp" --timeout=20 "$u" 2>/dev/null; then
+      if [ -s "$boot_tmp" ] && bash -n "$boot_tmp" >/dev/null 2>&1 && grep -qF -e "WorkBuddy 自动签到管理面板" "$boot_tmp"; then
+        got=1
+        break
+      fi
+    fi
+  done
+  if [ "$got" = "1" ]; then
+    exec sudo env WB_ELEVATED_ONCE=1 WB_BOOTSTRAP_TMP="$boot_tmp" bash "$boot_tmp" "$@" </dev/tty
+  fi
+  rm -f "$boot_tmp" 2>/dev/null || true
+  warn "自动提权拉取引导副本失败，若后续提示权限不足，请改用：curl -fsSL https://raw.githubusercontent.com/${APP_REPO}/${APP_REF}/install.sh | sudo bash"
+}
+
 main() {
   parse_args "$@"
   init_tty_if_piped
+  auto_elevate_if_needed "$@"
 
   if [ "$INSTALL_DIR_GIVEN" = "0" ]; then
     INSTALL_DIR="${INSTALL_DIR_SELF:-$DEFAULT_INSTALL_DIR}"

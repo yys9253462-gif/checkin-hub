@@ -4830,6 +4830,27 @@ def test_generic_platforms_agent2api_and_magpie_export_roundtrip(tmp_path):
     assert not db_back["errors"] and "sessionid=FAKE-DB-SID-001" in db_back["items"][0]["credentials"]["cookie"]
 
 
+def test_one_liner_install_script_and_readme_contract():
+    """核验 README 首屏一条命令交互安装与 install.sh 普通用户自动提权及向下兼容锚点完整无误。"""
+    root = Path(__file__).resolve().parents[1]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    install_sh = (root / "install.sh").read_text(encoding="utf-8")
+
+    # 1) README 顶部第一屏即可直接看到极简一条命令交互安装（含主源与国内镜像）
+    first_section = readme[:1800]
+    assert "bash <(curl -fsSL https://raw.githubusercontent.com/yys9253462-gif/checkin-hub/main/install.sh)" in first_section
+    assert "bash <(curl -fsSL https://cdn.jsdelivr.net/gh/yys9253462-gif/checkin-hub@main/install.sh)" in first_section
+
+    # 2) install.sh 具备普通用户自动提权函数、临时引导清理与旧版升级兼容锚点
+    assert "auto_elevate_if_needed()" in install_sh
+    assert "WB_ELEVATED_ONCE=1" in install_sh
+    assert "WB_BOOTSTRAP_TMP" in install_sh
+    assert "Checkin Hub 多平台自动签到总控台" in install_sh
+    # 必须保留旧版升级脚本 grep 校验锚点，防止存量老实例原地升级被拒
+    assert "WorkBuddy 自动签到管理面板" in install_sh
+
+
+
 
 
 

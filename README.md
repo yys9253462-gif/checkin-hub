@@ -1,49 +1,28 @@
 # Checkin Hub · 多平台自动签到总控台
 
-一款面向新手与自托管玩家的 **零容器交互式一键搭建** 多平台自动签到网页总控台（前身为 `workbuddy-checkin-panel`，现原地无损演进升级为多平台总控台，保留旧安装目录 `/opt/workbuddy-checkin-panel`、系统服务与快捷命令 `wbcheckin` 100% 向下兼容）。
+一款面向新手与自托管玩家的 **零容器极简一键搭建** 多平台自动签到网页总控台（前身为 `workbuddy-checkin-panel`，保留旧安装目录 `/opt/workbuddy-checkin-panel`、系统服务与快捷命令 `wbcheckin` 100% 向下兼容）。
 
-现已统一纳管 **8 大平台物理隔离保险库**：**WorkBuddy 国内版**、**WorkBuddy 国际版**、**商汤小浣熊**、**Qoder 国内版**、**Qoder 国际版**、**MiniMax 编程版**、**Trae 自动签到**、**豆包工作**。内置独立北京时间 24 小时定时调度、离线微信扫码二维码与网页设备授权、全格式账号凭据导入导出（含 `Magpie` / `Agent2API` 专用导出）、各平台独立代理与海外机房穿透、彩色实时日志终端以及 7 渠道多端战报推送。
+现已统一纳管 **8 大平台物理隔离保险库**：**WorkBuddy 国内版**、**WorkBuddy 国际版**、**商汤小浣熊**、**Qoder 国内版**、**Qoder 国际版**、**MiniMax 编程版**、**Trae 自动签到**、**豆包工作**。支持北京时间 24 小时调度、离线扫码/网页设备授权、全平台 `Agent2API` 与 `Magpie` 凭据导出无损回导、统一网络与代理中心、右上角一键隐私模式、7 渠道推送及 **网页端一键安全升级面板**。
 
-> **上游开源致谢**：底层 6 大签到引擎均源自原作者 `L0NE-6` 开源的 MIT 许可项目（[WorkBuddy-Daily](https://github.com/L0NE-6/WorkBuddy-Daily)、[Raccoon-Daily](https://github.com/L0NE-6/Raccoon-Daily)、[Qoder-Daily](https://github.com/L0NE-6/Qoder-Daily)、[MiniMax-Daily](https://github.com/L0NE-6/MiniMax-Daily)、[Trae-AutoCheckin](https://github.com/L0NE-6/Trae-AutoCheckin)、[DoubaoWork-Daily](https://github.com/L0NE-6/DoubaoWork-Daily)）。本项目为其外围独立封装的服务器管理总控台与交互式安装器，免费开源，非上游官方发布渠道，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-
----
-
-## 一、支持平台矩阵（8 大隔离槽位）
-
-| 平台 | 标识 | 接入方式 | 独立代理 | 核心能力 |
-| :--- | :--- | :--- | :---: | :--- |
-| **WorkBuddy 国内版** | `cn` | 短信验证码登录 / 10+ 格式导入导出 | 支持 | 自动签到、夜猫子窗口、积分到期预警、Magpie / Agent2API 导出 |
-| **WorkBuddy 国际版** | `intl` | 网页一键设备授权 / 7 种格式导入导出 | 支持 | 每日活跃上报、免费额度保活、到期明细、Agent2API 国际版导出 |
-| **商汤小浣熊** | `raccoon` | 离线微信扫码 / 网页回调 / 桌面 `auth.json` | 支持 | 约 30 天滚动续期、余额账单核对、首登双端奖励与 21 天打卡转盘（滑块项合规提示人工前往官网） |
-| **Qoder 国内版** | `qoder_cn` | 网页设备授权 / 竖线行导入导出 | 支持 | 活动窗口每日 Credits 领取、任务中心与自动轮换续期 |
-| **Qoder 国际版** | `qoder_global` | 网页设备授权 / 竖线行导入导出 | 支持 | 国际区独立隔离保险库、设备身份三件套与自动轮换续期 |
-| **MiniMax 编程版** | `minimax` | 网页设备授权 / 桌面 `auth.json` 导入 | 支持 | 支持国内/国际双站、互斥锁安全续期、每日积分领取 |
-| **Trae 自动签到** | `trae` | `TRAE_ACCOUNTS` JSON 与 ECDSA 密钥导入 | — | 每轮临时设备号抗 9074 限流、只读积分与最早到期包监控 |
-| **豆包工作** | `doubaowork` | Cookie 竖线行 / 环境变量导入导出 | 支持 | 纯接口零浏览器依赖每日奖励与探索任务巡检 |
+> **上游开源致谢**：底层 6 大签到引擎均源自原作者 `L0NE-6` 开源的 MIT 许可项目（[WorkBuddy-Daily](https://github.com/L0NE-6/WorkBuddy-Daily)、[Raccoon-Daily](https://github.com/L0NE-6/Raccoon-Daily)、[Qoder-Daily](https://github.com/L0NE-6/Qoder-Daily)、[MiniMax-Daily](https://github.com/L0NE-6/MiniMax-Daily)、[Trae-AutoCheckin](https://github.com/L0NE-6/Trae-AutoCheckin)、[DoubaoWork-Daily](https://github.com/L0NE-6/DoubaoWork-Daily)）。本项目为其外围独立封装的服务器管理总控台与交互式安装器，免费开源，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ---
 
-## 二、新手一键搭建（在你的 Linux 服务器终端粘贴执行）
+## 一、一条命令交互式安装（复制粘贴回车即用）
 
-### 方式 A：推荐安全命令（先落地检查语法，再进入交互菜单）
-
-```bash
-curl -fsSL --proto '=https' --tlsv1.2 \
-  https://raw.githubusercontent.com/yys9253462-gif/checkin-hub/main/install.sh \
-  -o /tmp/wbcheckin.sh && bash -n /tmp/wbcheckin.sh && bash /tmp/wbcheckin.sh
-```
-
-> 若使用普通用户登录服务器，把最后一段改为 `sudo bash /tmp/wbcheckin.sh`；若精简系统未安装 `sudo`，请先执行 `su -` 切到 `root` 后再运行 `bash /tmp/wbcheckin.sh`。
-
-### 方式 B：备选高速镜像源（国内服务器直连拉取较慢时换用）
+在你的 Linux 服务器终端直接粘贴下面 **这一条命令** 回车（`root` 与普通 `sudo` 用户均可直接运行，脚本会自动处理权限并打开中文交互菜单）：
 
 ```bash
-curl -fsSL --proto '=https' --tlsv1.2 \
-  https://cdn.jsdelivr.net/gh/yys9253462-gif/checkin-hub@main/install.sh \
-  -o /tmp/wbcheckin.sh && bash -n /tmp/wbcheckin.sh && bash /tmp/wbcheckin.sh
+bash <(curl -fsSL https://raw.githubusercontent.com/yys9253462-gif/checkin-hub/main/install.sh)
 ```
 
-执行后会直接弹出 **中文交互式搭建菜单**，零基础新手按 `1` 回车（或直接回车）即可全自动完成安装：
+国内服务器如果拉取较慢，直接换下面这一条高速镜像命令：
+
+```bash
+bash <(curl -fsSL https://cdn.jsdelivr.net/gh/yys9253462-gif/checkin-hub@main/install.sh)
+```
+
+> 极简提示：弹出菜单后 **直接按回车（默认选 `1`）** 就会全自动挑端口、装依赖、放行防火墙并给出登录网址和随机密码；装完后随时输入 **`wbcheckin`** 呼出管理菜单，后续更新可直接在网页左下角点 **「立即网页一键升级面板」**。
 
 ```text
 ╔══════════════════════════════════════════════════════════╗
@@ -57,116 +36,110 @@ curl -fsSL --proto '=https' --tlsv1.2 \
   0) 退出菜单
 ```
 
+<details>
+<summary>使用 <code>curl | sudo bash</code> 或先下载再语法校验的安全写法（点击展开）</summary>
+
+```bash
+# 方式 1：管道直装（兼容普通 sudo 用户，脚本自动接管控制终端进入中文交互菜单）
+curl -fsSL https://raw.githubusercontent.com/yys9253462-gif/checkin-hub/main/install.sh | sudo bash
+
+# 方式 2：先落盘做语法校验，再运行交互菜单
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/yys9253462-gif/checkin-hub/main/install.sh \
+  -o /tmp/wbcheckin.sh && bash -n /tmp/wbcheckin.sh && sudo bash /tmp/wbcheckin.sh
+```
+
+</details>
+
 ---
 
-## 三、装完后如何日常管理？只要敲一个词
+## 二、支持平台矩阵（8 大物理隔离槽位）
 
-安装完成后，脚本会自动注册全局快捷命令 **`wbcheckin`**（保留既有命令名以兼容老用户）。以后随时在服务器终端输入：
+| 平台 | 标识 | 接入方式 | 独立代理 | 网关导出（支持双向无损回导） |
+| :--- | :--- | :--- | :---: | :--- |
+| **WorkBuddy 国内版** | `cn` | 网页一键设备授权 / 短信登录 / 10+ 格式导入 | 支持 | `Agent2API` + `Magpie`（`workbuddy`） |
+| **WorkBuddy 国际版** | `intl` | 网页一键设备授权 / 7 种格式导入 | 支持 | `Agent2API` + `Magpie`（`workbuddy-ai`） |
+| **商汤小浣熊** | `raccoon` | 离线微信扫码（新版 IAM）/ 网页回调 / 桌面 `auth.json` | 支持 | `Agent2API`（`raccoon`）+ 通用反代数组 |
+| **Qoder 国内版** | `qoder_cn` | 网页设备授权 / 竖线行导入 | 支持 | `Agent2API`（`qoder`）+ `Magpie`（`qoder-cn`） |
+| **Qoder 国际版** | `qoder_global` | 网页设备授权 / 竖线行导入 | 支持 | `Agent2API`（`qoder-intl`）+ `Magpie`（`qoder`） |
+| **MiniMax 编程版** | `minimax` | 网页设备授权 / 桌面 `auth.json`（国内/国际自动识别） | 支持 | `Agent2API` + `Magpie`（自动区分 `.cn`/`.io` 防串区） |
+| **Trae 自动签到** | `trae` | `TRAE_ACCOUNTS` JSON 与 ECDSA 设备密钥导入 | — | `Agent2API`（`trae`）+ `Magpie`（`trae-cn`） |
+| **豆包工作** | `doubaowork` | Cookie 竖线行 / 环境变量导入 | 支持 | `Agent2API`（`doubaowork`） |
+
+---
+
+## 三、装完后怎么用？（打开网页 3 步搞定）
+
+1. 用浏览器打开安装完成页给出的网址，输入初始随机密码登录（支持清透浅色 / 深曜暗色双主题，右上角自带全局「隐私模式」开关，快捷键 `P` 一键隐藏敏感账号）；
+2. 点击左侧 **「账号与凭据」**，按顶部多平台切换条添加账号：
+   - **WorkBuddy 国内版**：优先使用 **「网页一键授权登录」** 避开云服务器机房短信 `12155` 风控，也可短信登录或批量导入；
+   - **WorkBuddy 国际版 / Qoder / MiniMax**：直接点击 **「网页一键授权登录」**；
+   - **商汤小浣熊**：微信扫码或导入桌面 `auth.json`；海外机房若遇 `HTTP 403` 拦截，在左侧 **「网络与代理」** 绑定中国大陆出口线路即可一键穿透；
+3. 回到 **「总览仪表盘」** 一键触发签到或查看 7 天内即将到期积分；在 **「定时与策略」** 按北京时间编排定时计划；在 **「推送与系统」** 配置电报机器人（Telegram）、企业微信、钉钉、`PushPlus`、`WxPusher`、`Bark` 或 `Server 酱` 战报通知。
+
+---
+
+## 四、日常运维：网页点按钮，或终端敲 `wbcheckin`
+
+- **网页端直接升级面板与引擎**：点击左下角版本状态卡，即可一键检查并安全升级当前管理面板（独立脱钩系统单元原地热升、自动保留线上更高版本签到引擎不降级、健康探针不通过自动回滚）以及 6 大上游签到引擎。
+- **终端一键运维大菜单**：随时在服务器输入：
 
 ```bash
 wbcheckin
 ```
 
-即可呼出完整运维管理大菜单（自带实时运行状态、端口与引擎版本；单步操作输入错误或按 `Ctrl+C` 均安全返回菜单，不会意外闪退）：
-
-- **1) 查看运行状态与访问信息**（查看面板网址、脚本版本、防火墙放行记录、健康探针与近期日志）
-- **2) 查看实时后台日志**（按 `Ctrl+C` 即可退出日志返回菜单）
-- **3) 启动 / 重启面板服务**
-- **4) 停止面板服务**
-- **5) 修改端口 / 绑定或解绑域名**（支持 CDN 代理选项；换端口或切本机监听时自动收回旧防火墙规则）
-- **6) 重置网页管理员密码**（8–128 位，留空自动生成随机强密码，并立刻注销全部旧登录态）
-- **7) 一键升级到最新版**（保留全部 8 平台账号与历史记录；全量语法门禁 + 损坏虚拟环境自动重建 + 健康校验，不通过自动回滚旧版，通过后同步刷新 `wbcheckin`）
-- **8) 备份账号数据与配置**（自动校验磁盘空间与防递归路径，执行数据库一致性热备份，以 `600` 权限打包至 `/root` 目录）
-- **9) 从备份恢复账号与配置**（自动列出本机备份包供编号选择或手输路径，防路径穿越、彻底清理旧 WAL/SHM 临时文件并核验 SQLite 数据库完整性，失败自动回滚原数据）
-- **10) 生成脱敏排障体检报告**（一键输出环境、服务、健康探针、端口/反代/防火墙状态与最近 20 条脱敏错误日志，自动抹除密码、令牌、手机号、邮箱与通知密钥，可直接复制求助）
-- **11) 卸载本面板**（自动清理系统服务、本机 Caddy 反代块、本脚本放行的防火墙规则与指向本目录的快捷命令；默认保留账号数据，可选彻底清空）
-- **0) 退出菜单**
-
----
-
-## 四、打开网页后的 3 步快速上手
-
-1. 用浏览器打开安装完成页给出的网址，输入初始随机密码登录（支持瓷白极简 / 深曜黑曜石双主题一键切换）；
-2. 点击左侧 **「账号与凭据」**，在顶部多平台切换条选择任一平台槽位：
-   - **WorkBuddy 国内版**：短信验证码一键登录，或批量导入导出（内置 `Magpie` / `Agent2API` 专用导出格式）；海外机房若遇短信 `12155` 风控，可在 **「定时与策略 → 国内版签到任务运行与代理策略」** 填入中国大陆代理；
-   - **WorkBuddy 国际版**：点击 **「网页一键授权登录」** 获取约 1 年长效刷新令牌，大陆机房可在国际版策略卡片配置专属代理并一键测速；
-   - **商汤小浣熊**：点击 **「微信扫码 / 网页登录」** 手机微信扫码直接入库，或导入桌面客户端 `~/.office-raccoon/agent/config/auth.json`；海外机房若遇 `HTTP 403` 地区拦截，可在小浣熊「运行与代理配置」中填入中国大陆代理；
-   - **Qoder 双区 / MiniMax / Trae / 豆包工作**：分别支持网页一键设备授权或原格式凭据导入导出，均按平台物理分库隔离存储；
-3. 回到 **「总览仪表盘」** 可通过平台状态卡直达各平台签到与查资产，在 **「定时与策略」** 按北京时间按平台编排最多 48 条定时节点，在 **「推送与系统」** 配置 **电报机器人（Telegram）**、企业微信、钉钉、微信（`PushPlus` / `WxPusher`）、苹果端（`Bark`）或 `Server 酱` 7 渠道战报推送并单独测试连通。
+涵盖：查看状态与访问地址、实时日志、启停重启、修改端口与域名反代、重置管理员密码、原地热升级、SQLite 一致性热备份与恢复、生成脱敏排障体检报告、安全卸载（默认保留账号数据）。
 
 ---
 
 ## 五、核心亮点
 
-- **8 大平台物理隔离与零侵入引擎封装**：既有 WorkBuddy 双区（`accounts_vault.json`、`intl_accounts_vault.json`）原路径不动，其余 6 大平台独立隔离于 `data/platforms/<平台标识>/`（目录 `0700`、凭据 `0600`），所有上游引擎在受控子进程内零修改运行，轮换后的新令牌原子回写。
-- **统一「网络与代理中心」（可复用线路池 + 全平台分流总表 + 实时探针）**：左侧主导航独立一级入口，集中维护中国大陆/海外命名代理线路（`0600` 加密存储、支持无明文收编既有代理与修改级联同步），一屏管控 8 大平台与电报推送通道的直连/线路/自定义分流，并支持一键真实探测服务器出口归属与各目标官网接口放行状态（直出延迟与 `403` 地区拦截判定）。
-- **海外与大陆机房双向代理穿透**：针对上游脚本普遍禁用系统代理环境变量（`trust_env = False`）的痛点，面板为 WorkBuddy 国内版、国际版、商汤小浣熊、Qoder 双区、MiniMax、豆包工作均提供**按官方业务域名白名单精准注入**的独立代理层，既穿透代理又绝不干扰本机探测与第三方通知回调。
-- **零容器极简直装**：不依赖 Docker，仅需系统自带 Python 3.10+（缺失时自动补装）与极简依赖 `requests`，512 兆低配小机也能丝滑常驻。
-- **即将到期积分与批次预警**：国内版与国际版同步展示最近到期/月包清零批次、7 日内临期汇总与跨天零点自动校准。
-- **杜绝“死号假绿”**：8 大平台均启用严格逐账号日志解析，登录失效或无回执强制标红告警，绝不静默假绿；遇人工滑块校验项合规提示前往官网，绝不绕过任何风控验证。
-- **7 大渠道分组推送工作台（原生支持电报机器人）**：每张卡片支持单渠道独立测试，电报通道支持多会话/频道/超级群话题与自定义反代接口地址，并对任何网络报错中的敏感密钥强制脱敏。
-- **自动双源版本检查与上游引擎矩阵热更新**：侧边栏自动定时核验当前面板版本与 6 大上游仓库最新提交，并支持单引擎原子备份热更新。
+- **零容器极简直装**：无需 Docker，仅需系统自带 Python 3.10+ 与轻量依赖 `requests`，面板常驻内存仅约 `38 MB`，512 MB 低配小机也能长期稳跑。
+- **8 大平台物理隔离**：WorkBuddy 双区独立库保持原路径兼容，其余 6 平台分存于 `data/platforms/<平台>/`（目录 `0700`、凭据 `0600`），轮换新令牌原子回写。
+- **统一「网络与代理中心」**：可复用命名线路池（`0600` 加密存储、改一处级联生效）+ 8 平台与电报通道一屏分流总表 + 一键真实出口归属与目标接口 `403` 放行探针。
+- **杜绝“死号假绿”与高危风控绕过**：严格逐账号解析执行回执，凭据失效强制标红预警并提供一键重登；遇官方人工滑块项合规提醒前往官网手动领取。
+- **网页端防变砖脱钩自升级**：通过独立 `systemd-run` 瞬态单元脱离面板主进程升级，带语法门禁、高版本引擎自动保高、`flock` 防重入与失败自动回滚。
 
 ---
 
-## 六、新手常见问题排查表
+## 六、新手常见问题排查
 
-| 遇到的现象 | 真正原因 | 解决办法 |
+| 遇到的现象 | 原因 | 解决办法 |
 | :--- | :--- | :--- |
-| 商汤小浣熊扫码弹窗提示 `HTTP 403` 地区拦截 | 服务器位于海外机房，出口 IP 被商汤火山引擎网关拒绝 | 在商汤小浣熊「运行与代理配置」中填入中国大陆代理（HTTP/SOCKS5），或直接点击「导入 小浣熊 凭据」上传电脑端 `~/.office-raccoon/agent/config/auth.json` |
-| WorkBuddy 国内版没发过短信却报 `12155: 验证码请求频繁` | 海外机房出口 IP 触发腾讯国内短信防刷风控 | 在「定时与策略 → 国内版签到任务运行与代理策略」填入中国大陆代理后重试，或在电脑本机跑登录工具后点击「导入凭据」直接导入 |
-| 大陆服务器使用 WorkBuddy 国际版提示连接超时 | 大陆机房无法直连 `workbuddy.ai` | 在「定时与策略 → 国际版执行与代理策略」填入 HTTP/SOCKS5 代理并点击「测试国际版连通性」，仅作用于国际版不影响国内版 |
-| 装完显示成功，浏览器打不开 `IP:端口` | 云厂商后台安全组未放行该端口 | 到云厂商控制台【安全组】放行对应 TCP 端口，或直接用完成页给出的 `ssh -N -L` 加密隧道访问 |
-| 粘贴命令回车后没反应或下载失败 | 服务器网络到默认源不通 | 换用上方「方式 B：备选高速镜像源」命令重试，或设置 `WB_MIRROR_PREFIX` 自定义加速前缀 |
-| 绑定域名时提示「域名当前指向不是本机公网地址」 | 域名开启了 Cloudflare 等 CDN 代理回源，或 A 记录尚未生效 | 套了 CDN 请在交互提示中回答「是」（命令行加 `--skip-dns-check`）；未套 CDN 请先确认 A 记录指向本机公网 IP |
-| 忘记网页登录密码 | 初始密码未记下 | 终端敲 `wbcheckin` 选 `6) 重置网页管理员密码`，立刻生成新密码 |
-| 国内服务器测试电报机器人提示连接超时 | 国内网络无法直连电报官方接口 | 在电报卡片展开「国内网络加速与代理」，填入自建反代接口地址免代理直连，或填写 `http://` / `socks5h://` 代理地址 |
+| 小浣熊扫码提示 `HTTP 403` 地区拦截 | 服务器在海外，被商汤网关按地域拒访 | 在左侧 **「网络与代理」** 新建中国大陆代理线路并绑定「商汤小浣熊」 |
+| WorkBuddy 国内版报 `12155: 验证码请求频繁` | 云机房出口段触发腾讯短信风控 | 改用国内版弹窗中的 **「网页一键设备授权」**（微信扫码网页登录，彻底绕开短信风控） |
+| 大陆服务器连 WorkBuddy 国际版超时 | 大陆机房无法直连 `workbuddy.ai` | 在 **「网络与代理」** 绑定海外代理线路给「WorkBuddy 国际版」并一键测通 |
+| 装完浏览器打不开 `IP:端口` | 云厂商安全组未放行端口 | 在云后台【安全组】放行对应 TCP 端口，或直接用完成页给出的 `ssh -N -L` 隧道命令 |
+| 忘记网页登录密码 | 初始密码未记下 | 终端输入 `wbcheckin` 选 `6) 重置网页管理员密码` |
+| 绑域名提示 DNS 未指向本机 | 域名开了 Cloudflare 等 CDN 代理 | 交互提问「是否套了 CDN 代理」选 `y`（命令行加 `--skip-dns-check`） |
 
 ---
 
-## 七、高级非交互命令与参数速查
+## 七、高级非交互命令速查（自动化 / 批量部署）
 
 ```bash
-# 仅预演全部安装步骤（零副作用，不改系统与文件）
-bash /tmp/wbcheckin.sh --dry-run --yes --port auto
+# 仅预演全部步骤（零副作用，不改系统与文件）
+curl -fsSL https://raw.githubusercontent.com/yys9253462-gif/checkin-hub/main/install.sh | bash -s -- --dry-run --yes --port auto
 
-# 免交互自动分配端口安装（不绑域名）
-bash /tmp/wbcheckin.sh --yes --port auto
+# 全自动静默安装（自动避让空闲端口，不绑域名）
+curl -fsSL https://raw.githubusercontent.com/yys9253462-gif/checkin-hub/main/install.sh | sudo bash -s -- --yes --port auto
 
-# 免交互绑定域名并自动接入本机 Caddy（套 CDN 时追加 --skip-dns-check）
-bash /tmp/wbcheckin.sh --yes --domain checkin.example.com --port auto
+# 全自动安装并绑定域名（自动复用本机 Caddy 签发 HTTPS；套 CDN 加 --skip-dns-check）
+curl -fsSL https://raw.githubusercontent.com/yys9253462-gif/checkin-hub/main/install.sh | sudo bash -s -- --yes --domain checkin.example.com --port auto
 
-# 命令行直接查状态 / 脱敏体检 / 升级 / 热备份 / 一键恢复 / 重置密码 / 彻底卸载
+# 常用运维子命令
 wbcheckin --status
 wbcheckin --diagnose
-wbcheckin --upgrade
+wbcheckin --upgrade --yes
 wbcheckin --backup /root/my-backup.tar.gz
 wbcheckin --restore /root/my-backup.tar.gz --yes
 wbcheckin --reset-password
 wbcheckin --uninstall --yes --purge
 ```
 
-| 参数 | 说明 |
-| :--- | :--- |
-| `--menu` | 强制打开中文交互式搭建 / 管理大菜单 |
-| `--status` / `--diagnose` | 只读查看运行状态与端口 / 生成脱敏排障体检报告 |
-| `--upgrade` | 原地升级程序并执行全量语法门禁与健康校验（失败自动回滚） |
-| `--backup [路径]` / `--restore [路径]` | 一致性热备份与一键恢复 `data/` 数据（失败自动回滚） |
-| `--reset-password [密码]` | 重置管理员密码（8–128 位，留空自动生成随机强密码） |
-| `--uninstall` / `--purge` | 卸载服务、摘除 Caddy 块并收回防火墙规则；加 `--purge` 清空数据 |
-| `-y, --yes` / `--dry-run` | 跳过交互提问采用默认或命令行参数 / 仅预演不改系统 |
-| `--dir <路径>` / `--service-name <名称>` | 指定安装目录（默认 `/opt/workbuddy-checkin-panel`，兼容老安装）与系统服务名 |
-| `--port <端口\|auto>` / `--bind <地址>` | 指定端口与监听网卡地址 |
-| `--domain <域名>` / `--no-domain` | 绑定域名并配置反代 / 不绑域名 |
-| `--caddy-mode <auto\|host\|none>` | 反代模式：自动探测 / 强制本机 Caddy / 不接管 |
-| `--password <密码>` | 指定初始管理员密码（8–128 位） |
-| `--source-dir <路径>` / `--repo <仓库>` / `--ref <分支或标签>` | 离线目录安装，或指定自定义仓库与分支/标签 |
-| `--skip-dns-check` / `--no-deps` | 跳过域名解析归属检查（CDN 回源用）/ 禁止自动补装系统依赖 |
-
 ---
 
 ## 八、安全与许可声明
 
-- 所有账号凭据与代理密钥仅保存在你的服务器本地目录 `/opt/workbuddy-checkin-panel/data`（目录权限 `0700`、凭据文件权限 `0600`），网页与日志全程脱敏，不回传任何明文密钥。
-- 安装状态文件 `install.conf` 采用白名单键值解析（绝不 `source` 执行），杜绝配置注入风险。
-- 本项目总控台与安装脚本遵循 [MIT 开源许可协议](LICENSE)；内嵌的 6 大上游签到引擎均遵循原作者 `L0NE-6` 的 MIT 协议，完整版权与许可声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 全部账号凭据与代理密钥均保存在服务器本地 `/opt/workbuddy-checkin-panel/data`（目录 `0700`、凭据 `0600`），界面与日志默认脱敏，不向任何第三方上传密钥。
+- 本项目遵循 [MIT 开源许可协议](LICENSE)；底层 6 大签到引擎均遵循原作者 `L0NE-6` 的 MIT 协议，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
