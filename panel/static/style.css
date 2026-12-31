@@ -1716,6 +1716,136 @@ h1, h2, h3, p {
   border-color: var(--hairline-strong);
 }
 
+/* 总览顶部「今日签到态势统计条」与失败筛选红标 */
+.checkin-sum-bar {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--hairline);
+}
+
+[data-theme="light"] .checkin-sum-bar {
+  background: #ffffff;
+  border-color: var(--hairline-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.csum-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.csum-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.csum-item.is-ok {
+  color: var(--accent-bright);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.csum-item.is-ok .csum-dot {
+  background: var(--accent);
+}
+
+.csum-item.is-fail {
+  color: #fb7185;
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+}
+
+[data-theme="light"] .csum-item.is-fail {
+  color: #be123c;
+  background: rgba(225, 29, 72, 0.085);
+  border-color: rgba(190, 18, 60, 0.28);
+}
+
+.csum-item.is-fail .csum-dot {
+  background: var(--danger);
+}
+
+.csum-item.is-clickable {
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.csum-item.is-clickable:hover {
+  border-color: var(--danger);
+  background: rgba(244, 63, 94, 0.20);
+  transform: translateY(-1px);
+}
+
+[data-theme="light"] .csum-item.is-clickable:hover {
+  background: rgba(225, 29, 72, 0.14);
+}
+
+.csum-item.is-clickable.is-active {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 2px var(--danger-soft);
+}
+
+.csum-item.is-idle {
+  color: var(--text-secondary);
+  background: var(--surface-1);
+  border-color: var(--hairline);
+}
+
+.csum-item.is-idle .csum-dot {
+  background: var(--text-muted);
+}
+
+.csum-item.is-muted {
+  color: var(--text-muted);
+}
+
+.csum-item.is-muted .csum-dot {
+  background: var(--hairline-strong);
+}
+
+.seg-cnt.is-fail-cnt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 4px;
+  padding: 0 5px;
+  min-width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  background: var(--danger-soft);
+  color: #fb7185;
+  border: 1px solid var(--danger-border);
+}
+
+[data-theme="light"] .seg-cnt.is-fail-cnt {
+  color: #be123c;
+  background: rgba(225, 29, 72, 0.10);
+  border-color: rgba(190, 18, 60, 0.28);
+}
+
 /* ---------------- 账号搜索与筛选工具栏 ---------------- */
 .accounts-toolbar {
   display: flex;
@@ -2118,6 +2248,350 @@ h1, h2, h3, p {
   border-color: var(--amber-border);
 }
 
+.account-card.is-checkin-failed {
+  border-color: rgba(244, 63, 94, 0.42);
+  box-shadow: 0 0 0 1px rgba(244, 63, 94, 0.14), var(--shadow-card), var(--specular);
+}
+
+.account-card.is-checkin-failed:hover {
+  border-color: var(--danger);
+}
+
+[data-theme="light"] .account-card.is-checkin-failed {
+  border-color: rgba(190, 18, 60, 0.36);
+  box-shadow: 0 0 0 1px rgba(225, 29, 72, 0.08), var(--shadow-card);
+}
+
+.account-card.is-checkin-warn {
+  border-color: var(--amber-border);
+}
+
+/* 总览卡片专属「签到结果与原因状态框」（4 视觉态 · 深浅双主题高对比度自适应） */
+.checkin-status-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--hairline);
+  border-left-width: 3px;
+  background: var(--surface-2);
+  min-width: 0;
+}
+
+.csb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.csb-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.csb-ico {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.csb-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.csb-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.csb-time {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.csb-log-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.csb-log-btn:hover {
+  background: var(--surface-3);
+}
+
+.csb-body {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.csb-summary {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.csb-reason {
+  color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.csb-reason-k {
+  font-weight: 700;
+}
+
+.csb-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  padding-top: 4px;
+  border-top: 1px dashed var(--hairline);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.csb-manual-row {
+  display: flex;
+  align-items: center;
+  padding-top: 2px;
+}
+
+.csb-prev-fail {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  color: #ffe4e6;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+[data-theme="light"] .csb-prev-fail {
+  color: #4c0519;
+  background: rgba(225, 29, 72, 0.07);
+  border-color: rgba(190, 18, 60, 0.25);
+}
+
+.csb-prev-fail-text {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 状态 1：今日已签到（翠绿微底 + 绿色左强调条） */
+.checkin-status-box.csb-ok {
+  background: rgba(16, 185, 129, 0.09);
+  border-color: rgba(16, 185, 129, 0.25);
+  border-left-color: var(--accent);
+}
+
+[data-theme="light"] .checkin-status-box.csb-ok {
+  background: rgba(5, 150, 105, 0.065);
+  border-color: rgba(5, 150, 105, 0.22);
+  border-left-color: var(--accent);
+}
+
+.checkin-status-box.csb-ok .csb-head-left {
+  color: var(--accent-bright);
+}
+
+.checkin-status-box.csb-ok .csb-summary {
+  color: #cbd5e1;
+}
+
+[data-theme="light"] .checkin-status-box.csb-ok .csb-summary {
+  color: #1e293b;
+}
+
+/* 状态 2：失败 / 凭据失效 / 任务中止（柔和红底 + 3px 醒目红色左条） */
+.checkin-status-box.csb-fail {
+  background: rgba(244, 63, 94, 0.11);
+  border-color: rgba(244, 63, 94, 0.30);
+  border-left-color: var(--danger);
+}
+
+[data-theme="light"] .checkin-status-box.csb-fail {
+  background: rgba(225, 29, 72, 0.065);
+  border-color: rgba(190, 18, 60, 0.26);
+  border-left-color: var(--danger);
+}
+
+.checkin-status-box.csb-fail .csb-head-left {
+  color: #fb7185;
+}
+
+[data-theme="light"] .checkin-status-box.csb-fail .csb-head-left {
+  color: #be123c;
+}
+
+.checkin-status-box.csb-fail .csb-reason {
+  color: #ffe4e6;
+}
+
+[data-theme="light"] .checkin-status-box.csb-fail .csb-reason {
+  color: #4c0519;
+}
+
+.checkin-status-box.csb-fail .csb-reason-k {
+  color: #fda4af;
+}
+
+[data-theme="light"] .checkin-status-box.csb-fail .csb-reason-k {
+  color: #9f1239;
+}
+
+.checkin-status-box.csb-fail .csb-log-btn {
+  color: #fda4af;
+  border-color: rgba(244, 63, 94, 0.38);
+  background: rgba(244, 63, 94, 0.15);
+}
+
+.checkin-status-box.csb-fail .csb-log-btn:hover {
+  color: #ffffff;
+  border-color: var(--danger);
+  background: rgba(244, 63, 94, 0.28);
+}
+
+[data-theme="light"] .checkin-status-box.csb-fail .csb-log-btn {
+  color: #be123c;
+  border-color: rgba(190, 18, 60, 0.30);
+  background: #ffffff;
+}
+
+[data-theme="light"] .checkin-status-box.csb-fail .csb-log-btn:hover {
+  color: #9f1239;
+  border-color: #be123c;
+  background: rgba(225, 29, 72, 0.08);
+}
+
+/* 状态 3：限流待补签 / 需人工领取 / 待开窗（暖琥珀微底 + 3px 琥珀左条） */
+.checkin-status-box.csb-warn {
+  background: rgba(245, 158, 11, 0.105);
+  border-color: rgba(245, 158, 11, 0.30);
+  border-left-color: var(--amber);
+}
+
+[data-theme="light"] .checkin-status-box.csb-warn {
+  background: rgba(217, 119, 6, 0.07);
+  border-color: rgba(180, 83, 9, 0.28);
+  border-left-color: var(--amber);
+}
+
+.checkin-status-box.csb-warn .csb-head-left {
+  color: #fbbf24;
+}
+
+[data-theme="light"] .checkin-status-box.csb-warn .csb-head-left {
+  color: #b45309;
+}
+
+.checkin-status-box.csb-warn .csb-reason {
+  color: #fef3c7;
+}
+
+[data-theme="light"] .checkin-status-box.csb-warn .csb-reason {
+  color: #451a03;
+}
+
+.checkin-status-box.csb-warn .csb-reason-k {
+  color: #fcd34d;
+}
+
+[data-theme="light"] .checkin-status-box.csb-warn .csb-reason-k {
+  color: #92400e;
+}
+
+.checkin-status-box.csb-warn .csb-log-btn {
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.15);
+}
+
+.checkin-status-box.csb-warn .csb-log-btn:hover {
+  color: #ffffff;
+  border-color: var(--amber);
+  background: rgba(245, 158, 11, 0.28);
+}
+
+[data-theme="light"] .checkin-status-box.csb-warn .csb-log-btn {
+  color: #b45309;
+  border-color: rgba(180, 83, 9, 0.30);
+  background: #ffffff;
+}
+
+[data-theme="light"] .checkin-status-box.csb-warn .csb-log-btn:hover {
+  color: #92400e;
+  border-color: #b45309;
+  background: rgba(217, 119, 6, 0.09);
+}
+
+/* 状态 4：今日待签到 / 尚未签到（干净中性微底 + 柔和左条） */
+.checkin-status-box.csb-idle {
+  background: var(--surface-2);
+  border-color: var(--hairline-strong);
+  border-left-color: var(--text-muted);
+}
+
+[data-theme="light"] .checkin-status-box.csb-idle {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.11);
+  border-left-color: #94a3b8;
+}
+
+.checkin-status-box.csb-idle .csb-head-left {
+  color: var(--text-secondary);
+}
+
+[data-theme="light"] .checkin-status-box.csb-idle .csb-head-left {
+  color: #334155;
+}
+
 .account-card-head {
   display: flex;
   align-items: flex-start;
@@ -2461,6 +2935,7 @@ h1, h2, h3, p {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  margin-top: auto;
   padding-top: 10px;
   border-top: 1px solid var(--hairline);
   flex-wrap: wrap;
@@ -2473,6 +2948,12 @@ h1, h2, h3, p {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.account-card .account-card-actions {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
 }
 
 .btn-card-delete {
@@ -2516,6 +2997,117 @@ h1, h2, h3, p {
 .account-manage-row.is-intl-row.is-selected {
   border-color: rgba(56, 189, 248, 0.45);
   background: linear-gradient(0deg, rgba(14, 165, 233, 0.035), rgba(14, 165, 233, 0.035)), var(--surface-1);
+}
+
+.account-manage-row.is-checkin-failed {
+  border-color: rgba(244, 63, 94, 0.36);
+}
+
+[data-theme="light"] .account-manage-row.is-checkin-failed {
+  border-color: rgba(190, 18, 60, 0.32);
+}
+
+/* 账号管理页底部内联签到状态徽标与原因说明 */
+.cs-inline-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.cs-inline-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.cs-inline-badge.is-ok {
+  color: var(--accent-bright);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.cs-inline-badge.is-fail {
+  color: #fb7185;
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+}
+
+[data-theme="light"] .cs-inline-badge.is-fail {
+  color: #be123c;
+  background: rgba(225, 29, 72, 0.09);
+  border-color: rgba(190, 18, 60, 0.28);
+}
+
+.cs-inline-badge.is-warn {
+  color: #fbbf24;
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+}
+
+[data-theme="light"] .cs-inline-badge.is-warn {
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.10);
+  border-color: rgba(180, 83, 9, 0.28);
+}
+
+.cs-inline-badge.is-idle {
+  color: var(--text-secondary);
+  background: var(--surface-2);
+  border-color: var(--hairline-strong);
+}
+
+.cs-inline-time {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.cs-inline-detail {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.cs-inline-detail.is-fail {
+  color: #fecdd3;
+  font-weight: 500;
+}
+
+[data-theme="light"] .cs-inline-detail.is-fail {
+  color: #881337;
+}
+
+.cs-inline-detail.is-warn {
+  color: #fde68a;
+}
+
+[data-theme="light"] .cs-inline-detail.is-warn {
+  color: #78350f;
+}
+
+.cs-inline-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.cs-inline-log-btn {
+  padding: 1px 6px;
+  font-size: 11px;
 }
 
 .account-manage-row.is-expired {
@@ -5925,8 +6517,9 @@ textarea {
 .acc-status-tail {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 4px 6px;
+  gap: 6px 12px;
   padding-top: 9px;
   border-top: 1px solid var(--hairline);
   font-size: 12px;
@@ -6378,6 +6971,8 @@ textarea {
     text-overflow: ellipsis;
   }
   .toast-root { top: auto; bottom: 12px; left: 12px; right: 12px; }
+  .checkin-sum-bar { border-radius: var(--r-sm); padding: 4px 6px; }
+  .csb-head { flex-wrap: wrap; row-gap: 4px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

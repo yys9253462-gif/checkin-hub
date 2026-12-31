@@ -20,6 +20,13 @@ from pathlib import Path
 
 import requests
 
+from .platform_parsers import (
+    _clean_reason_text,
+    _humanize_exception_line,
+    _is_benign_log_line,
+    extract_account_error_hint,
+    extract_global_error_hint,
+)
 from .platforms import (
     ALL_PLATFORM_IDS,
     PLATFORM_REGISTRY,
@@ -239,9 +246,40 @@ def _empty_account_record(idx: int) -> dict:
         "auth_failed": False,
         "has_live_data": False,
         "finished_live": False,
+        "seen_live": False,
+        "error_lines": [],
+        "checkin_ok_seen": False,
+        "checkin_fail_lines": [],
         "special_status": "",
         "special_message": "",
     }
+
+
+# 国内版账号级错误捕获正则（用于收集失败/超时/网络/风控行）
+_CN_ERROR_LINE_RE = re.compile(
+    r"(?:❌|ProxyError|SSLError|ConnectionError|ConnectTimeout|ReadTimeout|TimeoutError|"
+    r"HTTPError|HTTP\s*[45]\d\d|风控|限流|失败|异常|超时|无法连接|断开|拒绝)",
+    re.IGNORECASE,
+)
+
+
+def _is_auth_error_text(text: str) -> bool:
+    s = str(text or "")
+    return any(
+        kw in s
+        for kw in (
+            "凭据失效",
+            "HTTP 401",
+            "未授权",
+            "AT 为空",
+            "续期失败",
+            "没有 RT",
+            "登录态失效",
+            "登录状态失效",
+            "invalid_grant",
+            "token revoked",
+        )
+    )
 
 
 def _consume_matching_event(candidates: tuple, events: list):
@@ -258,8 +296,9 @@ def parse_run_output(
     mode: str,
     exit_code: int,
     cancelled: bool = False,
+    timed_out: bool = False,
 ) -> dict:
-    """解析引擎输出日志，同时支持真实实时输出与汇总报告区块，返回精准状态与逐账号资产摘要。"""
+    """解析引擎输出日志，同时支持真实实时输出与汇总报告区块，返回精准状态、失败原因与逐账号资产摘要。"""
     lines = str(log_text or "").splitlines()
     per_idx = {}
     auth_failed_indices = set()
@@ -276,7 +315,7 @@ def parse_run_output(
             per_idx[idx] = _empty_account_record(idx)
         return per_idx[idx]
 
-    # 第一遍：扫描实时逐账号日志、续期事件与补签事件（兼容并发查询交错输出）
+    # 第一遍：扫描实时逐账号日志、续期事件、报错行与补签事件（兼容并发查询交错输出）
     last_credits_idx = None
     for line in lines:
         if "⚠️ 无账号续期" in line:
@@ -312,11 +351,40 @@ def parse_run_output(
             idx = int(m_live.group(1))
             body = m_live.group(2).strip()
             rec = _get_rec(idx)
+            rec["seen_live"] = True
 
-            # 检测 401 后自动续期恢复重试（按时序清除此前的临时失效状态）
+            # 检测 401 后自动续期恢复重试（按时序清除此前的临时失效状态与旧 401 错）
             if "401 后已续期一次" in body or "已载入其他执行者续期的令牌" in body:
                 recovered_indices.add(idx)
                 rec["auth_failed"] = False
+                rec["error_lines"] = [ln for ln in rec["error_lines"] if not _is_auth_error_text(ln)]
+
+            # 记录明确签到成功或签到失败信号
+            if (
+                ("✅" in body and any(kw in body for kw in ("签到", "已签", "完成")))
+                or "今日已签" in body
+                or "签到成功" in body
+                or "已签到" in body
+            ):
+                rec["checkin_ok_seen"] = True
+
+            if (
+                any(kw in body for kw in ("每日签到失败", "签到失败", "签到异常", "签到请求失败", "签到出错"))
+                or (
+                    ("每日签到" in body or "签到:" in body or "签到：" in body)
+                    and ("❌" in body or "失败" in body or "异常" in body)
+                    and not any(ok_kw in body for ok_kw in ("成功", "已签到", "已完成", "补签完成"))
+                )
+            ):
+                clean_cf = _humanize_exception_line(body)
+                if clean_cf and clean_cf not in rec["checkin_fail_lines"]:
+                    rec["checkin_fail_lines"].append(clean_cf)
+
+            # 收集该账号的失败/异常行（过滤正常无异常提示）
+            if not _is_benign_log_line(body) and _CN_ERROR_LINE_RE.search(body):
+                clean_err = _humanize_exception_line(body)
+                if clean_err and clean_err not in rec["error_lines"]:
+                    rec["error_lines"].append(clean_err)
 
             if "🚫" in body and ("渠道指纹拦截" in body or "11-128" in body):
                 rec["special_status"] = "error"
@@ -338,14 +406,14 @@ def parse_run_output(
 
             if "❌" in body and ("查询异常" in body or "本账号异常" in body):
                 rec["special_status"] = "error"
-                rec["special_message"] = body.replace("❌", "").strip()[:120]
+                rec["special_message"] = _humanize_exception_line(body)[:160]
                 last_credits_idx = None
                 continue
 
             # 补签重试模式专用事件
             if mode == "sign_retry":
                 if "补签异常" in body:
-                    sign_retry_states[idx] = ("error", body.replace("❌", "").strip()[:120])
+                    sign_retry_states[idx] = ("error", _humanize_exception_line(body)[:160])
                 elif "补签队列已耗尽" in body:
                     sign_retry_states[idx] = ("error", "今日补签队列已耗尽")
                 elif "补签完成" in body:
@@ -498,7 +566,7 @@ def parse_run_output(
                     rec["auth_failed"] = True
                 elif any("异常中断" in x for x in raw_items):
                     rec["special_status"] = "error"
-                    rec["special_message"] = "任务执行异常中断，请查看执行日志"
+                    rec["special_message"] = "任务执行异常中断，请点击「看日志」定位具体异常"
                 elif any("账号受限" in x for x in raw_items):
                     rec["special_status"] = "error"
                     rec["special_message"] = "账号受限（11140），请在官方客户端确认账号状态"
@@ -510,7 +578,48 @@ def parse_run_output(
                     rec["special_message"] = "企业版账号无个人成长体系，已自动跳过"
         elif "✅" in line and "全部完成" in line:
             rec["all_done"] = True
+            rec["checkin_ok_seen"] = True
             rec["unfinished"] = []
+
+    # 预提取全局致命报错（面板启动异常 / Python Traceback 终行 / 全局网络错）
+    global_err = extract_global_error_hint(log_text)
+
+    def _pick_cn_acc_err(rec_obj) -> str:
+        if not rec_obj:
+            return ""
+        raw_errs = list(rec_obj.get("error_lines") or [])
+        if rec_obj.get("has_live_data"):
+            # 后续已读到真实资产数据时，过滤掉已恢复的临时「查询失败」行
+            filtered = [e for e in raw_errs if "查询失败" not in e]
+            if filtered:
+                raw_errs = filtered
+        return extract_account_error_hint(raw_errs)
+
+    def _build_cn_fallback(rec_obj, default_zero_msg: str) -> dict:
+        if timed_out:
+            reason = "执行超时被自动终止（超出单次运行时间上限），该账号未完成签到"
+            return {"status": "cancelled", "checkin_state": "cancelled", "message": reason, "reason": reason, "summary": {}}
+        if cancelled:
+            reason = (
+                "任务在执行该账号期间被手动中止，签到未完成"
+                if (rec_obj and rec_obj.get("seen_live"))
+                else "任务在前面账号阶段被手动中止，尚未轮到该账号执行"
+            )
+            return {"status": "cancelled", "checkin_state": "cancelled", "message": reason, "reason": reason, "summary": {}}
+        acc_err = _pick_cn_acc_err(rec_obj)
+        if acc_err:
+            reason = f"执行失败（退出码 {exit_code}）：{acc_err}" if exit_code not in (0, None) else acc_err
+        elif global_err:
+            reason = (
+                f"脚本异常退出（退出码 {exit_code}）：{global_err}"
+                if exit_code not in (0, None)
+                else f"上游接口或脚本异常：{global_err}"
+            )
+        elif exit_code not in (0, None):
+            reason = f"脚本异常退出（退出码 {exit_code}），未输出该账号结果，请点击「看日志」查看详细报错"
+        else:
+            reason = default_zero_msg
+        return {"status": "error", "message": reason[:180], "reason": reason[:260], "summary": {}}
 
     # 把按 1..N 编号解析出的结果映射回实际账号键名
     account_results = {}
@@ -526,6 +635,7 @@ def parse_run_output(
         matched_fail = _consume_matching_event(candidates, fail_events_pool)
         matched_no_rt = _consume_matching_event(candidates, no_rt_events_pool)
         in_summary_ok = any(c in refresh_summary_users for c in candidates)
+        rec = per_idx.get(idx)
 
         if mode == "refresh":
             if matched_ok or in_summary_ok:
@@ -533,13 +643,16 @@ def parse_run_output(
                 account_results[key] = {
                     "status": "ok",
                     "message": "刷新令牌续期成功",
+                    "reason": "",
                     "summary": {},
                 }
             elif matched_fail:
                 fail_count += 1
+                rsn = f"续期失败：{matched_fail[1]}"
                 account_results[key] = {
                     "status": "auth_failed",
-                    "message": f"续期失败：{matched_fail[1]}",
+                    "message": rsn,
+                    "reason": rsn,
                     "summary": {},
                 }
             elif matched_no_rt:
@@ -547,27 +660,21 @@ def parse_run_output(
                 account_results[key] = {
                     "status": "error",
                     "message": matched_no_rt[1],
+                    "reason": matched_no_rt[1],
                     "summary": {},
                 }
-            elif cancelled:
+            elif timed_out or cancelled:
                 fail_count += 1
-                account_results[key] = {
-                    "status": "error",
-                    "message": "任务已手动中止",
-                    "summary": {},
-                }
+                account_results[key] = _build_cn_fallback(rec, "未完成令牌续期")
             elif exit_code != 0 or no_refresh_happened:
                 fail_count += 1
-                account_results[key] = {
-                    "status": "error",
-                    "message": "未完成令牌续期，请检查账号刷新令牌与执行日志",
-                    "summary": {},
-                }
+                account_results[key] = _build_cn_fallback(rec, "未完成令牌续期，请检查账号刷新令牌与执行日志")
             else:
                 ok_count += 1
                 account_results[key] = {
                     "status": "ok",
                     "message": "令牌检查完成",
+                    "reason": "",
                     "summary": {},
                 }
             continue
@@ -579,32 +686,39 @@ def parse_run_output(
                 account_results[key] = {
                     "status": "auth_failed",
                     "message": reason,
+                    "reason": reason,
                     "summary": {},
                 }
             elif idx in sign_retry_states:
                 st, msg = sign_retry_states[idx]
                 if st == "ok":
                     ok_count += 1
+                    if "仍待下一轮补签" in msg:
+                        account_results[key] = {
+                            "status": "ok",
+                            "checkin_state": "rate_limited",
+                            "message": msg,
+                            "reason": "触发上游限流或队列冷却，仍待下一轮自动补签",
+                            "summary": {},
+                        }
+                    else:
+                        account_results[key] = {"status": "ok", "message": msg, "reason": "", "summary": {}}
                 else:
                     fail_count += 1
-                account_results[key] = {"status": st, "message": msg, "summary": {}}
-            elif exit_code == 0 and not cancelled:
+                    account_results[key] = {"status": st, "message": msg, "reason": msg, "summary": {}}
+            elif exit_code == 0 and not cancelled and not timed_out:
                 ok_count += 1
                 account_results[key] = {
                     "status": "ok",
                     "message": "补签队列检查完成",
+                    "reason": "",
                     "summary": {},
                 }
             else:
                 fail_count += 1
-                account_results[key] = {
-                    "status": "error",
-                    "message": "任务已手动中止" if cancelled else "补签执行异常",
-                    "summary": {},
-                }
+                account_results[key] = _build_cn_fallback(rec, "补签执行异常，未返回该账号补签结果")
             continue
 
-        rec = per_idx.get(idx)
         has_report_entry = idx in report_indices
         has_live_entry = bool(rec and (rec["has_live_data"] or rec["special_status"] or rec["auth_failed"]))
 
@@ -619,42 +733,30 @@ def parse_run_output(
         )
 
         if not rec or (not has_report_entry and not has_live_entry):
+            fail_count += 1
             if effectively_auth_failed:
-                fail_count += 1
-                err_msg = (matched_fail[1] if matched_fail else "") or "凭据失效（未授权）"
+                acc_err = _pick_cn_acc_err(rec)
+                err_msg = (matched_fail[1] if matched_fail else "") or acc_err or "凭据失效（HTTP 401 未授权），请重新登录"
                 account_results[key] = {
                     "status": "auth_failed",
-                    "message": err_msg,
-                    "summary": {},
-                }
-            elif cancelled:
-                fail_count += 1
-                account_results[key] = {
-                    "status": "error",
-                    "message": "任务已手动中止",
-                    "summary": {},
-                }
-            elif exit_code == 0:
-                fail_count += 1
-                account_results[key] = {
-                    "status": "error",
-                    "message": "日志未返回该账号结果，请查看执行日志",
+                    "message": err_msg[:180],
+                    "reason": err_msg[:260],
                     "summary": {},
                 }
             else:
-                fail_count += 1
-                account_results[key] = {
-                    "status": "error",
-                    "message": "任务异常中断",
-                    "summary": {},
-                }
+                account_results[key] = _build_cn_fallback(
+                    rec,
+                    "引擎正常退出但未输出该账号签到回执（可能被上游跳过或接口无响应，点击「看日志」定位）",
+                )
             continue
 
         if rec["special_status"]:
             fail_count += 1
+            rsn = rec["special_message"] or "账号执行异常"
             account_results[key] = {
                 "status": rec["special_status"],
-                "message": rec["special_message"] or "账号执行异常",
+                "message": rsn[:180],
+                "reason": rsn[:260],
                 "summary": {},
             }
             continue
@@ -666,24 +768,47 @@ def parse_run_output(
         )
         if effectively_auth_failed or no_effective_metrics:
             fail_count += 1
-            reason = (matched_fail[1] if matched_fail else "") or "凭据失效，请重新短信登录"
-            account_results[key] = {
-                "status": "auth_failed",
-                "message": reason,
-                "summary": {},
-            }
+            if effectively_auth_failed:
+                acc_err = _pick_cn_acc_err(rec)
+                reason = (matched_fail[1] if matched_fail else "") or acc_err or "凭据失效，请重新短信登录"
+                account_results[key] = {
+                    "status": "auth_failed",
+                    "message": reason[:180],
+                    "reason": reason[:260],
+                    "summary": {},
+                }
+            elif timed_out or cancelled:
+                account_results[key] = _build_cn_fallback(rec, "任务在完成前被中止")
+            else:
+                acc_err = _pick_cn_acc_err(rec)
+                non_auth_err = ""
+                if acc_err and not _is_auth_error_text(acc_err):
+                    non_auth_err = acc_err
+                elif global_err and not _is_auth_error_text(global_err):
+                    non_auth_err = global_err
+                if non_auth_err:
+                    rsn = f"执行失败（退出码 {exit_code}）：{non_auth_err}" if exit_code not in (0, None) else non_auth_err
+                    account_results[key] = {
+                        "status": "error",
+                        "message": rsn[:180],
+                        "reason": rsn[:260],
+                        "summary": {},
+                    }
+                else:
+                    reason = (matched_fail[1] if matched_fail else "") or "凭据失效，请重新短信登录"
+                    account_results[key] = {
+                        "status": "auth_failed",
+                        "message": reason[:180],
+                        "reason": reason[:260],
+                        "summary": {},
+                    }
             continue
 
-        if cancelled and not rec["finished_live"] and not has_report_entry and mode == "full":
+        if (cancelled or timed_out) and not rec["finished_live"] and not has_report_entry and mode == "full":
             fail_count += 1
-            account_results[key] = {
-                "status": "error",
-                "message": "任务在完成前被中止",
-                "summary": {},
-            }
+            account_results[key] = _build_cn_fallback(rec, "任务在完成前被中止")
             continue
 
-        ok_count += 1
         unfinished = rec["unfinished"]
         summary_payload = {
             "credits_text": rec["credits_text"],
@@ -698,20 +823,36 @@ def parse_run_output(
             "unfinished": unfinished,
             "all_done": rec["all_done"],
         }
+
+        # 全流程模式下虽查到积分，但捕获到明确签到失败且无签到成功行，诚实标为失败并写出具体原因
+        if mode == "full" and rec["checkin_fail_lines"] and not rec["checkin_ok_seen"] and not rec["all_done"]:
+            fail_count += 1
+            detail = "；".join(rec["checkin_fail_lines"][:2])
+            reason = detail if detail.startswith(("每日签到", "签到")) else f"每日签到失败：{detail}"
+            account_results[key] = {
+                "status": "error",
+                "message": reason[:180],
+                "reason": reason[:260],
+                "summary": summary_payload,
+            }
+            continue
+
+        ok_count += 1
         if mode == "query":
             msg = "资产与成长状态查询完成"
         elif unfinished:
-            msg = f"签到正常，尚有未完成项：{'、'.join(unfinished[:3])}"
+            msg = f"今日签到成功（尚有未完成项：{'、'.join(unfinished[:3])}）"
         else:
             msg = "任务全部完成"
         account_results[key] = {
             "status": "ok",
             "message": msg,
+            "reason": "",
             "summary": summary_payload,
         }
 
     total_accounts = len(selected_keys)
-    if cancelled:
+    if cancelled or timed_out:
         overall_status = "cancelled"
     elif exit_code != 0:
         overall_status = "failed"
@@ -730,6 +871,7 @@ def parse_run_output(
                 "masked_phone": mask_phone(key),
                 "status": info.get("status", "unknown"),
                 "message": info.get("message", ""),
+                "reason": info.get("reason", ""),
                 "summary": info.get("summary", {}),
             }
         )
@@ -761,8 +903,9 @@ def parse_intl_run_output(
     mode: str,
     exit_code: int,
     cancelled: bool = False,
+    timed_out: bool = False,
 ) -> dict:
-    """解析国际版（workbuddy.ai）运行日志，精确区分凭据失效、风控受限与正常完成，严禁假绿。"""
+    """解析国际版（workbuddy.ai）运行日志，精确区分凭据失效、风控受限、超时中止与网络异常，严禁假绿。"""
     lines = str(log_text or "").splitlines()
     per_idx = {}
     cur_idx = None
@@ -786,6 +929,10 @@ def parse_intl_run_output(
                 "auth_failed": False,
                 "restricted": "",
                 "error_msg": "",
+                "error_lines": [],
+                "checkin_ok_seen": False,
+                "checkin_fail_lines": [],
+                "seen": True,
                 "has_data": False,
             }
         return per_idx[idx]
@@ -801,17 +948,22 @@ def parse_intl_run_output(
         r = _rec(cur_idx)
         stripped = line.strip()
 
+        if not _is_benign_log_line(stripped) and _CN_ERROR_LINE_RE.search(stripped):
+            clean_err = _humanize_exception_line(stripped)
+            if clean_err and clean_err not in r["error_lines"]:
+                r["error_lines"].append(clean_err)
+
         if "🚫" in stripped:
-            r["restricted"] = stripped.split("🚫", 1)[1].strip()[:120]
+            r["restricted"] = stripped.split("🚫", 1)[1].strip()[:140]
             continue
 
         if "HTTP 401" in stripped or "登录状态失效" in stripped or "未继续使用旧 AT" in stripped:
             if "续期" in stripped and "失败" in stripped:
                 r["auth_failed"] = True
-                r["error_msg"] = stripped.replace("❌", "").replace("⚠️", "").strip()[:120]
+                r["error_msg"] = _clean_reason_text(stripped, max_len=160)
             elif "没有 refresh token" in stripped or "仍返回 HTTP 401" in stripped or "登录状态失效" in stripped:
                 r["auth_failed"] = True
-                r["error_msg"] = stripped.replace("❌", "").replace("⚠️", "").strip()[:120]
+                r["error_msg"] = _clean_reason_text(stripped, max_len=160)
 
         if "🔑" in stripped and "令牌已续期" in stripped:
             r["refreshed"] = True
@@ -819,12 +971,20 @@ def parse_intl_run_output(
             continue
 
         if ("⚠️" in stripped or "❌" in stripped) and ("令牌续期失败" in stripped or "缺少 refresh token" in stripped or "续期异常" in stripped):
-            r["refresh_failed"] = stripped.replace("❌", "").replace("⚠️", "").strip()[:120]
+            r["refresh_failed"] = _humanize_exception_line(stripped)[:160]
             continue
 
-        if "❌" in stripped and ("异常:" in stripped or "积分回读失败:" in stripped or "领取:" in stripped):
+        if "领取:" in stripped and ("❌" in stripped or "失败" in stripped or "异常" in stripped) and "✅" not in stripped:
+            clean_fail = _humanize_exception_line(stripped)
+            if clean_fail and clean_fail not in r["checkin_fail_lines"]:
+                r["checkin_fail_lines"].append(clean_fail)
             if not r["error_msg"]:
-                r["error_msg"] = stripped.replace("❌", "").strip()[:120]
+                r["error_msg"] = clean_fail[:160]
+            continue
+
+        if "❌" in stripped and ("异常:" in stripped or "积分回读失败:" in stripped or "领取:" in stripped or "失败" in stripped):
+            if not r["error_msg"]:
+                r["error_msg"] = _humanize_exception_line(stripped)[:160]
             continue
 
         if "💰" in stripped:
@@ -858,11 +1018,14 @@ def parse_intl_run_output(
 
         if "探测:" in stripped:
             r["checkin_note"] = stripped.split("探测:", 1)[1].strip()[:80]
+            if any(kw in r["checkin_note"] for kw in ("已领取", "正常", "已签到", "完成")):
+                r["checkin_ok_seen"] = True
             r["has_data"] = True
             continue
 
         if "领取:" in stripped and "✅" in stripped:
             r["checkin_note"] = stripped.split("领取:", 1)[1].strip()[:80]
+            r["checkin_ok_seen"] = True
             r["has_data"] = True
             continue
 
@@ -894,6 +1057,34 @@ def parse_intl_run_output(
             r["has_data"] = True
             continue
 
+    global_err = extract_global_error_hint(log_text)
+
+    def _build_intl_fallback(rec_obj, default_zero_msg: str) -> dict:
+        if timed_out:
+            reason = "执行超时被自动终止（超出单次运行时间上限），该国际版账号未完成签到"
+            return {"status": "cancelled", "checkin_state": "cancelled", "message": reason, "reason": reason, "summary": {}}
+        if cancelled:
+            reason = (
+                "任务在执行该国际版账号期间被手动中止，签到未完成"
+                if (rec_obj and rec_obj.get("seen"))
+                else "任务在前面账号阶段被手动中止，尚未轮到该国际版账号执行"
+            )
+            return {"status": "cancelled", "checkin_state": "cancelled", "message": reason, "reason": reason, "summary": {}}
+        acc_err = extract_account_error_hint(rec_obj.get("error_lines") if rec_obj else [])
+        if acc_err:
+            reason = f"执行失败（退出码 {exit_code}）：{acc_err}" if exit_code not in (0, None) else acc_err
+        elif global_err:
+            reason = (
+                f"脚本异常退出（退出码 {exit_code}）：{global_err}"
+                if exit_code not in (0, None)
+                else f"上游接口或代理异常：{global_err}"
+            )
+        elif exit_code not in (0, None):
+            reason = f"国际版脚本异常退出（退出码 {exit_code}），未输出该账号结果，请点击「看日志」查看详细报错"
+        else:
+            reason = default_zero_msg
+        return {"status": "error", "message": reason[:180], "reason": reason[:260], "summary": {}}
+
     account_results = {}
     ok_count = 0
     fail_count = 0
@@ -902,39 +1093,38 @@ def parse_intl_run_output(
         rec = per_idx.get(idx)
         if not rec:
             fail_count += 1
-            account_results[key] = {
-                "status": "error",
-                "message": "任务已手动中止" if cancelled else "日志未返回该国际版账号结果",
-                "summary": {},
-            }
+            account_results[key] = _build_intl_fallback(
+                None,
+                "国际版引擎正常退出但未输出该账号回执（可能被上游跳过或代理无响应，点击「看日志」定位）",
+            )
             continue
 
         if mode == "refresh":
             if rec["refreshed"]:
                 ok_count += 1
-                account_results[key] = {"status": "ok", "message": "国际版令牌续期成功", "summary": {}}
+                account_results[key] = {"status": "ok", "message": "国际版令牌续期成功", "reason": "", "summary": {}}
             elif rec["refresh_failed"] or rec["auth_failed"]:
                 fail_count += 1
                 st = "auth_failed" if ("401" in rec["refresh_failed"] or rec["auth_failed"]) else "error"
+                rsn = rec["refresh_failed"] or rec["error_msg"] or "国际版令牌续期失败"
                 account_results[key] = {
                     "status": st,
-                    "message": rec["refresh_failed"] or rec["error_msg"] or "国际版令牌续期失败",
+                    "message": rsn[:180],
+                    "reason": rsn[:260],
                     "summary": {},
                 }
             else:
                 fail_count += 1
-                account_results[key] = {
-                    "status": "error",
-                    "message": "任务已中止" if cancelled else "未完成国际版令牌续期，请查看日志",
-                    "summary": {},
-                }
+                account_results[key] = _build_intl_fallback(rec, "未完成国际版令牌续期，请点击「看日志」查看详情")
             continue
 
         if rec["auth_failed"]:
             fail_count += 1
+            rsn = rec["error_msg"] or "国际版凭据已失效（HTTP 401），请重新网页授权登录"
             account_results[key] = {
                 "status": "auth_failed",
-                "message": rec["error_msg"] or "国际版凭据已失效（HTTP 401），请重新网页授权登录",
+                "message": rsn[:180],
+                "reason": rsn[:260],
                 "summary": {},
             }
             continue
@@ -943,7 +1133,8 @@ def parse_intl_run_output(
             fail_count += 1
             account_results[key] = {
                 "status": "error",
-                "message": rec["restricted"],
+                "message": rec["restricted"][:180],
+                "reason": rec["restricted"][:260],
                 "summary": {},
             }
             continue
@@ -952,21 +1143,20 @@ def parse_intl_run_output(
             fail_count += 1
             account_results[key] = {
                 "status": "error",
-                "message": rec["error_msg"],
+                "message": rec["error_msg"][:180],
+                "reason": rec["error_msg"][:260],
                 "summary": {},
             }
             continue
 
         if not rec["has_data"]:
             fail_count += 1
-            account_results[key] = {
-                "status": "error",
-                "message": "任务已中止" if cancelled else "未读取到国际版有效回执，请检查网络或代理",
-                "summary": {},
-            }
+            account_results[key] = _build_intl_fallback(
+                rec,
+                "未读取到国际版有效回执，请检查国际版网络或代理设置",
+            )
             continue
 
-        ok_count += 1
         summary_payload = {
             "credits_text": rec["credits_text"],
             "credits_num": rec["credits_num"],
@@ -978,6 +1168,19 @@ def parse_intl_run_output(
             "keepalive_ok": rec["keepalive_ok"],
             "web_ok": rec["web_ok"],
         }
+
+        if mode == "full" and rec["checkin_fail_lines"] and not rec["checkin_ok_seen"] and rec["report_ok"] is not True:
+            fail_count += 1
+            rsn = "；".join(rec["checkin_fail_lines"][:2])
+            account_results[key] = {
+                "status": "error",
+                "message": rsn[:180],
+                "reason": rsn[:260],
+                "summary": summary_payload,
+            }
+            continue
+
+        ok_count += 1
         msg_parts = []
         if rec["checkin_note"]:
             msg_parts.append(rec["checkin_note"])
@@ -995,12 +1198,13 @@ def parse_intl_run_output(
             msg = " · ".join(msg_parts[:3]) if msg_parts else "国际版执行完成"
         account_results[key] = {
             "status": "ok",
-            "message": msg[:120],
+            "message": msg[:140],
+            "reason": "",
             "summary": summary_payload,
         }
 
     total_accounts = len(selected_keys)
-    if cancelled:
+    if cancelled or timed_out:
         overall_status = "cancelled"
     elif exit_code != 0 and ok_count == 0:
         overall_status = "failed"
@@ -1019,6 +1223,7 @@ def parse_intl_run_output(
                 "masked_phone": mask_intl_uid(key),
                 "status": info.get("status", "unknown"),
                 "message": info.get("message", ""),
+                "reason": info.get("reason", ""),
                 "summary": info.get("summary", {}),
             }
         )
@@ -1263,6 +1468,8 @@ def build_run_telegram_report(mode: str, parsed: dict, duration_sec: float, edit
     acc_status_map = {
         "ok": "成功",
         "auth_failed": "凭据失效",
+        "cancelled": "已中止",
+        "rate_limited": "限流待补签",
         "error": "失败",
     }
     data = parsed if isinstance(parsed, dict) else {}
@@ -1328,9 +1535,9 @@ def build_run_telegram_report(mode: str, parsed: dict, duration_sec: float, edit
                     if exp_detail.get("soon_points") and exp_detail["soon_points"] > exp_detail["nearest_points"]:
                         exp_brief += f"（{exp_detail.get('soon_days', 7)}天内 {exp_detail['soon_points']} 分）"
                     detail_parts.append(exp_brief)
-            msg_text = sanitize_log_line(str(acc.get("message") or "").strip())
+            msg_text = sanitize_log_line(str(acc.get("reason") or acc.get("message") or "").strip())
             if msg_text:
-                detail_parts.append(msg_text[:60])
+                detail_parts.append(msg_text[:80])
             joined = " | ".join(detail_parts) if detail_parts else "无附加摘要"
             lines.append(sanitize_log_line(f"{idx}. {safe_phone} [{st_cn}]：{joined}"))
     return title, "\n".join(lines)
@@ -2927,6 +3134,7 @@ class RunManager:
                         mode=mode,
                         exit_code=exit_code,
                         cancelled=cancelled,
+                        timed_out=timed_out,
                     )
                 elif is_intl:
                     parsed = parse_intl_run_output(
@@ -2935,6 +3143,7 @@ class RunManager:
                         mode=mode,
                         exit_code=exit_code,
                         cancelled=cancelled,
+                        timed_out=timed_out,
                     )
                 else:
                     parsed = parse_run_output(
@@ -2943,6 +3152,7 @@ class RunManager:
                         mode=mode,
                         exit_code=exit_code,
                         cancelled=cancelled,
+                        timed_out=timed_out,
                     )
             except Exception as exc:
                 full_log += f"\n[{now_str()}] [面板告警] 解析任务结果异常：{exc}"
@@ -2963,11 +3173,27 @@ class RunManager:
                             synced_creds = json.loads(sync_file_path.read_text(encoding="utf-8"))
                         except Exception:
                             synced_creds = {}
-                    self.store.platforms.sync_back_after_run(edition, parsed["account_results"], synced_creds)
+                    self.store.platforms.sync_back_after_run(
+                        edition,
+                        parsed["account_results"],
+                        synced_creds,
+                        mode=mode,
+                        run_id=run_id,
+                    )
                 elif is_intl:
-                    self.store.sync_back_from_intl_engine_state(selected_keys, parsed["account_results"])
+                    self.store.sync_back_from_intl_engine_state(
+                        selected_keys,
+                        parsed["account_results"],
+                        mode=mode,
+                        run_id=run_id,
+                    )
                 else:
-                    self.store.sync_back_from_engine_state(selected_keys, parsed["account_results"])
+                    self.store.sync_back_from_engine_state(
+                        selected_keys,
+                        parsed["account_results"],
+                        mode=mode,
+                        run_id=run_id,
+                    )
             except Exception as exc:
                 full_log += f"\n[{now_str()}] [面板告警] 回写令牌保险库异常：{exc}"
 

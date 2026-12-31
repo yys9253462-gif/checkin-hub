@@ -1359,6 +1359,45 @@
     await pollSelectedRun(seq, true);
   }
 
+  // 签到状态框「看日志 ↗」直达入口：带有效 run_id 直开该次详情，无 run_id 则切换至对应平台日志列表
+  async function openCheckinRunLog(runId, edition) {
+    const numericId = Number(runId);
+    const ed = String(edition || "").trim().toLowerCase();
+    const validEd = ALL_PLATFORM_IDS.indexOf(ed) !== -1 ? ed : "";
+
+    const syncRunsEditionFilterUI = (targetEd) => {
+      state.runsEdition = targetEd;
+      document.querySelectorAll("#runs-edition-filters [data-runs-edition]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.runsEdition === targetEd);
+      });
+    };
+
+    if (Number.isFinite(numericId) && numericId > 0) {
+      if (state.runsEdition !== "all" && state.runsEdition !== validEd) {
+        syncRunsEditionFilterUI("all");
+      }
+      try {
+        await openRunLog(numericId, false);
+      } catch (err) {
+        if (err && err.status === 404) {
+          showToast("历史日志 #" + numericId + " 已被清理，已为你展示最近执行流水", "warn");
+          syncRunsEditionFilterUI(validEd || "all");
+          await loadRunsList(false);
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    syncRunsEditionFilterUI(validEd || "all");
+    if (state.tab !== "logs") {
+      switchTab("logs");
+    } else {
+      await loadRunsList(false);
+    }
+  }
+
   async function pollSelectedRun(expectedSeq, isInitialLoad) {
     if (!state.selectedRunId) return;
     if (state.livePolling && !isInitialLoad) return;
@@ -2945,6 +2984,14 @@
         setOverviewAccountFilter("all");
         return;
       }
+      if (btn.dataset.ovQuickFilter) {
+        setOverviewAccountFilter(btn.dataset.ovQuickFilter);
+        return;
+      }
+      if (btn.dataset.openRunLog !== undefined) {
+        openCheckinRunLog(btn.dataset.openRunLog, btn.dataset.logEdition || "").catch((e) => showToast(e.message, true));
+        return;
+      }
       if (btn.dataset.resetAccFilter) {
         state.accountSearch = "";
         const inp = $("account-search-input");
@@ -3895,6 +3942,7 @@
   Hub.actions = Object.assign(Hub.actions || {}, {
     enterLoginView,
     openRunLog,
+    openCheckinRunLog,
   });
 
   document.addEventListener("DOMContentLoaded", boot);

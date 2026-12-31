@@ -151,7 +151,7 @@
           <div class="ver-rows">
             <div class="ver-row">
               <span class="ver-lbl">面板</span>
-              <span id="sidebar-ver-panel-val" class="ver-num">v2.2.0</span>
+              <span id="sidebar-ver-panel-val" class="ver-num">v2.2.1</span>
               <span id="sidebar-ver-panel-tag" class="ver-pill is-muted">待检</span>
             </div>
             <div class="ver-row">
@@ -368,10 +368,12 @@
             </div>
             <span id="overview-total-credits" class="credit-sum-chip hidden"></span>
             <span id="overview-expiring-credits" class="credit-exp-sum-chip hidden"></span>
+            <span id="overview-checkin-summary" class="checkin-sum-bar hidden"></span>
           </div>
           <div class="btn-group">
             <div id="overview-account-filters" class="seg-group" role="tablist" aria-label="总览账号筛选">
               <button type="button" class="seg-btn active" data-ov-filter="all">全部</button>
+              <button type="button" class="seg-btn" data-ov-filter="checkin_failed">签到失败</button>
               <button type="button" class="seg-btn" data-ov-filter="attention">预警与失效</button>
               <button type="button" class="seg-btn" data-ov-filter="healthy">正常</button>
               <button type="button" class="seg-btn" data-ov-filter="paused">已暂停</button>

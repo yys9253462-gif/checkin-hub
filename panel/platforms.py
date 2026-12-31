@@ -25,15 +25,20 @@ from .platform_parsers import (
     parse_platform_run_output,
 )
 from .storage import (
+    CHECKIN_RUN_MODES,
     CONTROL_CHAR_RE,
     TZ_SHANGHAI,
     _atomic_write_json,
     _parse_int_in_range,
     _validate_proxy_url,
+    apply_run_result_to_vault_entry,
+    build_account_checkin_status,
     clean_points_number,
     decode_jwt_payload,
+    extract_checkin_status_fields,
     mask_secret_preview,
     now_str,
+    summarize_accounts_checkin_stats,
 )
 
 # 全部支持平台按界面展示顺序排列（前两项为既有 WorkBuddy 双区，100% 保留原有存储与路由）
@@ -1285,6 +1290,7 @@ def build_public_platform_account(pid: str, account_id: str, entry: dict) -> dic
         "last_run_at": str(entry.get("last_run_at") or ""),
         "last_run_status": last_status,
         "last_run_message": str(entry.get("last_run_message") or ""),
+        "checkin_status": build_account_checkin_status(entry),
         "last_credits": entry.get("last_credits"),
         "last_credits_text": str(entry.get("last_credits_text") or ""),
         "last_streak": str(entry.get("last_streak") or ""),
@@ -1875,6 +1881,7 @@ class PlatformVaultStore:
             )
             label = remark or normalized_item.get("label") or old.get("label") or default_label
 
+            persisted_ck = extract_checkin_status_fields(old, clear_auth_failed=True)
             entry = {
                 "account_id": aid,
                 "default_label": default_label,
@@ -1896,6 +1903,7 @@ class PlatformVaultStore:
                 "last_expiry_text": old.get("last_expiry_text", ""),
                 "needs_manual_action": False if old.get("last_run_status") == "auth_failed" else bool(old.get("needs_manual_action", False)),
                 "manual_action_url": old.get("manual_action_url", ""),
+                **persisted_ck,
             }
             vault[aid] = entry
             self.save_vault(pid, vault)
@@ -1952,9 +1960,17 @@ class PlatformVaultStore:
                 selected.append((aid, copy.deepcopy(ent)))
         return selected
 
-    def sync_back_after_run(self, pid: str, account_results: dict, synced_creds: dict = None) -> None:
-        """执行结束后原子回写轮换后的新令牌与最新账号状态/积分摘要。"""
+    def sync_back_after_run(
+        self,
+        pid: str,
+        account_results: dict,
+        synced_creds: dict = None,
+        mode: str = "full",
+        run_id: int = 0,
+    ) -> None:
+        """执行结束后原子回写轮换后的新令牌与最新账号状态/积分摘要（查资产与续期绝不覆盖签到记录）。"""
         ts = now_str()
+        mode_clean = str(mode or "full").strip().lower() or "full"
         with self._lock:
             vault = self.load_vault(pid)
             changed = False
@@ -1974,6 +1990,7 @@ class PlatformVaultStore:
                 if aid not in vault or not isinstance(res, dict):
                     continue
                 ent = vault[aid]
+                apply_run_result_to_vault_entry(ent, res, ts, mode=mode_clean, run_id=run_id)
                 ent["last_run_at"] = ts
                 ent["last_run_status"] = str(res.get("status") or "error")
                 ent["last_run_message"] = str(res.get("message") or "")[:180]
@@ -1985,8 +2002,13 @@ class PlatformVaultStore:
                     ent["last_streak"] = str(res["streak"])[:32]
                 if res.get("expiry_text"):
                     ent["last_expiry_text"] = str(res["expiry_text"])[:80]
-                ent["needs_manual_action"] = bool(res.get("needs_manual_action", False))
-                ent["manual_action_url"] = str(res.get("manual_action_url") or "")
+                if (
+                    mode_clean in CHECKIN_RUN_MODES
+                    or res.get("needs_manual_action")
+                    or str(res.get("status") or "").lower() == "auth_failed"
+                ):
+                    ent["needs_manual_action"] = bool(res.get("needs_manual_action", False))
+                    ent["manual_action_url"] = str(res.get("manual_action_url") or "")
                 changed = True
 
             if changed:
@@ -2003,6 +2025,7 @@ class PlatformVaultStore:
                 has_credits = True
             if a.get("needs_manual_action"):
                 manual_cnt += 1
+        ck_stats = summarize_accounts_checkin_stats(accounts)
         return {
             "total_accounts": len(accounts),
             "enabled_accounts": sum(1 for a in accounts if a["enabled"]),
@@ -2012,4 +2035,5 @@ class PlatformVaultStore:
             "paused_accounts": sum(1 for a in accounts if a["health"] == "paused"),
             "total_credits": clean_points_number(tot_credits) if has_credits else 0,
             "manual_action_accounts": manual_cnt,
+            **ck_stats,
         }

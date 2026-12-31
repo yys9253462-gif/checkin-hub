@@ -187,6 +187,672 @@ CREDIT_WINDOW_SEG_RE = re.compile(
 )
 
 
+# 签到类与非签到类执行模式集合（用于隔离签到结果与纯查询/续期运维操作）
+CHECKIN_RUN_MODES = frozenset({"full", "sign_retry", "report_only"})
+NON_CHECKIN_RUN_MODES = frozenset({"query", "refresh"})
+
+# 独立签到持久化字段清单
+CHECKIN_PERSIST_FIELDS = (
+    "last_checkin_at",
+    "last_checkin_date",
+    "last_checkin_status",
+    "last_checkin_message",
+    "last_checkin_reason",
+    "last_checkin_mode",
+    "last_checkin_run_id",
+)
+
+# 匹配 YYYY-MM-DD HH:MM(:SS) 日期时间前缀
+_DATE_TIME_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2})(?::\d{2})?)?")
+# 匹配 Trae 仅查询模式输出的资产摘要行
+_TRAE_QUERY_MSG_RE = re.compile(r"^已用\s*[\d,.]+\s*·\s*剩余\s*[\d,.]+")
+
+# 老数据占位初始文案（导入或更新凭据后尚未运行）
+_INITIAL_PLACEHOLDER_KEYWORDS = (
+    "刚导入，尚未运行",
+    "刚接入国际版，尚未运行",
+    "凭据已更新，等待下次执行",
+    "国际版凭据已更新，等待下次执行",
+)
+
+# 老数据仅续期文案识别词
+_LEGACY_REFRESH_KEYWORDS = (
+    "刷新令牌续期成功",
+    "令牌检查完成",
+    "国际版令牌续期成功",
+    "Qoder 令牌续期成功",
+    "令牌续期成功",
+)
+
+# 老数据仅查资产文案识别词
+_LEGACY_QUERY_KEYWORDS = (
+    "资产与成长状态查询完成",
+    "国际版资产查询完成",
+    "积分查询完成",
+    "仅查询资产",
+)
+
+# 凭据失效语义关键词
+_AUTH_FAILED_KEYWORDS = (
+    "凭据失效",
+    "凭据已失效",
+    "未授权",
+    "HTTP 401",
+    "登录态失效",
+    "登录状态失效",
+    "刷新令牌已失效",
+    "刷新令牌失效",
+    "token失效",
+    "token 失效",
+    "鉴权失败",
+    "重新短信登录",
+    "重新网页授权",
+    "重新微信扫码",
+    "重新登录",
+    "invalid_grant",
+    "token revoked",
+    "没有 refresh_token",
+    "没有 refresh token",
+)
+
+# 任务中止与超时语义关键词
+_CANCELLED_KEYWORDS = (
+    "中止",
+    "超时被自动终止",
+    "执行超时",
+)
+
+# 限流与待补签语义关键词
+_RATE_LIMITED_KEYWORDS = (
+    "限流",
+    "9074",
+    "冷却",
+    "待重试",
+    "待补签",
+    "仍待下一轮补签",
+    "参与用户太多",
+)
+
+# 需人工领取（滑块）语义关键词
+_MANUAL_CLAIM_KEYWORDS = (
+    "滑块",
+    "人工前往官网",
+    "人工领取",
+    "需人工",
+    "尚未发放",
+    "尚未同步",
+)
+
+# 待开窗 / 暂未下发语义关键词
+_WINDOW_PENDING_KEYWORDS = (
+    "10:00",
+    "未开窗",
+    "暂未给该账号下发",
+    "签到已受理",
+    "才刷新",
+)
+
+# 一般失败与异常语义关键词
+_GENERIC_FAIL_KEYWORDS = (
+    "失败",
+    "异常",
+    "未返回",
+    "未采集",
+    "未识别",
+    "中断",
+    "受限",
+    "拦截",
+    "出错",
+    "错误",
+    "超时",
+    "未完成",
+)
+
+
+def _extract_date_and_short_time(ts_str: str, today_str: str) -> tuple:
+    """将时间字符串解析为 (YYYY-MM-DD, 简短展示时间)。"""
+    raw = str(ts_str or "").strip()
+    if not raw:
+        return "", ""
+    m = _DATE_TIME_PREFIX_RE.match(raw)
+    if not m:
+        return "", raw[:16]
+    date_part = m.group(1)
+    hhmm = m.group(2) or ""
+    if date_part == today_str:
+        short = f"今日 {hhmm}" if hhmm else "今日"
+    else:
+        mmdd = date_part[5:]
+        short = f"{mmdd} {hhmm}" if hhmm else mmdd
+    return date_part, short
+
+
+def _is_initial_placeholder_msg(msg: str) -> bool:
+    text = str(msg or "").strip()
+    if not text:
+        return True
+    return any(kw in text for kw in _INITIAL_PLACEHOLDER_KEYWORDS)
+
+
+def _infer_legacy_non_checkin_op(msg: str) -> str:
+    """识别老数据中仅查询资产或仅续期令牌的成功文案，防止误判为已签到。"""
+    text = str(msg or "").strip()
+    if not text:
+        return ""
+    if any(kw in text for kw in _LEGACY_REFRESH_KEYWORDS):
+        return "refresh"
+    if any(kw in text for kw in _LEGACY_QUERY_KEYWORDS):
+        return "query"
+    if _TRAE_QUERY_MSG_RE.match(text):
+        return "query"
+    if "查询完成" in text and "补签" not in text and "签到" not in text:
+        return "query"
+    return ""
+
+
+def _classify_non_ok_text(text: str) -> str:
+    """依据异常/提示文案细分非成功状态。"""
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    if any(kw in s for kw in _AUTH_FAILED_KEYWORDS):
+        return "auth_failed"
+    if any(kw in s for kw in _CANCELLED_KEYWORDS):
+        return "cancelled"
+    if any(kw in s for kw in _RATE_LIMITED_KEYWORDS):
+        return "rate_limited"
+    if any(kw in s for kw in _MANUAL_CLAIM_KEYWORDS) or any(kw in s for kw in _WINDOW_PENDING_KEYWORDS):
+        return "pending"
+    if any(kw in s for kw in _GENERIC_FAIL_KEYWORDS):
+        return "failed"
+    return ""
+
+
+def _build_last_op_note(
+    last_run_mode: str,
+    last_run_at: str,
+    last_run_id: int,
+    raw_last_status: str,
+    checkin_time: str,
+    checkin_run_id: int,
+    today_str: str,
+) -> str:
+    """若最近一次运维操作为查资产/续期且晚于上次签到，生成轻量提示文案。"""
+    if last_run_mode not in NON_CHECKIN_RUN_MODES or not last_run_at:
+        return ""
+    is_newer = (
+        not checkin_time
+        or last_run_at > checkin_time
+        or (last_run_at == checkin_time and last_run_id > 0 and last_run_id != checkin_run_id)
+    )
+    if not is_newer:
+        return ""
+    _, short_op = _extract_date_and_short_time(last_run_at, today_str)
+    if last_run_mode == "query":
+        verb = "已查资产" if raw_last_status in ("", "ok", "already", "pending") else "查资产失败"
+    else:
+        verb = "已续期" if raw_last_status in ("", "ok", "already") else "续期失败"
+    return f"{short_op} {verb}".strip()
+
+
+def build_account_checkin_status(entry: dict, today_str: str = None) -> dict:
+    """生成全部 8 大平台统一的结构化签到状态与失败原因对象，100% 兼容老数据。"""
+    ent = entry if isinstance(entry, dict) else {}
+    today = str(today_str or "").strip() or now_shanghai().strftime("%Y-%m-%d")
+
+    raw_last_status = str(ent.get("last_status") or ent.get("last_run_status") or "").strip().lower()
+    raw_last_msg = str(ent.get("last_message") or ent.get("last_run_message") or "").strip()
+    raw_last_at = str(ent.get("last_run_at") or "").strip()
+    last_run_mode = str(ent.get("last_run_mode") or "").strip().lower()
+    try:
+        last_run_id = int(ent.get("last_run_id") or 0)
+    except (TypeError, ValueError):
+        last_run_id = 0
+    needs_manual = bool(ent.get("needs_manual_action", False))
+
+    persisted_at = str(ent.get("last_checkin_at") or "").strip()
+    persisted_date = str(ent.get("last_checkin_date") or "").strip()
+    persisted_status = str(ent.get("last_checkin_status") or "").strip().lower()
+    persisted_msg = str(ent.get("last_checkin_message") or "").strip()
+    persisted_reason = str(ent.get("last_checkin_reason") or "").strip()
+    persisted_mode = str(ent.get("last_checkin_mode") or "").strip().lower()
+    try:
+        persisted_run_id = int(ent.get("last_checkin_run_id") or 0)
+    except (TypeError, ValueError):
+        persisted_run_id = 0
+
+    has_persisted = bool(persisted_at or persisted_status)
+
+    def _result(
+        state: str,
+        label: str,
+        is_today: bool,
+        ts: str,
+        short_t: str,
+        summary: str,
+        reason: str,
+        run_id: int,
+        mode: str,
+        op_note: str,
+    ) -> dict:
+        return {
+            "state": state,
+            "label": label,
+            "is_today": bool(is_today),
+            "time": ts,
+            "short_time": short_t,
+            "summary": summary,
+            "reason": reason,
+            "run_id": int(run_id or 0),
+            "mode": str(mode or ""),
+            "last_op_note": str(op_note or ""),
+        }
+
+    # 若外部直接把老字段 last_status / last_run_status 置为 auth_failed，必须优先反映凭据失效
+    if raw_last_status == "auth_failed" and (not has_persisted or persisted_status != "auth_failed"):
+        eff_time = raw_last_at or persisted_at
+        d_part, short_t = _extract_date_and_short_time(eff_time, today)
+        eff_reason = raw_last_msg or persisted_reason or "账号凭据已失效，请重新登录或导入有效令牌"
+        return _result(
+            state="auth_failed",
+            label="凭据已失效",
+            is_today=bool(d_part and d_part == today),
+            ts=eff_time,
+            short_t=short_t,
+            summary="",
+            reason=eff_reason,
+            run_id=last_run_id or persisted_run_id,
+            mode=last_run_mode or persisted_mode,
+            op_note="",
+        )
+
+    if has_persisted:
+        ck_time = persisted_at
+        ck_date, short_t = _extract_date_and_short_time(ck_time, today)
+        if not ck_date and persisted_date:
+            ck_date = persisted_date
+            if not short_t:
+                short_t = "今日" if ck_date == today else ck_date[5:]
+        ck_status = persisted_status
+        ck_msg = persisted_msg
+        ck_reason = persisted_reason
+        ck_mode = persisted_mode
+        ck_run_id = persisted_run_id
+        op_note = _build_last_op_note(
+            last_run_mode, raw_last_at, last_run_id, raw_last_status, ck_time, ck_run_id, today
+        )
+    else:
+        # 尚无 last_checkin_* 字段：识别纯 query/refresh、全新未跑与老数据平滑推断
+        if last_run_mode in NON_CHECKIN_RUN_MODES and raw_last_status != "auth_failed":
+            op_note = _build_last_op_note(
+                last_run_mode, raw_last_at, last_run_id, raw_last_status, "", 0, today
+            )
+            return _result(
+                state="never",
+                label="尚未签到",
+                is_today=False,
+                ts="",
+                short_t="",
+                summary="尚未执行签到",
+                reason="",
+                run_id=0,
+                mode="",
+                op_note=op_note,
+            )
+
+        if not raw_last_at and raw_last_status in ("", "pending") and _is_initial_placeholder_msg(raw_last_msg):
+            return _result(
+                state="never",
+                label="尚未签到",
+                is_today=False,
+                ts="",
+                short_t="",
+                summary="尚未执行签到",
+                reason="",
+                run_id=0,
+                mode="",
+                op_note="",
+            )
+
+        # 老数据无 last_run_mode：识别非签到成功文案，绝不把查资产/续期伪装为今日已签到
+        legacy_op = _infer_legacy_non_checkin_op(raw_last_msg) if not last_run_mode else ""
+        if legacy_op in NON_CHECKIN_RUN_MODES and raw_last_status in ("", "ok", "already"):
+            _, short_op = _extract_date_and_short_time(raw_last_at, today)
+            verb = "已查资产" if legacy_op == "query" else "已续期"
+            op_note = f"{short_op} {verb}".strip() if short_op else verb
+            tip = "尚未执行签到（上次仅查询资产）" if legacy_op == "query" else "尚未执行签到（上次仅续期令牌）"
+            return _result(
+                state="never",
+                label="尚未签到",
+                is_today=False,
+                ts="",
+                short_t="",
+                summary=tip,
+                reason="",
+                run_id=0,
+                mode="",
+                op_note=op_note,
+            )
+
+        # 凭据刚更新但保留过旧 last_run_at 时，若文案已是占位提示且状态为 pending，也视为待首次签到
+        if raw_last_status == "pending" and _is_initial_placeholder_msg(raw_last_msg) and not needs_manual:
+            return _result(
+                state="never",
+                label="尚未签到",
+                is_today=False,
+                ts="",
+                short_t="",
+                summary="凭据已就绪，尚未执行签到",
+                reason="",
+                run_id=0,
+                mode="",
+                op_note="",
+            )
+
+        ck_time = raw_last_at
+        ck_date, short_t = _extract_date_and_short_time(ck_time, today)
+        ck_status = raw_last_status
+        ck_msg = raw_last_msg
+        ck_reason = "" if ck_status in ("ok", "already", "success") else raw_last_msg
+        ck_mode = last_run_mode
+        ck_run_id = last_run_id
+        op_note = ""
+
+    is_today = bool(ck_date and ck_date == today)
+    combined_text = ck_reason or ck_msg
+
+    # 1. 凭据已失效
+    inferred_kind = _classify_non_ok_text(combined_text)
+    if ck_status == "auth_failed" or (ck_status in ("error", "failed", "") and inferred_kind == "auth_failed"):
+        return _result(
+            state="auth_failed",
+            label="凭据已失效",
+            is_today=is_today,
+            ts=ck_time,
+            short_t=short_t,
+            summary="",
+            reason=combined_text or "账号凭据已失效，请重新登录或导入有效令牌",
+            run_id=ck_run_id,
+            mode=ck_mode,
+            op_note=op_note,
+        )
+
+    # 2. 任务中止 / 超时终止
+    if ck_status == "cancelled" or (ck_status in ("error", "failed", "") and inferred_kind == "cancelled"):
+        return _result(
+            state="cancelled",
+            label="今日任务中止" if is_today else "任务已中止",
+            is_today=is_today,
+            ts=ck_time,
+            short_t=short_t,
+            summary="",
+            reason=combined_text or "任务在完成前被中止，签到未完成",
+            run_id=ck_run_id,
+            mode=ck_mode,
+            op_note=op_note,
+        )
+
+    # 3. 限流待补签
+    if ck_status == "rate_limited" or (
+        ck_status in ("error", "failed", "pending", "ok", "") and inferred_kind == "rate_limited"
+    ):
+        return _result(
+            state="rate_limited",
+            label="限流待补签",
+            is_today=is_today,
+            ts=ck_time,
+            short_t=short_t,
+            summary="",
+            reason=combined_text or "触发上游限流冷却，等待后续自动补签",
+            run_id=ck_run_id,
+            mode=ck_mode,
+            op_note=op_note,
+        )
+
+    # 4. 签到成功（按北京时间今日 vs 非今日区分 success 与 not_today）
+    if ck_status in ("ok", "already", "success"):
+        if is_today:
+            return _result(
+                state="success",
+                label="今日已签到",
+                is_today=True,
+                ts=ck_time,
+                short_t=short_t,
+                summary=ck_msg or "今日签到已完成",
+                reason="",
+                run_id=ck_run_id,
+                mode=ck_mode,
+                op_note=op_note,
+            )
+        last_tip = f"今日尚未执行签到 · 上次成功（{short_t}）" if short_t else "今日尚未执行签到"
+        return _result(
+            state="not_today",
+            label="今日待签到",
+            is_today=False,
+            ts=ck_time,
+            short_t=short_t,
+            summary=last_tip,
+            reason="",
+            run_id=ck_run_id,
+            mode=ck_mode,
+            op_note=op_note,
+        )
+
+    # 5. 待人工领取（滑块）/ 待开窗
+    if ck_status == "pending" or inferred_kind == "pending":
+        is_manual = needs_manual or any(kw in combined_text for kw in _MANUAL_CLAIM_KEYWORDS)
+        if is_today or (not ck_time and is_manual):
+            lbl = "需人工领取" if is_manual else "待开窗"
+            default_rsn = (
+                "上游要求人工前往官网完成滑块领取"
+                if is_manual
+                else "当前尚未到活动开窗时间，稍后自动重试"
+            )
+            return _result(
+                state="pending",
+                label=lbl,
+                is_today=is_today,
+                ts=ck_time,
+                short_t=short_t,
+                summary="",
+                reason=combined_text or default_rsn,
+                run_id=ck_run_id,
+                mode=ck_mode,
+                op_note=op_note,
+            )
+        if ck_time:
+            brief = combined_text[:60]
+            tip = f"今日尚未执行签到 · 上次（{short_t}）：{brief}" if brief else f"今日尚未执行签到 · 上次（{short_t}）"
+            return _result(
+                state="not_today",
+                label="今日待签到",
+                is_today=False,
+                ts=ck_time,
+                short_t=short_t,
+                summary=tip,
+                reason="",
+                run_id=ck_run_id,
+                mode=ck_mode,
+                op_note=op_note,
+            )
+        return _result(
+            state="never",
+            label="尚未签到",
+            is_today=False,
+            ts="",
+            short_t="",
+            summary="尚未执行签到",
+            reason="",
+            run_id=0,
+            mode="",
+            op_note=op_note,
+        )
+
+    # 6. 一般签到失败
+    if ck_status in ("error", "failed") or inferred_kind == "failed":
+        return _result(
+            state="failed",
+            label="今日签到失败" if is_today else "上次签到失败",
+            is_today=is_today,
+            ts=ck_time,
+            short_t=short_t,
+            summary="",
+            reason=combined_text or "签到执行失败，请点击「看日志」查看详细报错",
+            run_id=ck_run_id,
+            mode=ck_mode,
+            op_note=op_note,
+        )
+
+    # 7. 兜底从未签到
+    return _result(
+        state="never",
+        label="尚未签到",
+        is_today=False,
+        ts=ck_time,
+        short_t=short_t,
+        summary="尚未执行签到",
+        reason="",
+        run_id=ck_run_id,
+        mode=ck_mode,
+        op_note=op_note,
+    )
+
+
+def extract_checkin_status_fields(old: dict, clear_auth_failed: bool = False) -> dict:
+    """在凭据更新重建保险库条目时无损保留独立签到字段，并在恢复失效账号时清除旧 auth_failed 状态。"""
+    src = old if isinstance(old, dict) else {}
+    old_ck_st = str(src.get("last_checkin_status") or "").strip().lower()
+    old_last_st = str(src.get("last_status") or src.get("last_run_status") or "").strip().lower()
+    should_clear = bool(clear_auth_failed and (old_ck_st == "auth_failed" or old_last_st == "auth_failed"))
+
+    out = {
+        "last_run_mode": str(src.get("last_run_mode") or ""),
+        "last_run_id": int(src.get("last_run_id") or 0),
+    }
+    if should_clear:
+        out.update(
+            {
+                "last_checkin_at": "",
+                "last_checkin_date": "",
+                "last_checkin_status": "",
+                "last_checkin_message": "",
+                "last_checkin_reason": "",
+                "last_checkin_mode": "",
+                "last_checkin_run_id": 0,
+            }
+        )
+    else:
+        out.update(
+            {
+                "last_checkin_at": str(src.get("last_checkin_at") or ""),
+                "last_checkin_date": str(src.get("last_checkin_date") or ""),
+                "last_checkin_status": str(src.get("last_checkin_status") or ""),
+                "last_checkin_message": str(src.get("last_checkin_message") or ""),
+                "last_checkin_reason": str(src.get("last_checkin_reason") or ""),
+                "last_checkin_mode": str(src.get("last_checkin_mode") or ""),
+                "last_checkin_run_id": int(src.get("last_checkin_run_id") or 0),
+            }
+        )
+    return out
+
+
+def apply_run_result_to_vault_entry(
+    entry: dict,
+    res: dict,
+    run_time: str,
+    mode: str = "full",
+    run_id: int = 0,
+) -> None:
+    """将本次执行结果按模式隔离写入保险库条目：查资产/续期绝不覆盖已有签到记录。"""
+    mode_clean = str(mode or "full").strip().lower() or "full"
+    try:
+        rid_int = int(run_id or 0)
+    except (TypeError, ValueError):
+        rid_int = 0
+    run_date = str(run_time or "")[:10]
+
+    res_status = str((res or {}).get("status") or "ok").strip().lower()
+    res_ck_state = str((res or {}).get("checkin_state") or "").strip().lower()
+    effective_status = res_ck_state or res_status
+    res_msg = str((res or {}).get("message") or "").strip()
+    res_reason = str((res or {}).get("reason") or "").strip()
+
+    # 若即将执行非签到模式且条目尚无 last_checkin_*，先平滑固化老数据中的历史签到，避免被本次查资产/续期冲掉
+    has_persisted = bool(entry.get("last_checkin_at") or entry.get("last_checkin_status"))
+    if mode_clean not in CHECKIN_RUN_MODES and res_status != "auth_failed" and not has_persisted:
+        prev = build_account_checkin_status(entry)
+        if prev["state"] != "never" and prev["time"]:
+            state_to_ck = {
+                "success": "ok",
+                "not_today": "ok",
+                "failed": "error",
+                "auth_failed": "auth_failed",
+                "rate_limited": "rate_limited",
+                "pending": "pending",
+                "cancelled": "cancelled",
+            }
+            entry["last_checkin_at"] = prev["time"]
+            entry["last_checkin_date"] = prev["time"][:10]
+            entry["last_checkin_status"] = state_to_ck.get(prev["state"], "error")
+            entry["last_checkin_message"] = str(
+                entry.get("last_message") or entry.get("last_run_message") or prev["summary"] or prev["reason"]
+            )[:200]
+            entry["last_checkin_reason"] = prev["reason"][:260]
+            entry["last_checkin_mode"] = str(prev.get("mode") or "")
+            entry["last_checkin_run_id"] = int(prev.get("run_id") or 0)
+
+    entry["last_run_mode"] = mode_clean
+    entry["last_run_id"] = rid_int
+
+    if mode_clean in CHECKIN_RUN_MODES or res_status == "auth_failed":
+        entry["last_checkin_at"] = run_time
+        entry["last_checkin_date"] = run_date
+        entry["last_checkin_status"] = effective_status
+        entry["last_checkin_message"] = res_msg[:200]
+        if effective_status in ("ok", "already", "success"):
+            entry["last_checkin_reason"] = ""
+        else:
+            entry["last_checkin_reason"] = (res_reason or res_msg)[:260]
+        entry["last_checkin_mode"] = mode_clean
+        entry["last_checkin_run_id"] = rid_int
+    elif mode_clean == "refresh" and res_status == "ok":
+        # 手动/批量刷新令牌成功时，若此前挂着凭据失效标记，同步清除以便恢复正常签到
+        if str(entry.get("last_checkin_status") or "").strip().lower() == "auth_failed":
+            entry["last_checkin_at"] = ""
+            entry["last_checkin_date"] = ""
+            entry["last_checkin_status"] = ""
+            entry["last_checkin_message"] = ""
+            entry["last_checkin_reason"] = ""
+            entry["last_checkin_mode"] = ""
+            entry["last_checkin_run_id"] = 0
+
+
+def summarize_accounts_checkin_stats(accounts: list) -> dict:
+    """汇总全部 8 大平台一致口径的今日签到统计指标（已暂停且未成功账号不产生失败/待签误报）。"""
+    today_ok = 0
+    today_fail = 0
+    today_pending = 0
+    for acc in accounts or []:
+        if not isinstance(acc, dict):
+            continue
+        cs = acc.get("checkin_status") if isinstance(acc.get("checkin_status"), dict) else {}
+        st = str(cs.get("state") or "never").strip().lower()
+        enabled = bool(acc.get("enabled", True))
+        if st == "success":
+            today_ok += 1
+        elif not enabled:
+            continue
+        elif st in ("failed", "auth_failed", "cancelled", "rate_limited"):
+            today_fail += 1
+        else:
+            today_pending += 1
+    return {
+        "checkin_today_ok": today_ok,
+        "checkin_today_fail": today_fail,
+        "checkin_today_pending": today_pending,
+    }
+
+
 def _parse_ref_date(ref_run_at: str, default_date: datetime.date) -> datetime.date:
     text = str(ref_run_at or "").strip()
     if len(text) >= 10:
@@ -1467,7 +2133,7 @@ class PanelStore:
             if not old:
                 next_status = "pending"
                 next_message = "刚导入，尚未运行"
-            elif creds_changed and old_status in ("auth_failed", "error"):
+            elif creds_changed and old_status in ("auth_failed", "error", "cancelled"):
                 next_status = "pending"
                 next_message = "凭据已更新，等待下次执行"
             else:
@@ -1479,6 +2145,7 @@ class PanelStore:
             else:
                 final_enabled = bool(enabled) if not old else bool(old.get("enabled", True))
 
+            persisted_ck = extract_checkin_status_fields(old, clear_auth_failed=creds_changed)
             vault[key] = {
                 "phone": key,
                 "access_token": clean_at,
@@ -1492,6 +2159,7 @@ class PanelStore:
                 "last_message": next_message,
                 "last_run_at": old.get("last_run_at") or "",
                 "last_summary": old.get("last_summary") or {},
+                **persisted_ck,
             }
             self.save_vault(vault)
             return self._serialize_account_public(key, vault[key])
@@ -1568,6 +2236,7 @@ class PanelStore:
             "last_message": str(ent.get("last_message") or ""),
             "last_run_at": last_run_at,
             "last_summary": public_summary,
+            "checkin_status": build_account_checkin_status(ent),
             "at_meta": {
                 "present": at_meta["present"],
                 "exp_str": at_meta["exp_str"],
@@ -1690,7 +2359,13 @@ class PanelStore:
                 pass
             return selected_keys
 
-    def sync_back_from_engine_state(self, selected_keys: list, account_results: dict) -> None:
+    def sync_back_from_engine_state(
+        self,
+        selected_keys: list,
+        account_results: dict,
+        mode: str = "full",
+        run_id: int = 0,
+    ) -> None:
         """执行结束后，把引擎轮换产生的新令牌（经合法性校验）与本次运行摘要安全回写进保险库。"""
         with self._lock:
             vault = self.load_vault()
@@ -1729,6 +2404,7 @@ class PanelStore:
 
                 res = account_results.get(key)
                 if isinstance(res, dict):
+                    apply_run_result_to_vault_entry(vault[key], res, run_time, mode=mode, run_id=run_id)
                     vault[key]["last_run_at"] = run_time
                     vault[key]["last_status"] = res.get("status", "ok")
                     vault[key]["last_message"] = res.get("message", "")
@@ -1805,7 +2481,7 @@ class PanelStore:
             if not old:
                 next_status = "pending"
                 next_message = "刚接入国际版，尚未运行"
-            elif creds_changed and old_status in ("auth_failed", "error"):
+            elif creds_changed and old_status in ("auth_failed", "error", "cancelled"):
                 next_status = "pending"
                 next_message = "国际版凭据已更新，等待下次执行"
             else:
@@ -1820,6 +2496,7 @@ class PanelStore:
             final_nick = clean_nick or str(old.get("nickname") or "")
             final_remark = clean_remark or str(old.get("remark") or "") or final_nick
 
+            persisted_ck = extract_checkin_status_fields(old, clear_auth_failed=creds_changed)
             vault[key] = {
                 "uid": key,
                 "nickname": final_nick,
@@ -1834,6 +2511,7 @@ class PanelStore:
                 "last_message": next_message,
                 "last_run_at": old.get("last_run_at") or "",
                 "last_summary": old.get("last_summary") or {},
+                **persisted_ck,
             }
             self.save_intl_vault(vault)
             return self._serialize_intl_account_public(key, vault[key])
@@ -1920,6 +2598,7 @@ class PanelStore:
             "last_message": str(ent.get("last_message") or ""),
             "last_run_at": last_run_at,
             "last_summary": public_summary,
+            "checkin_status": build_account_checkin_status(ent),
             "at_meta": {
                 "present": at_meta["present"],
                 "exp_str": at_meta["exp_str"],
@@ -2036,7 +2715,13 @@ class PanelStore:
             _atomic_write_json(store_file, engine_store, 0o600)
             return selected_keys, "\n".join(env_lines)
 
-    def sync_back_from_intl_engine_state(self, selected_keys: list, account_results: dict) -> None:
+    def sync_back_from_intl_engine_state(
+        self,
+        selected_keys: list,
+        account_results: dict,
+        mode: str = "full",
+        run_id: int = 0,
+    ) -> None:
         """国际版任务结束后，把引擎续期产生的新令牌与本次运行摘要安全回写进国际版保险库。"""
         with self._lock:
             vault = self.load_intl_vault()
@@ -2074,6 +2759,7 @@ class PanelStore:
 
                 res = account_results.get(key)
                 if isinstance(res, dict):
+                    apply_run_result_to_vault_entry(vault[key], res, run_time, mode=mode, run_id=run_id)
                     vault[key]["last_run_at"] = run_time
                     vault[key]["last_status"] = res.get("status", "ok")
                     vault[key]["last_message"] = res.get("message", "")

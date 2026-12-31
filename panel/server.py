@@ -76,6 +76,7 @@ from .storage import (
     now_str,
     parse_credential_payload,
     parse_intl_credential_payload,
+    summarize_accounts_checkin_stats,
 )
 
 MAX_BODY_BYTES = 1024 * 1024 * 2  # 单次请求体上限 2 MB（兼容大批量账号凭据导入）
@@ -260,9 +261,9 @@ class PanelApp:
         for pid in PLATFORM_ORDER:
             meta = dict(PLATFORM_REGISTRY[pid])
             if pid == "cn":
-                st = cn_stats or {"total_accounts": len(self.store.list_accounts_public())}
+                st = cn_stats or _calc_wb_account_stats(self.store.list_accounts_public())
             elif pid == "intl":
-                st = intl_stats or {"total_accounts": len(self.store.list_intl_accounts_public())}
+                st = intl_stats or _calc_wb_account_stats(self.store.list_intl_accounts_public())
             else:
                 st = self.store.platforms.calc_platform_stats(pid)
             eng = engines_map.get(meta["engine_group"], {})
@@ -330,6 +331,47 @@ class PanelApp:
 
     def uptime_seconds(self) -> int:
         return int(time.monotonic() - self.started_monotonic)
+
+
+def _calc_wb_account_stats(acc_list: list) -> dict:
+    """统计国内版/国际版账号健康度、积分与今日签到态势。"""
+    h_cnt = sum(1 for a in acc_list if a["health"] == "healthy")
+    ex_cnt = sum(1 for a in acc_list if a["health"] == "expiring")
+    ed_cnt = sum(1 for a in acc_list if a["health"] == "expired")
+    p_cnt = sum(1 for a in acc_list if a["health"] == "paused")
+    en_cnt = sum(1 for a in acc_list if a["enabled"])
+    tot_c = 0.0
+    soon_c = 0.0
+    soon_a = 0
+    nd_list = []
+    for acc in acc_list:
+        sm = acc.get("last_summary") or {}
+        c_num = sm.get("credits_num")
+        if isinstance(c_num, (int, float)) and c_num > 0:
+            tot_c += float(c_num)
+        ed = sm.get("credits_expiry_detail") if isinstance(sm.get("credits_expiry_detail"), dict) else {}
+        soon_pts = ed.get("soon_points")
+        if isinstance(soon_pts, (int, float)) and soon_pts > 0:
+            soon_c += float(soon_pts)
+            soon_a += 1
+        nd = str(ed.get("nearest_full_date") or "")
+        n_left = ed.get("nearest_days_left")
+        if nd and (n_left is None or n_left >= 0):
+            nd_list.append(nd)
+    ck_stats = summarize_accounts_checkin_stats(acc_list)
+    return {
+        "total_accounts": len(acc_list),
+        "enabled_accounts": en_cnt,
+        "healthy_accounts": h_cnt,
+        "expiring_accounts": ex_cnt,
+        "expired_accounts": ed_cnt,
+        "paused_accounts": p_cnt,
+        "total_credits": clean_points_number(tot_c),
+        "expiring_soon_credits": clean_points_number(soon_c),
+        "expiring_soon_accounts": soon_a,
+        "nearest_credit_expiry_date": min(nd_list) if nd_list else "",
+        **ck_stats,
+    }
 
 
 def make_handler(app: PanelApp):
@@ -619,48 +661,11 @@ def make_handler(app: PanelApp):
                 intl_accounts = app.store.list_intl_accounts_public()
                 runs = app.store.list_runs(limit=15)
 
-                def _calc_stats(acc_list):
-                    h_cnt = sum(1 for a in acc_list if a["health"] == "healthy")
-                    ex_cnt = sum(1 for a in acc_list if a["health"] == "expiring")
-                    ed_cnt = sum(1 for a in acc_list if a["health"] == "expired")
-                    p_cnt = sum(1 for a in acc_list if a["health"] == "paused")
-                    en_cnt = sum(1 for a in acc_list if a["enabled"])
-                    tot_c = 0.0
-                    soon_c = 0.0
-                    soon_a = 0
-                    nd_list = []
-                    for acc in acc_list:
-                        sm = acc.get("last_summary") or {}
-                        c_num = sm.get("credits_num")
-                        if isinstance(c_num, (int, float)) and c_num > 0:
-                            tot_c += float(c_num)
-                        ed = sm.get("credits_expiry_detail") if isinstance(sm.get("credits_expiry_detail"), dict) else {}
-                        soon_pts = ed.get("soon_points")
-                        if isinstance(soon_pts, (int, float)) and soon_pts > 0:
-                            soon_c += float(soon_pts)
-                            soon_a += 1
-                        nd = str(ed.get("nearest_full_date") or "")
-                        n_left = ed.get("nearest_days_left")
-                        if nd and (n_left is None or n_left >= 0):
-                            nd_list.append(nd)
-                    return {
-                        "total_accounts": len(acc_list),
-                        "enabled_accounts": en_cnt,
-                        "healthy_accounts": h_cnt,
-                        "expiring_accounts": ex_cnt,
-                        "expired_accounts": ed_cnt,
-                        "paused_accounts": p_cnt,
-                        "total_credits": clean_points_number(tot_c),
-                        "expiring_soon_credits": clean_points_number(soon_c),
-                        "expiring_soon_accounts": soon_a,
-                        "nearest_credit_expiry_date": min(nd_list) if nd_list else "",
-                    }
-
                 pub_cfg = app.store.get_public_config()
                 sch_info = app.scheduler.get_next_run_info()
                 sch_info["schedules"] = (pub_cfg.get("scheduler") or {}).get("schedules") or []
-                cn_stats = _calc_stats(accounts)
-                intl_stats = _calc_stats(intl_accounts)
+                cn_stats = _calc_wb_account_stats(accounts)
+                intl_stats = _calc_wb_account_stats(intl_accounts)
                 platforms_overview = app.build_platforms_overview(cn_stats=cn_stats, intl_stats=intl_stats)
                 self._send_json(
                     HTTPStatus.OK,

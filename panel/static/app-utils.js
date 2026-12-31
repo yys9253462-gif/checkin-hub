@@ -435,6 +435,285 @@
     return m ? m[1] : text.slice(0, 16);
   }
 
+  function formatCheckinShortTime(timeStr, todayKey) {
+    const raw = String(timeStr || "").trim();
+    if (!raw) return "";
+    const today = todayKey || getBeijingDateKey(0).date;
+    if (raw.length >= 16 && raw.slice(0, 10) === today) {
+      return "今日 " + raw.slice(11, 16);
+    }
+    if (raw.slice(0, 10) === today) {
+      return "今日";
+    }
+    if (raw.length >= 16) {
+      return raw.slice(5, 16);
+    }
+    return raw;
+  }
+
+  function isCheckinHardFailedState(st) {
+    return st === "failed" || st === "auth_failed" || st === "cancelled";
+  }
+
+  function isCheckinAbnormalState(st) {
+    return (
+      st === "failed" ||
+      st === "auth_failed" ||
+      st === "cancelled" ||
+      st === "rate_limited" ||
+      st === "pending"
+    );
+  }
+
+  function getCheckinStatusTone(cs) {
+    const st = String((cs && cs.state) || "never");
+    if (st === "success") return "ok";
+    if (isCheckinHardFailedState(st)) return "fail";
+    if (st === "rate_limited" || st === "pending") return "warn";
+    return "idle";
+  }
+
+  function resolveAccountCheckinStatus(acc) {
+    const todayKey = getBeijingDateKey(0).date;
+    const validStates = ["success", "failed", "auth_failed", "rate_limited", "pending", "cancelled", "not_today", "never"];
+
+    // 优先采用后端全平台统一结构化字段 checkin_status，并做健壮字段归一化
+    if (acc && acc.checkin_status && typeof acc.checkin_status === "object" && acc.checkin_status.state) {
+      const raw = acc.checkin_status;
+      const st = validStates.indexOf(String(raw.state)) !== -1 ? String(raw.state) : "never";
+      const timeStr = String(raw.time || "").trim();
+      const isToday = typeof raw.is_today === "boolean"
+        ? raw.is_today
+        : Boolean(timeStr && timeStr.slice(0, 10) === todayKey);
+      const shortTime = String(raw.short_time || "").trim() || formatCheckinShortTime(timeStr, todayKey);
+      const runIdNum = Number(raw.run_id);
+      const runId = Number.isFinite(runIdNum) && runIdNum > 0 ? Math.floor(runIdNum) : 0;
+      const fallbackLabelMap = {
+        success: "今日已签到",
+        failed: isToday ? "今日签到失败" : "上次签到失败",
+        auth_failed: "凭据已失效",
+        rate_limited: "限流待补签",
+        pending: "需人工领取",
+        cancelled: isToday ? "今日任务中止" : "任务已中止",
+        not_today: "今日待签到",
+        never: "尚未签到",
+      };
+      return {
+        state: st,
+        label: String(raw.label || "").trim() || fallbackLabelMap[st] || "尚未签到",
+        is_today: isToday,
+        time: timeStr,
+        short_time: shortTime,
+        summary: String(raw.summary || "").trim(),
+        reason: String(raw.reason || "").trim(),
+        run_id: runId,
+        mode: String(raw.mode || "").trim(),
+        last_op_note: String(raw.last_op_note || "").trim(),
+      };
+    }
+
+    // 兼容旧数据或未升级后端：按历史字段安全推导，绝不将查资产/续期伪装为今日已签到
+    const a = acc || {};
+    const rawTime = String(a.last_checkin_at || a.last_run_at || "").trim();
+    const isToday = Boolean(rawTime && rawTime.slice(0, 10) === todayKey);
+    const shortTime = formatCheckinShortTime(rawTime, todayKey);
+    const rawStatus = String(a.last_checkin_status || a.last_status || a.last_run_status || "").trim().toLowerCase();
+    const rawMsg = String(a.last_checkin_message || a.last_message || a.last_run_message || "").trim();
+    const rawReason = String(a.last_checkin_reason || "").trim();
+    const rawMode = String(a.last_checkin_mode || a.last_run_mode || "").trim().toLowerCase();
+    const rawRunId = Number(a.last_checkin_run_id || a.last_run_id);
+    const runId = Number.isFinite(rawRunId) && rawRunId > 0 ? Math.floor(rawRunId) : 0;
+
+    const isNonCheckinOp =
+      rawMode === "query" ||
+      rawMode === "refresh" ||
+      /资产与成长状态查询完成|国际版资产查询完成|余额与账单查询|刷新令牌续期成功|令牌检查完成|仅查|仅续期|令牌已续期/.test(rawMsg);
+
+    if (
+      a.health === "expired" ||
+      rawStatus === "auth_failed" ||
+      /凭据失效|凭据已失效|未授权|401|重新登录|重新授权|已失效|token.*过期/i.test(rawMsg)
+    ) {
+      return {
+        state: "auth_failed",
+        label: "凭据已失效",
+        is_today: isToday,
+        time: rawTime,
+        short_time: shortTime,
+        summary: "",
+        reason: rawReason || rawMsg || "登录凭据已过期或被吊销，请重新登录或授权",
+        run_id: runId,
+        mode: rawMode,
+        last_op_note: "",
+      };
+    }
+
+    if (
+      a.needs_manual_action ||
+      rawStatus === "pending" ||
+      /滑块|人工领取|人机验证|待人工|未开窗|尚未开窗|10:00/.test(rawMsg)
+    ) {
+      const isWindow = /开窗|10:00/.test(rawMsg);
+      return {
+        state: "pending",
+        label: isWindow ? "待开窗" : "需人工领取",
+        is_today: isToday,
+        time: rawTime,
+        short_time: shortTime,
+        summary: "",
+        reason: rawReason || rawMsg || (isWindow ? "当前未到每日领取时间窗口，请稍后重试" : "今日每日积分需前往官网完成人机验证后手动领取"),
+        run_id: runId,
+        mode: rawMode,
+        last_op_note: "",
+      };
+    }
+
+    if (rawStatus === "rate_limited" || /9074|限流|冷却|熔断|频率限制/i.test(rawMsg)) {
+      return {
+        state: "rate_limited",
+        label: "限流待补签",
+        is_today: isToday,
+        time: rawTime,
+        short_time: shortTime,
+        summary: "",
+        reason: rawReason || rawMsg || "触发平台频率限制，等待冷却后自动补签",
+        run_id: runId,
+        mode: rawMode,
+        last_op_note: "",
+      };
+    }
+
+    if (rawStatus === "cancelled" || /被中止|手动中止|任务中止|已中止|取消执行/.test(rawMsg)) {
+      return {
+        state: "cancelled",
+        label: isToday ? "今日任务中止" : "任务已中止",
+        is_today: isToday,
+        time: rawTime,
+        short_time: shortTime,
+        summary: "",
+        reason: rawReason || rawMsg || "任务在完成前被中止，该账号未完成签到",
+        run_id: runId,
+        mode: rawMode,
+        last_op_note: "",
+      };
+    }
+
+    if (
+      rawStatus === "error" ||
+      rawStatus === "failed" ||
+      /失败|异常|超时|未返回|报错|错误|ProxyError|SSLError|ConnectionError|HTTP\s*[45]\d\d/i.test(rawMsg)
+    ) {
+      return {
+        state: "failed",
+        label: isToday ? "今日签到失败" : "上次签到失败",
+        is_today: isToday,
+        time: rawTime,
+        short_time: shortTime,
+        summary: "",
+        reason: rawReason || rawMsg || "执行过程中发生异常，请点击「看日志」定位报错原因",
+        run_id: runId,
+        mode: rawMode,
+        last_op_note: "",
+      };
+    }
+
+    if (isNonCheckinOp) {
+      const opAction = (rawMode === "refresh" || /续期|令牌/.test(rawMsg)) ? "已续期令牌" : "已查资产";
+      return {
+        state: rawTime ? "not_today" : "never",
+        label: "今日待签到",
+        is_today: false,
+        time: "",
+        short_time: "",
+        summary: "今日尚未执行签到，点击下方签到按钮立即执行",
+        reason: "",
+        run_id: runId,
+        mode: rawMode,
+        last_op_note: (shortTime ? (shortTime + " ") : "") + opAction,
+      };
+    }
+
+    if (rawStatus === "ok" || rawStatus === "success") {
+      if (isToday) {
+        return {
+          state: "success",
+          label: "今日已签到",
+          is_today: true,
+          time: rawTime,
+          short_time: shortTime,
+          summary: rawMsg || "任务全部完成",
+          reason: "",
+          run_id: runId,
+          mode: rawMode || "full",
+          last_op_note: "",
+        };
+      }
+      return {
+        state: "not_today",
+        label: "今日待签到",
+        is_today: false,
+        time: rawTime,
+        short_time: shortTime,
+        summary: shortTime ? ("今日尚未执行签到 · 上次成功（" + shortTime + "）") : "今日尚未执行签到",
+        reason: "",
+        run_id: runId,
+        mode: rawMode,
+        last_op_note: "",
+      };
+    }
+
+    if (!rawTime && !rawMsg) {
+      return {
+        state: "never",
+        label: "尚未签到",
+        is_today: false,
+        time: "",
+        short_time: "",
+        summary: "点击下方签到按钮立即执行",
+        reason: "",
+        run_id: 0,
+        mode: "",
+        last_op_note: "",
+      };
+    }
+
+    return {
+      state: "not_today",
+      label: "今日待签到",
+      is_today: false,
+      time: rawTime,
+      short_time: shortTime,
+      summary: rawMsg || "今日尚未执行签到，点击下方签到按钮立即执行",
+      reason: "",
+      run_id: runId,
+      mode: rawMode,
+      last_op_note: "",
+    };
+  }
+
+  function summarizeCheckinStatuses(accounts) {
+    const list = Array.isArray(accounts) ? accounts : [];
+    let ok = 0;
+    let hardFail = 0;
+    let warn = 0;
+    let idle = 0;
+    list.forEach((acc) => {
+      const cs = resolveAccountCheckinStatus(acc);
+      if (cs.state === "success") ok += 1;
+      else if (isCheckinHardFailedState(cs.state)) hardFail += 1;
+      else if (cs.state === "rate_limited" || cs.state === "pending") warn += 1;
+      else idle += 1;
+    });
+    return {
+      total: list.length,
+      ok: ok,
+      hardFail: hardFail,
+      warn: warn,
+      fail: hardFail + warn,
+      idle: idle,
+    };
+  }
+
   function formatRemoteIsoDate(raw) {
     const text = String(raw || "").trim();
     if (!text) return "未知";
@@ -639,10 +918,14 @@
         creditExpLine = ed.fallback_text || ed.raw || "暂无近期到期批次";
       }
     }
+    const cs = resolveAccountCheckinStatus(acc);
+    const checkinLine = cs.label + (cs.short_time ? ("（" + cs.short_time + "）") : "") +
+      (cs.reason ? (" · 原因：" + cs.reason) : (cs.summary ? (" · " + cs.summary) : ""));
     const lines = [
       acc.edition === "intl" ? "WorkBuddy 国际版账号脱敏摘要" : "WorkBuddy 账号脱敏摘要",
       "账号：" + (acc.edition === "intl" ? ((acc.display_name || acc.masked_uid) + "（" + acc.masked_uid + "）") : ((acc.masked_phone || "未知") + (acc.remark ? "（" + acc.remark + "）" : ""))),
-      "状态：" + (acc.health_label || "未知") + "（" + (acc.enabled ? "已启用" : "已暂停") + "）",
+      "凭据：" + (acc.health_label || "未知") + "（" + (acc.enabled ? "已启用" : "已暂停") + "）",
+      "签到：" + checkinLine,
       acc.edition === "intl"
         ? ("资产：" + credits +
             "｜连登 " + (sm.checkin_streak != null && sm.checkin_streak !== "?" ? sm.checkin_streak + " 天" : "--") +
@@ -990,7 +1273,8 @@
     initTheme, isPrivacyOn, maskPrivacyText, maskPrivacyTarget, maskPrivacyAccountSlot, getFocusableIn,
     setModalBusy, api, apiDownload, normalizeGenericAccount, getEditionAccounts, getSelectedSetForEdition,
     getAccountApiBase, renderEditionBadge, getBeijingDateKey, normalizeDailyTrend, formatTrendDayDetail, formatDiskUsage,
-    isFocusInsidePlatformOptionsDrawer, formatShortTimeHm, formatRemoteIsoDate, getCreditExpiryDetail, buildCreditExpiryTooltip, getAccountSortName,
+    isFocusInsidePlatformOptionsDrawer, formatShortTimeHm, formatCheckinShortTime, isCheckinHardFailedState, isCheckinAbnormalState,
+    getCheckinStatusTone, resolveAccountCheckinStatus, summarizeCheckinStatuses, formatRemoteIsoDate, getCreditExpiryDetail, buildCreditExpiryTooltip, getAccountSortName,
     getAccountCreditsNum, parseGenericExpiryDays, getAccountMinDaysLeft, sortAccounts, buildMaskedAccountSummary, getExportScopeCounts,
     buildIntlExportSample, buildExportSample, getActiveExportFormatDefs, evaluateNotifyChannelStatus, classifyLogLine, highlightLogText,
     formatRunMetaCompact, validateTaskOptions,

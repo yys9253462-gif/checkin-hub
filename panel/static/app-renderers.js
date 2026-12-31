@@ -16,11 +16,222 @@
     initTheme, isPrivacyOn, maskPrivacyText, maskPrivacyTarget, maskPrivacyAccountSlot, getFocusableIn,
     setModalBusy, api, apiDownload, normalizeGenericAccount, getEditionAccounts, getSelectedSetForEdition,
     getAccountApiBase, renderEditionBadge, getBeijingDateKey, normalizeDailyTrend, formatTrendDayDetail, formatDiskUsage,
-    isFocusInsidePlatformOptionsDrawer, formatShortTimeHm, formatRemoteIsoDate, getCreditExpiryDetail, buildCreditExpiryTooltip, getAccountSortName,
+    isFocusInsidePlatformOptionsDrawer, formatShortTimeHm, formatCheckinShortTime, isCheckinHardFailedState, isCheckinAbnormalState,
+    getCheckinStatusTone, resolveAccountCheckinStatus, summarizeCheckinStatuses, formatRemoteIsoDate, getCreditExpiryDetail, buildCreditExpiryTooltip, getAccountSortName,
     getAccountCreditsNum, parseGenericExpiryDays, getAccountMinDaysLeft, sortAccounts, buildMaskedAccountSummary, getExportScopeCounts,
     buildIntlExportSample, buildExportSample, getActiveExportFormatDefs, evaluateNotifyChannelStatus, classifyLogLine, highlightLogText,
     formatRunMetaCompact, validateTaskOptions,
   } = Hub.utils;
+
+  // 签到结果状态框专用矢量图标（零表情符号、高对比度）
+  const CSB_ICONS = {
+    ok: '<svg class="csb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
+    fail: '<svg class="csb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>',
+    warn: '<svg class="csb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+    idle: '<svg class="csb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  };
+
+  function renderCredHealthBadge(acc) {
+    const h = String((acc && acc.health) || "healthy");
+    const badgeCls = HEALTH_BADGE[h] || "badge-muted";
+    const textMap = {
+      healthy: "凭据正常",
+      expiring: "即将到期",
+      expired: "凭据失效",
+      paused: "已暂停",
+    };
+    const tipMap = {
+      healthy: "凭据状态：正常（仅表示登录令牌有效，今日签到结果请见下方状态框）",
+      expiring: "凭据状态：登录令牌即将到期，建议提前续期避免签到中断",
+      expired: "凭据状态：登录凭据已失效，请重新登录或授权覆盖",
+      paused: "账号状态：已暂停自动签到，启用后将恢复调度",
+    };
+    const lbl = textMap[h] || (acc && acc.health_label) || "凭据正常";
+    const tip = tipMap[h] || ("凭据状态：" + lbl);
+    return '<span class="badge ' + badgeCls + '" title="' + escapeHtml(tip) + '"><span class="badge-dot"></span>' + escapeHtml(lbl) + "</span>";
+  }
+
+  function renderOverviewCheckinSummary(accounts, edition) {
+    const bar = $("overview-checkin-summary");
+    const sum = summarizeCheckinStatuses(accounts);
+    const failFilterBtn = document.querySelector('#overview-account-filters [data-ov-filter="checkin_failed"]');
+    if (failFilterBtn) {
+      failFilterBtn.innerHTML = sum.fail > 0
+        ? ('签到失败 <span class="seg-cnt is-fail-cnt">' + sum.fail + "</span>")
+        : "签到失败";
+    }
+    if (!bar) return;
+    if (!sum.total) {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
+      return;
+    }
+    const isFailFilterActive = state.overviewAccountFilter === "checkin_failed";
+    const failPart = sum.fail > 0
+      ? (
+        '<button type="button" class="csum-item is-fail is-clickable' + (isFailFilterActive ? " is-active" : "") + '" data-ov-quick-filter="checkin_failed" title="点击一键筛选当前平台签到失败/异常账号">' +
+        '  <span class="csum-dot" aria-hidden="true"></span><span>失败/异常 <strong>' + sum.fail + "</strong></span>" +
+        "</button>"
+      )
+      : (
+        '<span class="csum-item is-muted" title="当前平台今日无签到失败或异常账号">' +
+        '  <span class="csum-dot" aria-hidden="true"></span><span>失败/异常 <strong>0</strong></span>' +
+        "</span>"
+      );
+    bar.innerHTML =
+      '<span class="csum-item is-ok" title="北京时间今日已完成签到"><span class="csum-dot" aria-hidden="true"></span><span>今日已签 <strong>' + sum.ok + "</strong></span></span>" +
+      failPart +
+      '<span class="csum-item is-idle" title="今日尚未执行签到"><span class="csum-dot" aria-hidden="true"></span><span>待签 <strong>' + sum.idle + "</strong></span></span>";
+    bar.classList.remove("hidden");
+  }
+
+  function renderCheckinStatusBox(acc, edition) {
+    const ed = String(edition || (acc && acc.edition) || "cn");
+    const cs = resolveAccountCheckinStatus(acc);
+    const tone = getCheckinStatusTone(cs);
+    const toneCls = tone === "ok" ? "csb-ok" : (tone === "fail" ? "csb-fail" : (tone === "warn" ? "csb-warn" : "csb-idle"));
+    const iconHtml = CSB_ICONS[tone] || CSB_ICONS.idle;
+    const logBtnTitle = cs.run_id > 0
+      ? ("查看任务 #" + cs.run_id + " 执行日志详情")
+      : "跳转执行日志页查看该平台最近流水";
+    const logBtnHtml =
+      '<button type="button" class="csb-log-btn" data-open-run-log="' + escapeHtml(cs.run_id) + '" data-log-edition="' + escapeHtml(ed) + '" title="' + escapeHtml(logBtnTitle) + '">看日志 ↗</button>';
+    const opNoteHtml = cs.last_op_note
+      ? ('<div class="csb-note" title="' + escapeHtml(cs.last_op_note) + '">' + escapeHtml(cs.last_op_note) + "</div>")
+      : "";
+
+    if (tone === "ok") {
+      const okSummary = cs.summary || "任务全部完成";
+      return (
+        '<div class="checkin-status-box ' + toneCls + '" data-checkin-state="' + escapeHtml(cs.state) + '">' +
+        '  <div class="csb-head">' +
+        '    <div class="csb-head-left">' + iconHtml + '<span class="csb-title">' + escapeHtml(cs.label || "今日已签到") + "</span></div>" +
+        (cs.short_time ? ('    <div class="csb-head-right"><span class="csb-time" title="' + escapeHtml(cs.time || cs.short_time) + '">' + escapeHtml(cs.short_time) + "</span></div>") : "") +
+        "  </div>" +
+        '  <div class="csb-body csb-summary" title="' + escapeHtml(okSummary) + '">' + escapeHtml(okSummary) + "</div>" +
+        opNoteHtml +
+        "</div>"
+      );
+    }
+
+    if (tone === "fail") {
+      const rawReason = cs.reason || cs.summary || "执行过程中未成功完成，请点击右上角「看日志」定位具体报错";
+      const hasPrefix = /^(失败原因|失效原因|中止原因|原因)[：:]/.test(rawReason);
+      const prefix = cs.state === "auth_failed" ? "失效原因：" : (cs.state === "cancelled" ? "中止原因：" : "失败原因：");
+      const fullReasonText = (hasPrefix ? "" : prefix) + rawReason;
+      return (
+        '<div class="checkin-status-box ' + toneCls + '" data-checkin-state="' + escapeHtml(cs.state) + '">' +
+        '  <div class="csb-head">' +
+        '    <div class="csb-head-left">' + iconHtml + '<span class="csb-title">' + escapeHtml(cs.label) + "</span></div>" +
+        '    <div class="csb-head-right">' +
+        (cs.short_time ? ('<span class="csb-time" title="' + escapeHtml(cs.time || cs.short_time) + '">' + escapeHtml(cs.short_time) + "</span>") : "") +
+        logBtnHtml +
+        "    </div>" +
+        "  </div>" +
+        '  <div class="csb-body csb-reason" title="' + escapeHtml(fullReasonText) + '">' +
+        (hasPrefix ? "" : ('<span class="csb-reason-k">' + escapeHtml(prefix) + "</span>")) +
+        "<span>" + escapeHtml(rawReason) + "</span>" +
+        "  </div>" +
+        opNoteHtml +
+        "</div>"
+      );
+    }
+
+    if (tone === "warn") {
+      const rawReason = cs.reason || cs.summary || "暂未完成自动签到，请点击「看日志」查看详情";
+      const hasPrefix = /^(原因说明|失败原因|提示|说明|原因)[：:]/.test(rawReason);
+      const prefix = "原因说明：";
+      const fullReasonText = (hasPrefix ? "" : prefix) + rawReason;
+      const manualLinkHtml = acc && acc.needs_manual_action && acc.manual_action_url
+        ? ('<div class="csb-manual-row"><a class="btn btn-xs btn-primary" href="' + escapeHtml(acc.manual_action_url) + '" target="_blank" rel="noopener noreferrer">前往官网领取 ↗</a></div>')
+        : "";
+      return (
+        '<div class="checkin-status-box ' + toneCls + '" data-checkin-state="' + escapeHtml(cs.state) + '">' +
+        '  <div class="csb-head">' +
+        '    <div class="csb-head-left">' + iconHtml + '<span class="csb-title">' + escapeHtml(cs.label) + "</span></div>" +
+        '    <div class="csb-head-right">' +
+        (cs.short_time ? ('<span class="csb-time" title="' + escapeHtml(cs.time || cs.short_time) + '">' + escapeHtml(cs.short_time) + "</span>") : "") +
+        logBtnHtml +
+        "    </div>" +
+        "  </div>" +
+        '  <div class="csb-body csb-reason" title="' + escapeHtml(fullReasonText) + '">' +
+        (hasPrefix ? "" : ('<span class="csb-reason-k">' + escapeHtml(prefix) + "</span>")) +
+        "<span>" + escapeHtml(rawReason) + "</span>" +
+        "  </div>" +
+        manualLinkHtml +
+        opNoteHtml +
+        "</div>"
+      );
+    }
+
+    // 中性待签到 / 尚未签到态（not_today / never）
+    const idleTitle = cs.state === "never" && (!cs.label || cs.label === "尚未签到")
+      ? "尚未执行签到"
+      : (cs.label || "今日待签到");
+    const idleTimeText = cs.short_time
+      ? (cs.short_time.indexOf("上次") === 0 ? cs.short_time : ("上次 " + cs.short_time))
+      : "";
+    const defaultIdleBody = cs.state === "never"
+      ? "点击下方签到按钮立即执行"
+      : (cs.short_time ? ("今日尚未执行签到 · 上次成功（" + cs.short_time + "）") : "今日尚未执行签到，点击下方签到按钮立即执行");
+    const idleBody = cs.summary || defaultIdleBody;
+    const prevFailHtml = cs.reason
+      ? (
+        '<div class="csb-prev-fail" title="' + escapeHtml("上次失败原因：" + cs.reason) + '">' +
+        '  <div class="csb-prev-fail-text"><span class="csb-reason-k">上次失败原因：</span><span>' + escapeHtml(cs.reason) + "</span></div>" +
+        logBtnHtml +
+        "</div>"
+      )
+      : "";
+
+    return (
+      '<div class="checkin-status-box ' + toneCls + '" data-checkin-state="' + escapeHtml(cs.state) + '">' +
+      '  <div class="csb-head">' +
+      '    <div class="csb-head-left">' + iconHtml + '<span class="csb-title">' + escapeHtml(idleTitle) + "</span></div>" +
+      (idleTimeText ? ('    <div class="csb-head-right"><span class="csb-time" title="' + escapeHtml(cs.time || idleTimeText) + '">' + escapeHtml(idleTimeText) + "</span></div>") : "") +
+      "  </div>" +
+      '  <div class="csb-body csb-summary" title="' + escapeHtml(idleBody) + '">' + escapeHtml(idleBody) + "</div>" +
+      prevFailHtml +
+      opNoteHtml +
+      "</div>"
+    );
+  }
+
+  function renderManageCheckinStatusInline(acc, edition) {
+    const ed = String(edition || (acc && acc.edition) || "cn");
+    const cs = resolveAccountCheckinStatus(acc);
+    const tone = getCheckinStatusTone(cs);
+    const badgeCls = tone === "ok" ? "is-ok" : (tone === "fail" ? "is-fail" : (tone === "warn" ? "is-warn" : "is-idle"));
+    const titleLabel = cs.state === "never" && (!cs.label || cs.label === "尚未签到") ? "尚未签到" : cs.label;
+    let detailText = "";
+    if (tone === "fail") {
+      const r = cs.reason || cs.summary || "执行未成功，请查看日志";
+      detailText = /^(失败原因|失效原因|中止原因|原因)[：:]/.test(r) ? r : ("失败原因：" + r);
+    } else if (tone === "warn") {
+      detailText = cs.reason || cs.summary || "待进一步处理";
+    } else {
+      detailText = cs.reason ? ("上次失败原因：" + cs.reason) : (cs.summary || "等待执行签到");
+    }
+    const showLogBtn = tone === "fail" || tone === "warn" || Boolean(cs.reason);
+    const logBtnHtml = showLogBtn
+      ? ('<button type="button" class="csb-log-btn cs-inline-log-btn" data-open-run-log="' + escapeHtml(cs.run_id) + '" data-log-edition="' + escapeHtml(ed) + '" title="' + escapeHtml(cs.run_id > 0 ? ("查看任务 #" + cs.run_id + " 日志") : "查看执行日志") + '">看日志 ↗</button>')
+      : "";
+    const timeHtml = cs.short_time
+      ? ('<span class="cs-inline-time" title="' + escapeHtml(cs.time || cs.short_time) + '">' + escapeHtml(cs.short_time) + "</span>")
+      : "";
+    const noteHtml = cs.last_op_note
+      ? ('<span class="cs-inline-note">· ' + escapeHtml(cs.last_op_note) + "</span>")
+      : "";
+    return (
+      '<span class="cs-inline-wrap" title="' + escapeHtml(titleLabel + (detailText ? (" ｜ " + detailText) : "")) + '">' +
+      '  <span class="cs-inline-badge ' + badgeCls + '">' + escapeHtml(titleLabel) + "</span>" +
+      timeHtml +
+      '  <span class="cs-inline-detail ' + badgeCls + '">' + escapeHtml(detailText) + "</span>" +
+      noteHtml +
+      logBtnHtml +
+      "</span>"
+    );
+  }
 
   function renderDayTimeline(containerId, schedules) {
     const el = $(containerId);
@@ -302,11 +513,14 @@
       const cnt = Number(st.total_accounts || 0);
       const exp = Number(st.expired_accounts || 0);
       const manual = Number(st.manual_action_accounts || 0);
+      const cFail = Number(st.checkin_today_fail || 0);
       if (cnt > 0) activePlatforms += 1;
       totalAccs += cnt;
       let statusHtml = '<span class="plat-chip-status">待添加</span>';
       if (exp > 0) {
         statusHtml = '<span class="plat-chip-status is-danger">失效 ' + exp + "</span>";
+      } else if (cFail > 0) {
+        statusHtml = '<span class="plat-chip-status is-danger">签到异常 ' + cFail + "</span>";
       } else if (manual > 0) {
         statusHtml = '<span class="plat-chip-status is-warn">待人工 ' + manual + "</span>";
       } else if (cnt > 0) {
@@ -992,17 +1206,33 @@
         sumChip.classList.add("hidden");
       }
     }
+    renderOverviewCheckinSummary(accounts, pid);
     const filter = state.overviewAccountFilter || "all";
     const filtered = accounts.filter((a) => {
-      if (filter === "attention") return a.health === "expired" || a.health === "expiring" || a.needs_manual_action;
+      const cs = resolveAccountCheckinStatus(a);
+      if (filter === "checkin_failed") return isCheckinAbnormalState(cs.state);
+      if (filter === "attention") {
+        return a.health === "expired" || a.health === "expiring" || Boolean(a.needs_manual_action) || isCheckinAbnormalState(cs.state);
+      }
       if (filter === "healthy") return a.health === "healthy";
       if (filter === "paused") return a.health === "paused";
       return true;
     });
     if (!filtered.length) {
+      if (accounts.length) {
+        const emptyText = filter === "checkin_failed"
+          ? ("当前「" + escapeHtml(meta.name || pid) + "」暂无签到失败或异常账号。")
+          : ("当前「" + escapeHtml(meta.name || pid) + "」暂无匹配筛选条件的账号。");
+        grid.innerHTML =
+          '<div class="empty-box" style="grid-column:1/-1">' +
+          "  <div>" + emptyText + "</div>" +
+          '  <button type="button" class="btn btn-xs btn-secondary" data-reset-ov-filter="1">显示全部账号</button>' +
+          "</div>";
+        return;
+      }
       grid.innerHTML =
         '<div class="empty-box" style="grid-column:1/-1">' +
-        "  <div>当前「" + escapeHtml(meta.name || pid) + "」暂无" + (accounts.length ? "匹配筛选条件的" : "托管") + "账号。</div>" +
+        "  <div>当前「" + escapeHtml(meta.name || pid) + "」暂无托管账号。</div>" +
         '  <div class="btn-group"><button type="button" class="btn btn-xs btn-primary" data-strip-goto-accounts="' + escapeHtml(pid) + '">前往该平台添加账号</button></div>' +
         "</div>";
       return;
@@ -1010,25 +1240,30 @@
     const modes = EDITION_MODE_OPTIONS[pid] || [["full", "立即签到"]];
     const secondMode = modes[1] || null;
     grid.innerHTML = filtered.map((acc, idx) => {
-      const hCls = HEALTH_BADGE[acc.health] || "badge-ok";
+      const cs = resolveAccountCheckinStatus(acc);
+      const tone = getCheckinStatusTone(cs);
       const shownName = maskPrivacyAccountSlot(idx, acc.display_name || acc.id);
       const shownCredSub = isPrivacyOn() ? (meta.domain || "隐私模式已隐藏") : (acc.cred_summary || meta.domain || "");
       const creditsHtml = acc.last_credits != null
         ? ('<strong>' + escapeHtml(formatNumber(acc.last_credits)) + '</strong><span class="credit-unit">积分/额度</span>')
         : '<span class="muted">等待首次同步</span>';
-      const manualHtml = acc.needs_manual_action && acc.manual_action_url
+      // 仅当状态框不是 warn（未内嵌官网领取按钮）时才补出独立人工领取提示
+      const manualHtml = acc.needs_manual_action && acc.manual_action_url && tone !== "warn"
         ? ('<div class="raccoon-manual-notice"><span>今日每日积分未自动到账（可能需完成官网人机滑块）</span>' +
            '<a class="btn btn-xs btn-primary" href="' + escapeHtml(acc.manual_action_url) + '" target="_blank" rel="noopener noreferrer">前往官网领取</a></div>')
         : "";
       const badges = (acc.meta_badges || []).map((b) => '<span class="plat-meta-pill">' + escapeHtml(b) + "</span>").join("");
+      const cardToneCls =
+        (acc.health === "expired" ? " is-danger" : (acc.health === "expiring" ? " is-warn" : "")) +
+        (isCheckinHardFailedState(cs.state) ? " is-checkin-failed" : (tone === "warn" ? " is-checkin-warn" : ""));
       return (
-        '<article class="account-card' + (acc.health === "expired" ? " is-danger" : (acc.health === "expiring" ? " is-warn" : "")) + '">' +
+        '<article class="account-card' + cardToneCls + '">' +
         '  <div class="account-card-top">' +
         '    <div class="account-id-block">' +
         '      <div class="phone-avatar"><span class="plat-dot is-' + escapeHtml(pid) + '"></span></div>' +
         '      <div class="account-id-copy">' +
         '        <div class="account-phone-row"><strong class="account-phone' + (isPrivacyOn() ? " privacy-masked" : "") + '">' + escapeHtml(shownName) + "</strong>" +
-        '          <span class="badge ' + hCls + '">' + escapeHtml(acc.health_label) + "</span></div>" +
+        "          " + renderCredHealthBadge(acc) + "</div>" +
         '        <div class="account-remark muted" title="' + escapeHtml(shownCredSub) + '">' + escapeHtml(shownCredSub) + "</div>" +
         "      </div>" +
         "    </div>" +
@@ -1038,8 +1273,8 @@
         "  </div>" +
         (acc.last_expiry_text ? ('<div class="plat-meta-badges"><span class="plat-meta-pill">' + escapeHtml(acc.last_expiry_text) + "</span></div>") : "") +
         (badges ? ('<div class="plat-meta-badges">' + badges + "</div>") : "") +
+        renderCheckinStatusBox(acc, pid) +
         manualHtml +
-        '  <div class="account-last-msg muted">' + escapeHtml(acc.last_run_message || "尚无执行记录") + "</div>" +
         '  <div class="account-card-actions">' +
         '    <button type="button" class="btn btn-xs btn-primary" data-acc-run="full" data-acc-id="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">' + escapeHtml(modes[0][1]) + "</button>" +
         (secondMode ? ('<button type="button" class="btn btn-xs btn-secondary" data-acc-run="' + escapeHtml(secondMode[0]) + '" data-acc-id="' + escapeHtml(acc.id) + '" data-acc-edition="' + escapeHtml(pid) + '">' + escapeHtml(secondMode[1]) + "</button>") : "") +
@@ -1110,6 +1345,8 @@
       }
     }
 
+    renderOverviewCheckinSummary(accounts, ed);
+
     if (!accounts.length) {
       grid.innerHTML = isIntl
         ? '<div class="empty-box"><div>还没有托管任何国际版账号，点击右上角「网页授权 / 添加国际版」即可一键接入（刷新令牌约 1 年长效）。</div></div>'
@@ -1119,15 +1356,22 @@
 
     const filter = state.overviewAccountFilter || "all";
     const filtered = accounts.filter((acc) => {
+      const cs = resolveAccountCheckinStatus(acc);
       if (filter === "all") return true;
-      if (filter === "attention") return acc.health === "expired" || acc.health === "expiring";
+      if (filter === "checkin_failed") return isCheckinAbnormalState(cs.state);
+      if (filter === "attention") {
+        return acc.health === "expired" || acc.health === "expiring" || isCheckinAbnormalState(cs.state);
+      }
       return acc.health === filter;
     });
 
     if (!filtered.length) {
+      const emptyMsg = filter === "checkin_failed"
+        ? "当前平台暂无签到失败或异常的账号。"
+        : "当前筛选条件下没有匹配的账号卡片。";
       grid.innerHTML =
         '<div class="empty-box">' +
-        "  <div>当前筛选条件下没有匹配的账号卡片。</div>" +
+        "  <div>" + emptyMsg + "</div>" +
         '  <button type="button" class="btn btn-xs btn-secondary" data-reset-ov-filter="1">显示全部账号</button>' +
         "</div>";
       return;
@@ -1136,13 +1380,15 @@
     grid.innerHTML = filtered
       .map((acc, idx) => {
         const sm = acc.last_summary || {};
-        const badgeCls = HEALTH_BADGE[acc.health] || "badge-muted";
+        const cs = resolveAccountCheckinStatus(acc);
+        const tone = getCheckinStatusTone(cs);
         const hasNum = sm.credits_num != null && Number.isFinite(Number(sm.credits_num));
         const creditsHtml = hasNum
           ? '<span class="credit-val">' + escapeHtml(formatNumber(sm.credits_num)) + '</span><span class="credit-unit">积分</span>'
           : '<span class="credit-val muted" style="font-size:16px">' + escapeHtml(sm.credits_text || "等待首次同步") + "</span>";
         const cardStateCls =
           (acc.health === "expired" ? " is-expired" : (acc.health === "expiring" ? " is-expiring" : "")) +
+          (isCheckinHardFailedState(cs.state) ? " is-checkin-failed" : (tone === "warn" ? " is-checkin-warn" : "")) +
           (isIntl ? " is-intl-card" : "");
 
         if (isIntl) {
@@ -1182,7 +1428,7 @@
             "        </div>" +
             "      </div>" +
             "    </div>" +
-            '    <span class="badge ' + badgeCls + '"><span class="badge-dot"></span>' + escapeHtml(acc.health_label) + "</span>" +
+            "    " + renderCredHealthBadge(acc) +
             "  </div>" +
             '  <div class="account-hero-credit">' +
             '    <div class="account-hero-credit-top">' +
@@ -1200,8 +1446,8 @@
             renderLifespanRow("访问令牌", acc.at_meta, 30, 5) +
             renderLifespanRow("刷新令牌", acc.rt_meta, 365, 14) +
             "  </div>" +
+            renderCheckinStatusBox(acc, "intl") +
             '  <div class="account-card-foot">' +
-            '    <span class="account-meta-line">' + escapeHtml(acc.last_message || "尚未执行") + "</span>" +
             '    <div class="btn-group">' +
             intlFootBtns +
             "    </div>" +
@@ -1242,7 +1488,7 @@
           "        </div>" +
           "      </div>" +
           "    </div>" +
-          '    <span class="badge ' + badgeCls + '"><span class="badge-dot"></span>' + escapeHtml(acc.health_label) + "</span>" +
+          "    " + renderCredHealthBadge(acc) +
           "  </div>" +
           '  <div class="account-hero-credit">' +
           '    <div class="account-hero-credit-top">' +
@@ -1260,8 +1506,8 @@
           renderLifespanRow("访问令牌", acc.at_meta, 28, 5) +
           renderLifespanRow("刷新令牌", acc.rt_meta, 30, 7) +
           "  </div>" +
+          renderCheckinStatusBox(acc, "cn") +
           '  <div class="account-card-foot">' +
-          '    <span class="account-meta-line">' + escapeHtml(acc.last_message || "尚未执行") + "</span>" +
           '    <div class="btn-group">' +
           cnFootBtns +
           "    </div>" +
@@ -1674,7 +1920,8 @@
       accounts.filter((acc) => {
         if (filter !== "all" && acc.health !== filter) return false;
         if (!kw) return true;
-        const hay = [acc.display_name, acc.label, acc.remark, acc.cred_summary, acc.last_run_message, acc.last_expiry_text].join(" ").toLowerCase();
+        const cs = resolveAccountCheckinStatus(acc);
+        const hay = [acc.display_name, acc.label, acc.remark, acc.cred_summary, acc.last_run_message, acc.last_expiry_text, cs.label, cs.reason, cs.summary].join(" ").toLowerCase();
         return hay.indexOf(kw) !== -1;
       }),
       state.accountSort
@@ -1696,7 +1943,7 @@
 
     wrap.innerHTML = filtered.map((acc, idx) => {
       const checked = selSet.has(acc.id);
-      const hCls = HEALTH_BADGE[acc.health] || "badge-ok";
+      const cs = resolveAccountCheckinStatus(acc);
       const shownName = maskPrivacyAccountSlot(idx, acc.display_name || acc.id);
       const shownCredSummary = isPrivacyOn() ? "隐私模式已隐藏标识" : (acc.cred_summary || "");
       const creditsText = acc.last_credits != null ? (formatNumber(acc.last_credits) + " 积分/额度") : "等待首次同步";
@@ -1705,8 +1952,12 @@
         ? ('<div class="raccoon-manual-notice"><span>今日每日积分尚未自动发放（可能需人工前往官网完成滑块验证）</span>' +
            '<a class="btn btn-xs btn-primary" href="' + escapeHtml(acc.manual_action_url) + '" target="_blank" rel="noopener noreferrer">前往官网领取</a></div>')
         : "";
+      const rowExtraCls =
+        (checked ? " is-selected" : "") +
+        (acc.health === "expired" ? " is-danger" : (acc.health === "expiring" ? " is-warn" : "")) +
+        (isCheckinHardFailedState(cs.state) ? " is-checkin-failed" : "");
       return (
-        '<div class="account-manage-row' + (checked ? " is-selected" : "") + (acc.health === "expired" ? " is-danger" : (acc.health === "expiring" ? " is-warn" : "")) + '">' +
+        '<div class="account-manage-row' + rowExtraCls + '">' +
         '  <div class="acc-row-head">' +
         '    <div class="acc-row-identity">' +
         '      <input type="checkbox" class="acc-select-check" data-acc-select="' + escapeHtml(acc.id) + '"' + (checked ? " checked" : "") + ' aria-label="勾选账号 ' + escapeHtml(shownName) + '">' +
@@ -1714,7 +1965,7 @@
         '      <div class="acc-id-stack">' +
         '        <div class="acc-id-line">' +
         '          <strong class="account-phone' + (isPrivacyOn() ? " privacy-masked" : "") + '">' + escapeHtml(shownName) + "</strong>" +
-        '          <span class="badge ' + hCls + '">' + escapeHtml(acc.health_label) + "</span>" +
+        "          " + renderCredHealthBadge(acc) +
         '          <span class="credit-pill">' + escapeHtml(creditsText) + "</span>" +
         (acc.last_streak ? ('<span class="plat-meta-pill">' + escapeHtml(acc.last_streak) + "</span>") : "") +
         "        </div>" +
@@ -1734,10 +1985,9 @@
         "    </div>" +
         "  </div>" +
         manualHtml +
-        '  <div class="acc-status-tail muted">' +
-        "    <span>" + escapeHtml(shownCredSummary) + "</span>" +
-        "    <span> · " + escapeHtml(acc.last_run_message || "尚无执行记录") + "</span>" +
-        (acc.last_run_at ? ("<span>（" + escapeHtml(acc.last_run_at) + "）</span>") : "") +
+        '  <div class="acc-status-tail">' +
+        renderManageCheckinStatusInline(acc, pid) +
+        (shownCredSummary ? ('    <span class="acc-iss-hint">' + escapeHtml(shownCredSummary) + "</span>") : "") +
         "  </div>" +
         "</div>"
       );
@@ -1774,6 +2024,7 @@
       accounts.filter((acc) => {
         if (filter !== "all" && acc.health !== filter) return false;
         if (!kw) return true;
+        const cs = resolveAccountCheckinStatus(acc);
         const haystack = [
           acc.masked_phone,
           acc.masked_uid,
@@ -1782,6 +2033,9 @@
           acc.remark,
           acc.health_label,
           acc.last_message,
+          cs.label,
+          cs.reason,
+          cs.summary,
           acc.at_meta && acc.at_meta.iss,
           acc.last_summary && acc.last_summary.credits_expiry,
           acc.last_summary && acc.last_summary.credits_expiry_detail && acc.last_summary.credits_expiry_detail.nearest_full_date,
@@ -1889,7 +2143,7 @@
         const idStr = String(acc.id);
         const isSelected = selSet.has(idStr);
         const checked = isSelected ? " checked" : "";
-        const badgeCls = HEALTH_BADGE[acc.health] || "badge-muted";
+        const cs = resolveAccountCheckinStatus(acc);
         const iss = (acc.at_meta && acc.at_meta.iss) || (isIntl ? "https://www.workbuddy.ai" : "未知签发域");
         const rawPrimaryTitle = isIntl ? (acc.display_name || acc.masked_uid) : acc.masked_phone;
         const primaryTitle = isPrivacyOn() ? ((isIntl ? "国际账号 #" : "国内账号 #") + (idx + 1)) : rawPrimaryTitle;
@@ -1930,12 +2184,13 @@
             streakBadges.push('<span class="acc-streak-pill is-neutral">活跃 ' + escapeHtml(sm.active_streak) + " 天</span>");
           }
         }
-        const statusMsg = acc.last_message || "等待首次执行同步";
+        const statusMsg = cs.reason || cs.summary || acc.last_message || "等待首次执行同步";
         const updatedRaw = String(acc.updated || "未知");
         const updatedShort = updatedRaw.length >= 16 ? updatedRaw.slice(5, 16) : updatedRaw;
 
         const rowStateCls =
           (acc.health === "expired" ? " is-expired" : (acc.health === "expiring" ? " is-expiring" : "")) +
+          (isCheckinHardFailedState(cs.state) ? " is-checkin-failed" : "") +
           (isSelected ? " is-selected" : "") +
           (isIntl ? " is-intl-row" : "");
         const rtWarnDays = isIntl ? 14 : 7;
@@ -1956,7 +2211,7 @@
           '      <div class="acc-row-title-block">' +
           '        <div class="account-title-row">' +
           '          <span class="account-phone">' + escapeHtml(primaryTitle) + "</span>" +
-          '          <span class="badge ' + badgeCls + '"><span class="badge-dot"></span>' + escapeHtml(acc.health_label) + "</span>" +
+          "          " + renderCredHealthBadge(acc) +
           uidChipHtml +
           remarkChipHtml +
           creditPillHtml +
@@ -1983,10 +2238,10 @@
           '      <div class="acc-ledger-val"><span class="ledger-main">' + escapeHtml(updatedShort) + "</span></div>" +
           "    </div>" +
           "  </div>" +
-          '  <div class="acc-row-foot" title="' + escapeHtml("签发域：" + iss + " ｜ " + statusMsg) + '">' +
+          '  <div class="acc-row-foot" title="' + escapeHtml("签发域：" + iss + " ｜ " + cs.label + "：" + statusMsg) + '">' +
           '    <div class="acc-row-foot-left">' +
           streakBadges.join("") +
-          '      <span class="acc-status-text">' + UI_ICONS.pulse + "<span>" + escapeHtml(statusMsg) + "</span></span>" +
+          renderManageCheckinStatusInline(acc, ed) +
           "    </div>" +
           '    <span class="acc-iss-hint">' + escapeHtml(iss.replace(/^https?:\/\//, "")) + "</span>" +
           "  </div>" +
@@ -2652,7 +2907,8 @@
   Hub.renderers = {
     renderDayTimeline, renderOverviewTrend, updatePlatformOptionsDirtyBadge, renderPlatformOptionsDrawer, renderPlatformStrip, renderMultiEnginesMatrix,
     renderTopActiveBanner, renderSidebarInfo, renderVersionStatus, renderVersionModalBody, renderExpiryAlertBanner, renderOverviewStats,
-    renderLifespanRow, renderCardCreditExpiryPanel, renderGenericOverviewAccounts, renderOverviewAccounts, renderOverviewRuns, updateAccountFilterPills,
+    renderLifespanRow, renderCardCreditExpiryPanel, renderCredHealthBadge, renderOverviewCheckinSummary, renderCheckinStatusBox, renderManageCheckinStatusInline,
+    renderGenericOverviewAccounts, renderOverviewAccounts, renderOverviewRuns, updateAccountFilterPills,
     updateBatchBar, resetImportPreview, updateImportFileIndicator, renderImportPreview, syncImportModalForEdition, renderExportFormatGrid,
     syncExportFormatOptions, updateExportScopeView, renderGenericAccountsManage, renderAccountsManage, renderTaskAliasCheatSheet, updateNetworkNavBadge,
     renderNetworkView, setNetProfileSourceUI, collectScheduleDraft, updateScheduleCountChip, refreshSchedulePreview, renderSchedulerForm,
