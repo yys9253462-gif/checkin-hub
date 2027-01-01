@@ -72,6 +72,8 @@
    WECOM_WEBHOOK             【可选】企业微信群机器人（完整 URL 或仅 key）
    DINGTALK_WEBHOOK          【可选】钉钉群机器人 webhook（安全设置：自定义关键词或加签）
    DINGTALK_SECRET           【可选】钉钉加签密钥（机器人选「加签」时必填）
+   TELEGRAM_BOT_TOKEN        【可选】Telegram 机器人令牌（由 @BotFather 创建机器人获得）
+   TELEGRAM_CHAT_ID          【可选】Telegram 接收者 chat id（与 BOT_TOKEN 同时填写才推送）
    QL_CLIENT_ID/SECRET       【可选】青龙默认通知（2.18+ 必填这组）：面板「应用授权」
                              新建应用并勾选 system 权限，把 client_id / client_secret 填进来
    QL_URL / QL_DIR / QL_TOKEN
@@ -542,6 +544,11 @@ SIGN_RETRY_DELAYS = (10 * 60, 40 * 60)
 # 固定锁文件不可删除：所有进程必须锁住同一个文件，而不是原子替换的状态文件。
 _TOKEN_STORE_THREAD_LOCK = threading.Lock()
 
+# 模块级：收集续期失败的账号，供 main() 在函数全部定义后统一推送告警。
+# RT 过期/失效（Stale token / revoked）是唯一需人工介入的场景，静默失败会导致
+# 30 天后整个签到链路停摆且无人知晓，故续期失败必须主动推送提醒重新登录。
+_RENEW_FAILED = []
+
 
 @contextmanager
 def _token_store_lock():
@@ -876,6 +883,7 @@ def refresh_all(verbose=True):
                     print("   🔄 %s token已续期" % mask_phone(user))
             elif verbose:
                 print("   ⚠️ %s 续期失败: %s" % (mask_phone(user), nrt))
+                _RENEW_FAILED.append("%s: %s" % (mask_phone(user), str(nrt)[:80]))
             time.sleep(1)
         return updated
 
@@ -1036,6 +1044,9 @@ def auto_refresh():
                 print("   ⚠️ %s 续期失败: %s" % (mask_phone(user), nrt))
                 if ("token format error" in str(nrt)) or ("12153" in str(nrt)):
                     bad_rt += 1
+                # 续期失败告警：RT 过期/失效（Stale token / revoked）是唯一需人工介入的场景。
+                # 静默失败会导致 30 天后整个签到链路停摆且无人知晓，故收集起来统一推送。
+                _RENEW_FAILED.append("%s: %s" % (mask_phone(user), str(nrt)[:80]))
             time.sleep(1)
         if bad_rt:
             print("   💡 RT 被服务端判为非法格式（token format error / 12153），常见原因：")
@@ -7231,6 +7242,31 @@ def _serverchan_notify(title, content):
     return False
 
 
+def _telegram_notify(title, content):
+    """Telegram Bot API 推送；未配置 TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID 则跳过。"""
+    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not bot_token or not chat_id:
+        return False
+    msg = "%s\n%s" % (title, content)
+    if len(msg.encode("utf-8")) > 4000:
+        msg = msg.encode("utf-8")[:3900].decode("utf-8", "ignore") + "\n...(内容过长已截断)"
+    try:
+        s = requests.Session(); s.trust_env = False
+        r = s.post(
+            "https://api.telegram.org/bot%s/sendMessage" % bot_token,
+            json={"chat_id": chat_id, "text": msg, "disable_web_page_preview": True},
+            timeout=20, verify=False)
+        d = r.json()
+        if d.get("ok"):
+            print("📢 Telegram 推送成功")
+            return True
+        print("📢 Telegram 推送失败: %s" % str(d.get("description", ""))[:80])
+    except Exception as e:
+        print("📢 Telegram 异常: %s" % str(e)[:80])
+    return False
+
+
 def _ql_base():
     """青龙面板地址：QL_URL / QL_BASE_URL 显式指定，默认本机 5700。"""
     return (os.environ.get("QL_URL", "").strip() or os.environ.get("QL_BASE_URL", "").strip()
@@ -7321,7 +7357,7 @@ def _ql_notify(title, content):
 
 
 def send_notify_all(title, content):
-    """推送到所有已配置的渠道：PushPlus / Bark / WxPusher / Server酱 / 企业微信 / 钉钉 / 青龙默认通知。
+    """推送到所有已配置的渠道：PushPlus / Bark / WxPusher / Server酱 / 企业微信 / 钉钉 / Telegram / 青龙默认通知。
 
     配了哪个推哪个，都没配就只打印一行说明（不影响签到流程）。
     """
@@ -7331,10 +7367,12 @@ def send_notify_all(title, content):
                _serverchan_notify(title, content),  # Server酱 (微信)
                _wecom_notify(title, content),      # 企业微信
                _dingtalk_notify(title, content),   # 钉钉
+               _telegram_notify(title, content),   # Telegram (Bot API)
                _ql_notify(title, content)]         # 青龙面板默认通知
     if not any(results):
         print("ℹ️ 未配置推送渠道（PUSHPLUS_TOKEN / BARK_URL / WXPUSHER_APP_TOKEN+WXPUSHER_UID / "
               "SERVERCHAN_SENDKEY / WECOM_WEBHOOK / DINGTALK_WEBHOOK / "
+              "TELEGRAM_BOT_TOKEN+TELEGRAM_CHAT_ID / "
               "青龙应用授权 QL_CLIENT_ID+QL_CLIENT_SECRET 任选其一）")
     return any(results)
 
@@ -7382,6 +7420,19 @@ def run_sign_retry_only():
 
 
 def main():
+    # 续期失败告警：在模块所有函数定义完成后统一推送（auto_refresh 在 load_accounts 时已跑，
+    # 彼时 send_notify_all 尚未定义，只能先收集到 _RENEW_FAILED，这里统一推）。
+    if _RENEW_FAILED:
+        try:
+            send_notify_all(
+                "⚠️ WorkBuddy Token 续期失败",
+                "以下账号刷新令牌续期失败，需尽快重新登录更新：\n\n"
+                + "\n".join("· " + f for f in _RENEW_FAILED)
+                + "\n\n续期失败多由 RT 过期/失效（Stale token / revoked）引起；"
+                  "若连续多日失败，请用 workbuddy_login.py 重新登录拿最新一行凭据更新到 secret。",
+            )
+        except Exception as e:
+            print("⚠️ 续期失败告警推送异常: %s" % str(e)[:80])
     if "--refresh" in sys.argv:
         print("╔═══════════════════════════════════╗")
         print("║ 🔐 WorkBuddy Token 续期工具       ║")
